@@ -1,0 +1,22 @@
+//! Proofs of correct inference of the integer-only TabPFN v2, with sumcheck, GKR and
+//! LogUp-GKR over Goldilocks. The plan is `docs/plan.md`, the proven semantics and
+//! the export format are `docs/semantics.md`.
+//!
+//! The modules follow Section 6 of the plan, in dependency order. At milestone M0
+//! only `model` has code: it reads the parameters and witnesses exported by the
+//! Python simulation. The others are placeholders for the milestones which fill them.
+
+/// Tensors as multilinear polynomials: named axes, padding, masks, restriction (M2).
+pub mod poly {}
+/// Sumcheck drivers: Thaler matrix products, zero-checks, fraction, sum and product trees (M2).
+pub mod sumcheck {}
+/// LogUp-GKR lookups: fraction trees, multi-column lookups, multiplicities, range tables (M3).
+pub mod logup {}
+/// Multilinear polynomial commitment trait, trivial commitment and WHIR adapter (M4, M7).
+pub mod pcs {}
+/// Tensor-operation graph, claim manager, transcript, prover and verifier (M4).
+pub mod gkr {}
+/// Integer TabPFN v2: the v1 semantics, the parameter and witness files, phases A and B, trace.
+pub mod model;
+/// The model mapped to the graph: statements, advice, offline and online proofs (M5, M6).
+pub mod tabpfn {}
