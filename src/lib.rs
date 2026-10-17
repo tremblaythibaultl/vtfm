@@ -2,9 +2,10 @@
 //! LogUp-GKR over Goldilocks. The plan is `docs/plan.md`, the proven semantics and
 //! the export format are `docs/semantics.md`.
 //!
-//! The modules follow Section 6 of the plan, in dependency order. At milestone M0
+//! The modules follow Section 6 of the plan, in dependency order. At milestone M1
 //! only `model` has code: it reads the parameters and witnesses exported by the
-//! Python simulation. The others are placeholders for the milestones which fill them.
+//! Python simulation and runs the integer forward pass against them. The others are
+//! placeholders for the milestones which fill them.
 
 /// Tensors as multilinear polynomials: named axes, padding, masks, restriction (M2).
 pub mod poly {}

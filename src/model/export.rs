@@ -2,7 +2,7 @@
 //! per run. Both are safetensors files of `i64` tensors with a JSON metadata block.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use safetensors::SafeTensors;
 use safetensors::tensor::Dtype;
@@ -157,7 +157,9 @@ struct LayerMeta {
 }
 
 /// One linear layer: pre-shifted integer weights `(out, in)`, bias at the accumulator
-/// scale, one right shift and the clamp width of the output.
+/// scale, one right shift and the clamp width of the output, which `Params::load`
+/// checks against the `<site>:linear` entry of `Params::clamp_bits`, the one the
+/// model reads.
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub weight: IntTensor,
@@ -199,9 +201,16 @@ impl Params {
             return Err(ExportError::Config(config_name.to_string()));
         }
         let mut tensors = file.tensors()?;
+        let clamp_bits: BTreeMap<String, u32> = file.json("clamp_bits")?;
         let layer_meta: BTreeMap<String, LayerMeta> = file.json("layers")?;
         let mut layers = BTreeMap::new();
         for (site, m) in layer_meta {
+            if clamp_bits.get(&format!("{site}:linear")) != Some(&m.clamp_bits) {
+                return Err(ExportError::Invalid(format!(
+                    "{site}: layer clamp width {} is not the width of its site",
+                    m.clamp_bits
+                )));
+            }
             let weight = take(&mut tensors, &format!("weight/{site}"))?;
             if weight.shape != [m.out, m.in_dim] {
                 return Err(ExportError::Invalid(format!(
@@ -274,7 +283,7 @@ impl Params {
             exp_body,
             exp_head,
             gelu,
-            clamp_bits: file.json("clamp_bits")?,
+            clamp_bits,
         })
     }
 
@@ -470,9 +479,28 @@ impl Run {
 
 /// The directory of the exports: `$ZKTFM_EXPORT_DIR`, else `../quantization_experiments/exports`
 /// next to the repository.
-pub fn default_export_dir() -> std::path::PathBuf {
+pub fn default_export_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR") {
         return dir.into();
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../quantization_experiments/exports")
+}
+
+/// The run files of an export directory, `run_<name>.safetensors`, as `(name, path)`
+/// sorted by name.
+pub fn run_files(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut runs: Vec<(String, PathBuf)> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter_map(|path| {
+            let name = path
+                .file_name()?
+                .to_str()?
+                .strip_prefix("run_")?
+                .strip_suffix(".safetensors")?
+                .to_string();
+            Some((name, path))
+        })
+        .collect();
+    runs.sort();
+    Ok(runs)
 }

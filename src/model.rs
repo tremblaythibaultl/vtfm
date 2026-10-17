@@ -1,12 +1,24 @@
-//! Integer TabPFN v2: the v1 semantics, the parameter and witness files, phases A and B
-//! and the trace.
+//! Integer TabPFN v2: the v1 semantics, the parameter and witness files, phases A and B,
+//! the one-shot pass and the trace.
 //!
-//! At milestone M0 this module reads the files written by
-//! `quantization_experiments/scripts/export_zktfm.py` and checks them. The integer
-//! forward pass is milestone M1. Nothing here computes in floating point.
+//! `export` reads the files written by `quantization_experiments/scripts/export_zktfm.py`;
+//! `ops` is the integer primitives on `i64` with checked arithmetic, the calibrated
+//! clamps and the per-site statistics; `forward` is the forward pass on those
+//! primitives, under the site names of the Python; `trace` streams the output of every
+//! operation to a digest or to a comparison with the exported trace; `check` is the
+//! checks of a run against its export, which the tests and `check-model` share.
+//! Nothing here computes in floating point: the tables are inputs.
 
+pub mod check;
 pub mod export;
+pub mod forward;
+pub mod ops;
 pub mod tensor;
+pub mod trace;
 
+pub use check::{CheckError, RunCheck, check_one_shot, check_rows, check_run};
 pub use export::{Params, Run};
+pub use forward::{Cache, forward, phase_a, phase_b, predict};
+pub use ops::{ModelError, Ops, SiteStats};
 pub use tensor::IntTensor;
+pub use trace::{CheckSink, DigestSink, NullSink, TraceError, TraceSink};
