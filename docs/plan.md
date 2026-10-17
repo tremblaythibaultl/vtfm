@@ -31,7 +31,7 @@ tests keep passing.
 | M3 | done | `2c31355` | `logup.md` | `logup`: tables with a closed-form index, tuple lookups, multiplicities, range tables and limbs, small and pair tables, three groupings, signed range checks, 14 tests, benchmarks |
 | M4 | done | `411d926` | `gkr.md` | `pcs` (trait, trivial Merkle commitment) and `gkr`: graph, commit policy, claim manager, instance grouping by powers of two, prover, verifier, per-node cost CSV, a toy v2 block at 2¹² tokens |
 | M5 | done | `fec78b5` | `tabpfn.md` | `tabpfn`: com_W with a digest which binds the metadata, com_KV, the v2 graph of a query, its advice from `model`, `commit-params` and `prove-online`, the six runs verified bit for bit, every advice class mutated |
-| M6 | done on the M3 | the M6 commit | `offline.md` | `tabpfn` offline: com_X with its in-proof input clamps, the phase A graph from the shared relations, the cuts by block, by column and none, the statement digest of the boundaries, the cache pinned to com_KV, `prove-offline`, the full run at N = 1024 and F = 30 cut by blocks on the laptop; the cluster run is deferred to M8 |
+| M6 | done on the M3 | `a2da655` | `offline.md` | `tabpfn` offline: com_X with its in-proof input clamps, the phase A graph from the shared relations, the cuts by block, by column and none, the statement digest of the boundaries, the cache pinned to com_KV, `prove-offline`, the full run at N = 1024 and F = 30 cut by blocks on the laptop; the cluster run is deferred to M8 |
 | M7 | next | | | |
 | M8 to M10 | not started | | | |
 
