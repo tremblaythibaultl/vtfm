@@ -21,7 +21,7 @@ use zktfm::tabpfn::{
 };
 
 mod common;
-use common::{first_real, forge};
+use common::{first_real, forge, holds};
 
 const SMALL: &str = "small_segment_N40";
 const RUNS: [&str; 6] = [
@@ -118,9 +118,33 @@ fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Setti
     assert_eq!(total.lookups as usize, pairs + gelu + ln, "{}", run.name);
 }
 
+/// The query of the small case without its proof: the row's advice satisfies every
+/// relation of the graph, checked directly, its logits are the export's, and a
+/// changed exponential breaks its lookup. The proofs of the relations are those of the
+/// toy of M4 in the same suite.
+#[test]
+fn small_case_query_relations() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let settings = Settings::default();
+    let query = Query::of_run(&params, &run, 0).unwrap();
+    let graph = tabpfn::graph(&params, query.dims, &settings).unwrap();
+    let (given, logits) = row_witness(&graph, &params, &run, 0, &settings.policy).unwrap();
+    assert_eq!(logits.data, query.logits.data);
+    let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+    holds(&graph, &w).unwrap();
+    let name = "block0.item.test.e";
+    let bad = given
+        .mutated(name, first_real(&graph, name), F::ONE)
+        .unwrap();
+    assert!(complete(&graph, &bad, &mut CostSheet::default()).is_err());
+}
+
 /// The query of the small case: the graph's statement holds the exported logits,
 /// the proof verifies and the transcripts end in the same state.
 #[test]
+#[ignore]
 fn small_case_query() {
     let Some((params, run)) = load(SMALL) else {
         return;

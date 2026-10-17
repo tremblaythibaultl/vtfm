@@ -1,5 +1,5 @@
-//! Command-line tools of zktfm. At M5: `check-export`, `check-model`, `bench`, `prove-toy`,
-//! `commit-params` and `prove-online`.
+//! Command-line tools of zktfm. At M6: `check-export`, `check-model`, `bench`, `prove-toy`,
+//! `commit-params`, `prove-online` and `prove-offline`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,9 @@ use zktfm::poly::{EF, F, Layout, Tensor, embed};
 use zktfm::sumcheck::matmul::{self, MatmulShape, Operand, Restricted};
 use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
 use zktfm::sumcheck::{Claim, new_transcript};
+use zktfm::tabpfn::chunk::{Chunk, Cut, plan as offline_plan};
+use zktfm::tabpfn::chunk_advice::train_dims;
+use zktfm::tabpfn::offline::{self, Offline, TrustedTraining};
 use zktfm::tabpfn::{self, Settings};
 
 #[derive(Parser)]
@@ -131,6 +134,44 @@ enum Command {
         #[arg(long)]
         csv: Option<PathBuf>,
     },
+    /// Prove phase A of a run, `KV = PhaseA(W, X)`, under a cut: commit to the
+    /// training rows (`com_X`), run the model once for the cache and the boundaries,
+    /// then prove and verify each chunk in turn, or one chunk; print the times, sizes
+    /// and costs of each.
+    ProveOffline {
+        /// The export directory (default: the v2 exports).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The run, e.g. `cmc_s0_N128`.
+        #[arg(long)]
+        run: String,
+        /// The cut: `block` (one proof per block), `column` (the item attention of
+        /// each column apart too) or `none` (one proof).
+        #[arg(long, default_value = "block")]
+        cut: String,
+        /// Prove only the chunks of these indices in the cut's order, comma-separated,
+        /// e.g. the share of one task of a job array; `--list` prints the chunks.
+        #[arg(long, value_delimiter = ',')]
+        chunk: Vec<usize>,
+        /// Print the chunks of the cut and stop.
+        #[arg(long)]
+        list: bool,
+        /// The commit policy: `default`, `reduced` or `cut`.
+        #[arg(long, default_value = "default")]
+        policy: String,
+        /// The grouping of the lookups: `per-table`, `per-site` or `per-chunk`.
+        #[arg(long, default_value = "per-table")]
+        grouping: String,
+        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        limb_bits: u32,
+        /// Write one row per chunk as CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Write the cost sheet of the chunks, summed, as CSV, in the columns of
+        /// `results/p2_cost.csv`.
+        #[arg(long)]
+        cost_csv: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -185,6 +226,39 @@ fn main() -> anyhow::Result<()> {
                 row,
                 &settings,
                 csv,
+            )
+        }
+        Command::ProveOffline {
+            dir,
+            run,
+            cut,
+            chunk,
+            list,
+            policy,
+            grouping,
+            limb_bits,
+            csv,
+            cost_csv,
+        } => {
+            let settings = Settings {
+                policy: parse_policy(&policy)?,
+                limb_bits,
+                grouping: parse_grouping(&grouping)?,
+            };
+            let cut = match cut.as_str() {
+                "block" => Cut::Block,
+                "column" => Cut::Column,
+                "none" => Cut::None,
+                other => anyhow::bail!("unknown cut {other}"),
+            };
+            prove_offline(
+                dir.unwrap_or_else(zktfm::model::export::export_dir_v2),
+                &run,
+                cut,
+                chunk,
+                list,
+                &settings,
+                (csv, cost_csv),
             )
         }
     }
@@ -325,6 +399,155 @@ fn prove_online(
         std::fs::write(&path, report.sheet.to_csv())
             .with_context(|| format!("writing {}", path.display()))?;
         println!("\nwrote {}", path.display());
+    }
+    Ok(())
+}
+
+const OFFLINE_CSV: &str = "run,cut,chunk,nodes,pairs,committed_entries,graph_s,advice_s,complete_s,prover_s,verifier_s,messages_bytes,commitment_bytes,opening_bytes";
+
+#[allow(clippy::too_many_arguments)]
+fn prove_offline(
+    dir: PathBuf,
+    name: &str,
+    cut: Cut,
+    only: Vec<usize>,
+    list: bool,
+    settings: &Settings,
+    (csv, cost_csv): (Option<PathBuf>, Option<PathBuf>),
+) -> anyhow::Result<()> {
+    let params = Params::load(&dir.join("params.safetensors"))?;
+    let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
+    run.check_against(&params)?;
+    let dims = train_dims(&run);
+    let chunks = offline_plan(&params, dims, cut);
+    if list {
+        for (i, c) in chunks.iter().enumerate() {
+            println!("{i} {}", c.label());
+        }
+        return Ok(());
+    }
+    let selected: Vec<Chunk> = if only.is_empty() {
+        chunks.clone()
+    } else {
+        only.iter()
+            .map(|&i| {
+                chunks
+                    .get(i)
+                    .copied()
+                    .with_context(|| format!("chunk {i} of {}", chunks.len()))
+            })
+            .collect::<anyhow::Result<_>>()?
+    };
+    let pcs = TrivialPcs;
+    let start = Instant::now();
+    let com_w = tabpfn::commit_params(&pcs, &params)?;
+    let com_x = offline::commit_inputs(&pcs, &run)?;
+    let commit_wx = start.elapsed().as_secs_f64();
+    let mut off = Offline::new(&pcs, &params, &com_w, &com_x, &run, cut)?;
+    let graphs: Vec<gkr::Graph> = selected
+        .iter()
+        .map(|&c| offline::chunk_graph(&params, dims, cut, c, settings))
+        .collect::<Result<_, _>>()?;
+    off.keep_for(&graphs.iter().collect::<Vec<_>>());
+    drop(graphs);
+    println!(
+        "phase A: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
+        dims.n,
+        dims.g,
+        dims.columns(),
+        cut.name(),
+        chunks.len(),
+        settings.policy.describe(),
+        settings.grouping,
+        settings.limb_bits
+    );
+    println!(
+        "setup: com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s; {}",
+        off.pass.as_secs_f64(),
+        off.boundaries.known.len(),
+        off.commit.as_secs_f64(),
+        if off.cache_checked {
+            "the cache is the export's"
+        } else {
+            "the run has no exported cache"
+        }
+    );
+    println!("statement digest {}", off.hex_statement());
+    println!("com_KV digest {}", off.com_kv.hex_digest());
+    let trusted = TrustedTraining::of(&com_w, &com_x, dims);
+    let statement = offline::Statement::new(
+        &params,
+        &trusted,
+        cut,
+        &off.com_kv.known["cache"].0,
+        &off.boundaries.commitments(),
+    )?;
+    let mut rows = vec![OFFLINE_CSV.to_string()];
+    let mut sheet = CostSheet::default();
+    let (mut total_prove, mut total_verify, mut total_pairs, mut total_bytes) = (0.0, 0.0, 0, 0);
+    for chunk in selected {
+        let (proof, report) =
+            offline::prove_chunk(&pcs, &params, &com_w, &com_x, &off, &run, chunk, settings)?;
+        let start = Instant::now();
+        statement.verify_chunk(&pcs, &params, settings, chunk, &proof)?;
+        let verifier = start.elapsed().as_secs_f64();
+        let size = proof.size(&pcs);
+        let prover = report.prove.as_secs_f64();
+        println!(
+            "{:<14} {:>5} nodes {:>4} constraints {:>4} sites in {:>2} instances {:>11} pairs {:>11} committed  advice {:.3} s  limbs {:.3} s  prover {prover:.3} s  verifier {verifier:.3} s  proof {} B{}",
+            chunk.label(),
+            report.nodes,
+            report.constraints,
+            report.sites,
+            report.instances,
+            report.pairs,
+            report.committed_entries,
+            report.advice.as_secs_f64(),
+            report.complete.as_secs_f64(),
+            size.total(),
+            if report.pairs > 0 {
+                format!("  {:.0} ns per pair", 1e9 * prover / report.pairs as f64)
+            } else {
+                String::new()
+            }
+        );
+        rows.push(format!(
+            "{name},{},{},{},{},{},{:.6},{:.6},{:.6},{prover:.6},{verifier:.6},{},{},{}",
+            cut.name(),
+            chunk.label(),
+            report.nodes,
+            report.pairs,
+            report.committed_entries,
+            report.graph.as_secs_f64(),
+            report.advice.as_secs_f64(),
+            report.complete.as_secs_f64(),
+            size.messages,
+            size.commitments,
+            size.openings
+        ));
+        sheet.merge(&report.sheet);
+        total_prove += prover;
+        total_verify += verifier;
+        total_pairs += report.pairs;
+        total_bytes += size.total();
+    }
+    println!(
+        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; every chunk verified"
+    );
+    if let Some(mb) = peak_rss_mb() {
+        println!("peak RSS {mb:.0} MB");
+    }
+    print_sheet("prover, node type", &sheet.by_kind());
+    print_sheet("prover, category", &sheet.by_category());
+    if let Some(path) = csv {
+        std::fs::write(&path, rows.join("\n") + "\n")
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("\nwrote {}", path.display());
+    }
+    if let Some(path) = cost_csv {
+        std::fs::write(&path, sheet.to_csv())
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote {}", path.display());
     }
     Ok(())
 }

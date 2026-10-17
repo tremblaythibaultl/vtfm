@@ -18,7 +18,10 @@ pub mod trace;
 
 pub use check::{CheckError, RunCheck, check_one_shot, check_rows, check_run};
 pub use export::{Params, Run};
-pub use forward::{Cache, forward, phase_a, phase_b, predict};
+pub use forward::{
+    Cache, attend_column, embed, feature_block, forward, item_residual_and_mlp, phase_a,
+    phase_a_block, phase_b, predict,
+};
 pub use ops::{LayerNormStats, ModelError, Ops, SiteStats, layernorm_stats};
 pub use tensor::IntTensor;
 pub use trace::{CheckSink, DigestSink, NullSink, TraceError, TraceSink};

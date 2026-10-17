@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use p3_field::{Field, PrimeCharacteristicRing};
-use zktfm::gkr::{CostSheet, Graph, Kind, Witness, evaluate};
+use zktfm::gkr::{Constraint, CostSheet, Graph, Kind, Witness, evaluate};
 use zktfm::poly::{F, Tensor, embed, unembed};
 
 /// What a forging prover commits to for given advice: the limbs it is not given and
@@ -117,4 +117,46 @@ pub fn forge(graph: &Graph, given: &Witness) -> Witness {
 pub fn first_real(graph: &Graph, name: &str) -> usize {
     let mask = graph.node(name).unwrap().layout.mask_table::<F>();
     (0..mask.len()).find(|&x| !mask[x].is_zero()).unwrap()
+}
+
+/// Whether every zero-check and vanishing product of a graph holds at every position
+/// of a complete witness, checked directly rather than by the sumchecks: with
+/// `complete`, which fails on a value outside its range or a tuple outside its table,
+/// it checks every relation of the graph, in a time a debug build affords.
+pub fn holds(graph: &Graph, witness: &Witness) -> Result<(), String> {
+    let values = evaluate(graph, &witness.values, false, &mut CostSheet::default())
+        .map_err(|e| e.to_string())?;
+    for c in &graph.constraints {
+        match c {
+            Constraint::ZeroCheck {
+                name,
+                layout,
+                terms,
+                ..
+            } => {
+                for x in 0..layout.len() {
+                    let v: F = terms.iter().map(|&(t, k)| values[t].evals()[x] * k).sum();
+                    if !v.is_zero() {
+                        return Err(format!("zero-check {name} at {x}"));
+                    }
+                }
+            }
+            Constraint::ProductZero {
+                name, leaves, axis, ..
+            } => {
+                let l = &graph.nodes[*leaves].layout;
+                let vars = l.vars(l.index_of(axis).unwrap());
+                let (low, width) = (l.num_variables() - vars.end, vars.len());
+                let mut products = vec![F::ONE; l.len() >> width];
+                for (x, &v) in values[*leaves].evals().iter().enumerate() {
+                    let key = ((x >> (low + width)) << low) | (x & ((1 << low) - 1));
+                    products[key] *= v;
+                }
+                if let Some(k) = products.iter().position(|p| !p.is_zero()) {
+                    return Err(format!("product {name} at {k}"));
+                }
+            }
+        }
+    }
+    Ok(())
 }

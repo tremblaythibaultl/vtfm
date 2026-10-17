@@ -32,7 +32,7 @@ impl Cache {
 }
 
 /// One token per feature group plus the target token: `(R, C, E)`.
-fn embed(ops: &mut Ops, features: &IntTensor, targets: &IntTensor) -> Result<IntTensor> {
+pub fn embed(ops: &mut Ops, features: &IntTensor, targets: &IntTensor) -> Result<IntTensor> {
     if features.ndim() != 3 || targets.ndim() != 2 || features.shape[0] != targets.shape[0] {
         return Err(ModelError::Shape(format!(
             "inputs {:?} and {:?}",
@@ -84,7 +84,7 @@ fn feature_attention(
 
 /// The feature attention, its residual and the first LayerNorm of block `i`; the
 /// last block keeps the target column only.
-fn feature_block(ops: &mut Ops, site: &str, x: &IntTensor, last: bool) -> Result<IntTensor> {
+pub fn feature_block(ops: &mut Ops, site: &str, x: &IntTensor, last: bool) -> Result<IntTensor> {
     let attn = feature_attention(ops, &format!("{site}.feature"), x, last)?;
     let residual_in = if last {
         x.slice(1, x.shape[1] - 1, x.shape[1])
@@ -96,7 +96,7 @@ fn feature_block(ops: &mut Ops, site: &str, x: &IntTensor, last: bool) -> Result
 }
 
 /// The item attention output `(R, C, H · D)` for one column, from `(H, R, D)` queries.
-fn attend_column(
+pub fn attend_column(
     ops: &mut Ops,
     site: &str,
     q: &IntTensor,
@@ -109,7 +109,7 @@ fn attend_column(
 }
 
 /// The second residual and LayerNorm, the MLP, the third residual and LayerNorm.
-fn item_residual_and_mlp(
+pub fn item_residual_and_mlp(
     ops: &mut Ops,
     site: &str,
     x: &IntTensor,
@@ -127,38 +127,56 @@ fn item_residual_and_mlp(
 /// Phase A: the training rows through the model, returning the cache. The last
 /// block stops at its keys and values of the target column.
 pub fn phase_a(ops: &mut Ops, features: &IntTensor, targets: &IntTensor) -> Result<Cache> {
-    let (heads, head_dim, blocks) = (ops.params.arch.H, ops.params.arch.D, ops.params.arch.L);
+    let blocks = ops.params.arch.L;
     let mut x = embed(ops, features, targets)?;
     let mut cache = Cache {
         keys: Vec::with_capacity(blocks),
         values: Vec::with_capacity(blocks),
     };
     for i in 0..blocks {
-        let site = format!("block{i}");
-        let last = i + 1 == blocks;
-        x = feature_block(ops, &site, &x, last)?;
-        let k_all = ops.linear(&format!("{site}.item.k"), &x)?;
-        let v_all = ops.linear(&format!("{site}.item.v"), &x)?;
-        cache.keys.push(k_all.slice(2, 0, head_dim));
-        cache.values.push(v_all.slice(2, 0, head_dim));
-        if last {
-            break;
+        let (next, keys, values) = phase_a_block(ops, i, &x)?;
+        cache.keys.push(keys);
+        cache.values.push(values);
+        match next {
+            Some(next) => x = next,
+            None => break,
         }
-        let q_all = ops.linear(&format!("{site}.item.q"), &x)?;
-        let train_site = format!("{site}.item.train");
-        let mut outputs = Vec::with_capacity(x.shape[1]);
-        for c in 0..x.shape[1] {
-            let (q, k, v) = (
-                q_all.select(1, c).heads(heads),
-                k_all.select(1, c).heads(heads),
-                v_all.select(1, c).heads(heads),
-            );
-            outputs.push(attend_column(ops, &train_site, &q, &k, &v)?);
-        }
-        let attn = ops.linear(&format!("{site}.item.out"), &IntTensor::stack(1, &outputs))?;
-        x = item_residual_and_mlp(ops, &site, &x, &attn)?;
     }
     Ok(cache)
+}
+
+/// Block `i` of phase A on the stream `x` of the training rows, `(N, C, E)`: the
+/// stream after the block, none in the last block, and the block's head-0 keys and
+/// values, which the cache holds.
+pub fn phase_a_block(
+    ops: &mut Ops,
+    i: usize,
+    x: &IntTensor,
+) -> Result<(Option<IntTensor>, IntTensor, IntTensor)> {
+    let (heads, head_dim, blocks) = (ops.params.arch.H, ops.params.arch.D, ops.params.arch.L);
+    let site = format!("block{i}");
+    let last = i + 1 == blocks;
+    let x = feature_block(ops, &site, x, last)?;
+    let k_all = ops.linear(&format!("{site}.item.k"), &x)?;
+    let v_all = ops.linear(&format!("{site}.item.v"), &x)?;
+    let (keys, values) = (k_all.slice(2, 0, head_dim), v_all.slice(2, 0, head_dim));
+    if last {
+        return Ok((None, keys, values));
+    }
+    let q_all = ops.linear(&format!("{site}.item.q"), &x)?;
+    let train_site = format!("{site}.item.train");
+    let mut outputs = Vec::with_capacity(x.shape[1]);
+    for c in 0..x.shape[1] {
+        let (q, k, v) = (
+            q_all.select(1, c).heads(heads),
+            k_all.select(1, c).heads(heads),
+            v_all.select(1, c).heads(heads),
+        );
+        outputs.push(attend_column(ops, &train_site, &q, &k, &v)?);
+    }
+    let attn = ops.linear(&format!("{site}.item.out"), &IntTensor::stack(1, &outputs))?;
+    let x = item_residual_and_mlp(ops, &site, &x, &attn)?;
+    Ok((Some(x), keys, values))
 }
 
 /// Phase B: the `(M, n_out)` logits of test rows from the cache alone.

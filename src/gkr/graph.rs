@@ -32,13 +32,17 @@ use crate::sumcheck::matmul::{MatmulShape, Operand};
 pub type Id = usize;
 
 /// A term of a linear edge: `coeff · tensor`, the tensor on a sub-layout of the
-/// output repeated over the other axes, times the mask of the axes `factor`, which
-/// the tensor does not have.
+/// output repeated over the other axes, times the mask of the axes `factor` and the
+/// indicator of the index of each axis of `at`, which the tensor does not have. A
+/// term with `at` places the tensor at that index and is zero at the others, so
+/// that a sum of such terms stacks tensors along an axis; the verifier evaluates the
+/// indicator in closed form, as it does the mask.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Term {
     pub tensor: Id,
     pub coeff: F,
     pub factor: Vec<String>,
+    pub at: Vec<(String, usize)>,
 }
 
 /// The operation which defines a derived node.
@@ -292,11 +296,14 @@ impl Graph {
                             let t: Vec<String> = terms
                                 .iter()
                                 .map(|t| {
+                                    let at: Vec<String> =
+                                        t.at.iter().map(|(a, j)| format!("@{a}={j}")).collect();
                                     format!(
-                                        "{}*{}[{}]",
+                                        "{}*{}[{}]{}",
                                         t.coeff,
                                         name(&t.tensor),
-                                        t.factor.join(",")
+                                        t.factor.join(","),
+                                        at.join("")
                                     )
                                 })
                                 .collect();
@@ -470,9 +477,26 @@ impl Builder {
         constants: Vec<(F, Vec<String>)>,
         class: &str,
     ) -> Result<Id> {
+        // An axis named twice would square its mask or its indicator in the verifier's
+        // evaluation, which is then no multilinear extension of the values.
+        fn repeated<'s>(axes: impl Iterator<Item = &'s String>) -> Option<String> {
+            let mut seen = BTreeSet::new();
+            for a in axes {
+                if !seen.insert(a.as_str()) {
+                    return Some(a.clone());
+                }
+            }
+            None
+        }
         for t in &terms {
             let tl = &self.nodes[t.tensor].layout;
             layout.projection(tl)?;
+            if let Some(a) = repeated(t.factor.iter().chain(t.at.iter().map(|(a, _)| a))) {
+                return Err(GkrError::Graph(format!(
+                    "{name}: the axis {a} is named twice in a term of {}",
+                    self.nodes[t.tensor].name
+                )));
+            }
             for a in &t.factor {
                 layout.index_of(a)?;
                 if tl.index_of(a).is_ok() {
@@ -482,8 +506,22 @@ impl Builder {
                     )));
                 }
             }
+            for (a, j) in &t.at {
+                let size = layout.axis(a)?.size;
+                if tl.index_of(a).is_ok() || t.factor.contains(a) || *j >= size {
+                    return Err(GkrError::Graph(format!(
+                        "{name}: {} placed at {a} = {j}, of {size} real positions",
+                        self.nodes[t.tensor].name
+                    )));
+                }
+            }
         }
         for (_, axes) in &constants {
+            if let Some(a) = repeated(axes.iter()) {
+                return Err(GkrError::Graph(format!(
+                    "{name}: the axis {a} is named twice in a constant"
+                )));
+            }
             for a in axes {
                 layout.index_of(a)?;
             }
@@ -500,6 +538,7 @@ impl Builder {
                 tensor,
                 coeff,
                 factor: vec![],
+                at: vec![],
             })
             .collect();
         self.linear(name, &layout, terms, vec![], class)
@@ -918,11 +957,13 @@ impl Builder {
                     tensor: acc,
                     coeff: inv,
                     factor: vec![],
+                    at: vec![],
                 },
                 Term {
                     tensor: r,
                     coeff: -inv,
                     factor: vec![],
+                    at: vec![],
                 },
             ];
             self.linear(name, &layout, terms, vec![], "quotient")?
@@ -1025,6 +1066,7 @@ pub fn term(tensor: Id, coeff: F) -> Term {
         tensor,
         coeff,
         factor: vec![],
+        at: vec![],
     }
 }
 
@@ -1034,5 +1076,16 @@ pub fn term_masked(tensor: Id, coeff: F, factor: &[&str]) -> Term {
         tensor,
         coeff,
         factor: factor.iter().map(|s| s.to_string()).collect(),
+        at: vec![],
+    }
+}
+
+/// A term placed at an index of each of the axes `at`, zero at their other indices.
+pub fn term_at(tensor: Id, coeff: F, at: &[(&str, usize)]) -> Term {
+    Term {
+        tensor,
+        coeff,
+        factor: vec![],
+        at: at.iter().map(|&(a, j)| (a.to_string(), j)).collect(),
     }
 }

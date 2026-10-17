@@ -209,7 +209,10 @@ its own table. The test of the batch driver checks the weights filled slice by s
 against the dense sum, for four claims of Boolean prefixes of two lengths, two of
 them on one slice.
 
-`small_case_query` proves and verifies the first test row of the small case. The
+`small_case_query` proves and verifies the first test row of the small case; since
+M6 it is `#[ignore]`d under the budget of the plan, and `cargo test` runs
+`small_case_query_relations` instead, which checks every relation of the same graph
+on the same advice directly (`offline.md`). The
 statement's logits are the export's, the two transcripts end in the same state, and
 the cost sheet counts one exponential lookup per pair, one GELU lookup per hidden
 value and one powers-of-two lookup per LayerNorm token. It also checks that the

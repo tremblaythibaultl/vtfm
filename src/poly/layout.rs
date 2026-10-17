@@ -261,6 +261,27 @@ impl Layout {
         Ok(acc)
     }
 
+    /// The indicator of an index on each of the named axes, the others being free:
+    /// `Π eq(j, r)` over the bits of each index, most significant first.
+    pub fn index_eval_axes<EF: Field>(&self, at: &[(&str, usize)], point: &[EF]) -> Result<EF> {
+        let mut acc = EF::ONE;
+        for &(name, j) in at {
+            let i = self.index_of(name)?;
+            let a = &self.axes[i];
+            if j >= a.padded_size() {
+                return Err(PolyError::Shape(format!("index {j} on axis {name}")));
+            }
+            for (b, &r) in point[self.vars(i)].iter().enumerate() {
+                acc *= if (j >> (a.log - 1 - b)) & 1 == 1 {
+                    r
+                } else {
+                    EF::ONE - r
+                };
+            }
+        }
+        Ok(acc)
+    }
+
     /// The dense mask over every padded position: the prover's tables of a mask and
     /// the commitment's check of the padding, the verifier using `mask_eval`.
     pub fn mask_table<F: Field>(&self) -> Vec<F> {

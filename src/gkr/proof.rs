@@ -929,7 +929,12 @@ where
                 let mut sum = EF::ZERO;
                 for (term, &v) in terms.iter().zip(vs) {
                     let axes: Vec<&str> = term.factor.iter().map(String::as_str).collect();
-                    sum += v * term.coeff * n.layout.mask_eval_axes(&axes, &claim.point)?;
+                    let at: Vec<(&str, usize)> =
+                        term.at.iter().map(|(a, j)| (a.as_str(), *j)).collect();
+                    sum += v
+                        * term.coeff
+                        * n.layout.mask_eval_axes(&axes, &claim.point)?
+                        * n.layout.index_eval_axes(&at, &claim.point)?;
                 }
                 for (c, axes) in constants {
                     let axes: Vec<&str> = axes.iter().map(String::as_str).collect();
@@ -1073,7 +1078,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
 
     use super::*;
-    use crate::gkr::graph::{Builder, CommitPolicy, term};
+    use crate::gkr::graph::{Builder, CommitPolicy, Term, term, term_at};
     use crate::gkr::witness::complete;
     use crate::logup::{Grouping, Table};
     use crate::pcs::TrivialPcs;
@@ -1323,6 +1328,116 @@ mod tests {
         let (proof, _) = prove(&graph, &pcs, &wit, &mut new_transcript(b"gkr-test")).unwrap();
         let mut forged = public.clone();
         forged.outputs.get_mut("sq").unwrap().evals_mut()[1] += F::ONE;
+        let mut tv = new_transcript(b"gkr-test");
+        assert!(verify(&graph, &pcs, &forged, &proof, &mut tv).is_err());
+    }
+
+    /// Placed terms stack two tensors along an axis neither has, at indices 1 and 3
+    /// of five, the other indices zero; the proof verifies, and a changed input or a
+    /// changed output is rejected. A placement on an axis of the tensor, or past the
+    /// real positions, is refused, and so is an axis named twice in a term or a
+    /// constant.
+    #[test]
+    fn placements() {
+        let mut rng = SmallRng::seed_from_u64(71);
+        let lx = Layout::new(&[("t", 3), ("e", 6)]).unwrap();
+        let lo = Layout::new(&[("t", 3), ("c", 5), ("e", 6)]).unwrap();
+        let mut b = Builder::new(CommitPolicy::default(), 20);
+        b.scope("test", "place");
+        let x = b.input("x", &lx).unwrap();
+        let y = b.input("y", &lx).unwrap();
+        assert!(
+            b.linear(
+                "on",
+                &lx,
+                vec![term_at(x, F::ONE, &[("e", 1)])],
+                vec![],
+                "a"
+            )
+            .is_err()
+        );
+        // An axis named twice, in a placement, a factor or a constant.
+        let twice = Term {
+            tensor: x,
+            coeff: F::ONE,
+            factor: vec![],
+            at: vec![("c".into(), 1), ("c".into(), 3)],
+        };
+        assert!(b.linear("twice", &lo, vec![twice], vec![], "a").is_err());
+        let twice = Term {
+            tensor: x,
+            coeff: F::ONE,
+            factor: vec!["c".into()],
+            at: vec![("c".into(), 1)],
+        };
+        assert!(b.linear("both", &lo, vec![twice], vec![], "a").is_err());
+        let twice = Term {
+            tensor: x,
+            coeff: F::ONE,
+            factor: vec!["c".into(), "c".into()],
+            at: vec![],
+        };
+        assert!(b.linear("factor", &lo, vec![twice], vec![], "a").is_err());
+        let constant = (F::ONE, vec!["c".to_string(), "c".to_string()]);
+        assert!(
+            b.linear("constant", &lo, vec![], vec![constant], "a")
+                .is_err()
+        );
+        assert!(
+            b.linear(
+                "past",
+                &lo,
+                vec![term_at(x, F::ONE, &[("c", 5)])],
+                vec![],
+                "a"
+            )
+            .is_err()
+        );
+        let z = b
+            .linear(
+                "z",
+                &lo,
+                vec![
+                    term_at(x, F::ONE, &[("c", 1)]),
+                    term_at(y, F::TWO, &[("c", 3)]),
+                ],
+                vec![],
+                "activation",
+            )
+            .unwrap();
+        let sq = b.hadamard("sq", z, z, "activation").unwrap();
+        b.output(sq);
+        let graph = b.finish(Grouping::PerTable).unwrap();
+        let mut wit = Witness::default();
+        wit.insert("x", random(&lx, &mut rng, 1000));
+        wit.insert("y", random(&lx, &mut rng, 1000));
+        let values = evaluate(&graph, &wit.values, false, &mut CostSheet::default()).unwrap();
+        let (xv, yv) = (
+            wit.values["x"].to_int().unwrap(),
+            wit.values["y"].to_int().unwrap(),
+        );
+        let zv = values[graph.id("z").unwrap()].to_int().unwrap();
+        for t in 0..3 {
+            for e in 0..6 {
+                assert_eq!(zv.get(&[t, 1, e]), xv.get(&[t, e]));
+                assert_eq!(zv.get(&[t, 3, e]), 2 * yv.get(&[t, e]));
+                for c in [0, 2, 4] {
+                    assert_eq!(zv.get(&[t, c, e]), 0);
+                }
+            }
+        }
+        run(&graph, &wit).unwrap();
+
+        let pcs = TrivialPcs;
+        let public = statement(&graph, &pcs, &wit).unwrap();
+        let other = wit.mutated("y", 7, F::ONE).unwrap();
+        let (proof, _) = prove(&graph, &pcs, &other, &mut new_transcript(b"gkr-test")).unwrap();
+        let mut tv = new_transcript(b"gkr-test");
+        assert!(verify(&graph, &pcs, &public, &proof, &mut tv).is_err());
+        let (proof, _) = prove(&graph, &pcs, &wit, &mut new_transcript(b"gkr-test")).unwrap();
+        let mut forged = public.clone();
+        let at = lo.flat_index(&[0, 2, 0]);
+        forged.outputs.get_mut("sq").unwrap().evals_mut()[at] += F::ONE;
         let mut tv = new_transcript(b"gkr-test");
         assert!(verify(&graph, &pcs, &forged, &proof, &mut tv).is_err());
     }

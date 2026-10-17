@@ -12,6 +12,10 @@
 //! the logits from the public logits.
 
 pub mod advice;
+mod arith;
+pub mod chunk;
+pub mod chunk_advice;
+pub mod offline;
 pub mod query;
 pub mod setup;
 

@@ -136,12 +136,17 @@ pub struct Commitments<P: Pcs<F, EF>> {
 
 impl<P: Pcs<F, EF>> Commitments<P> {
     fn new(pcs: &P, label: &str, tensors: BTreeMap<String, Tensor<F>>) -> Result<Self> {
+        Self::of(pcs, label, &tensors)
+    }
+
+    /// The commitments to tensors under a label, the tensors kept by the caller.
+    pub fn of(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
         let mut known = BTreeMap::new();
         let mut layouts = BTreeMap::new();
         for (name, t) in tensors {
-            let (c, d) = pcs.commit(&t);
+            let (c, d) = pcs.commit(t);
             layouts.insert(name.clone(), t.layout().clone());
-            known.insert(name, (c, d));
+            known.insert(name.clone(), (c, d));
         }
         let commitments = known.iter().map(|(n, (c, _))| (n.clone(), c)).collect();
         let digest = digest_of(label, &layouts, &commitments)?;

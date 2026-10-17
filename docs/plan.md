@@ -31,8 +31,9 @@ tests keep passing.
 | M3 | done | `2c31355` | `logup.md` | `logup`: tables with a closed-form index, tuple lookups, multiplicities, range tables and limbs, small and pair tables, three groupings, signed range checks, 14 tests, benchmarks |
 | M4 | done | `411d926` | `gkr.md` | `pcs` (trait, trivial Merkle commitment) and `gkr`: graph, commit policy, claim manager, instance grouping by powers of two, prover, verifier, per-node cost CSV, a toy v2 block at 2¹² tokens |
 | M5 | done | `fec78b5` | `tabpfn.md` | `tabpfn`: com_W with a digest which binds the metadata, com_KV, the v2 graph of a query, its advice from `model`, `commit-params` and `prove-online`, the six runs verified bit for bit, every advice class mutated |
-| M6 | next | | | |
-| M7 to M10 | not started | | | |
+| M6 | done on the M3 | the M6 commit | `offline.md` | `tabpfn` offline: com_X with its in-proof input clamps, the phase A graph from the shared relations, the cuts by block, by column and none, the statement digest of the boundaries, the cache pinned to com_KV, `prove-offline`, the full run at N = 1024 and F = 30 cut by blocks on the laptop; the cluster run is deferred to M8 |
+| M7 | next | | | |
+| M8 to M10 | not started | | | |
 
 *Repositories.* Two sibling directories. `../quantization_experiments` is the Python
 simulation: the package `qtab` (reference forward pass, fake quantization, strict
@@ -54,14 +55,15 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Evaluate a configuration on the 216 runs | `PYTHONPATH=. .venv/bin/python scripts/run_experiment.py configs/<name>.yaml --device cpu --shard i/n --save-rows`, one process per shard, then `scripts/merge_parts.py <name>`; about 20 minutes per configuration in 4 shards of 2 threads on the M3, or `cluster/run_experiment.sbatch` on Rorqual |
 | Export parameters and witnesses | `PYTHONPATH=. .venv/bin/python scripts/export_zktfm.py --config zktfm-v2 --out exports/v2 --small --full-trace --run cmc:0:128 ...` |
 | Cost a configuration under an arithmetisation | `qtab.cost.phase_a_builder(config, N, G, widths=w, arith="deferred-64")`, as `scripts/field_choice.py` does |
-| Rust unit tests and the small case | `cargo test`, about 1 minute |
-| The six evaluation runs, v1 and v2 | `cargo test --release -- --ignored`, about 5 minutes |
+| Rust unit tests and the small case, the inner loop | `cargo test`, about 2 minutes at M6, to be kept under 3 (see the test budget below) |
+| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 16 minutes at M6, run once per milestone before the commit |
+| The large tests of one module | `cargo test --release --test <module> -- --ignored` |
 | Every exported run against its trace, with the widths | `cargo run --release -- check-model [--dir ../quantization_experiments/exports/v2] [--widths widths.csv]` |
 | Sumcheck benchmarks | `cargo run --release -- bench [--sizes 20,23,26] [--only zerocheck,matmul] [--csv bench.csv]`; `sbatch scripts/bench_rorqual.sbatch` on a node |
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 
 *Reading list.* Before a milestone, read this plan, then the note of every milestone
-before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`), then the quantization notes it
+before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`, `offline.md`), then the quantization notes it
 cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
 the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
 for the deferred arithmetisation and the field. Each note ends with a paragraph on
@@ -102,6 +104,17 @@ s_max = 12. About a third of a query's prover is fixed cost (the table side, the
 batching of the claims and the commitments), and the time per pair of phase A,
 whose sites hold millions of lookups, is still to be measured.
 
+*What M6 leaves to M7*, restated from `offline.md`. Under the trivial commitment
+the proofs of the one-time phase are of 67 GB cut by blocks and about 91 GB cut by
+columns at N = 1024 and F = 30, of which the sumcheck messages are 26 MB; WHIR must
+open com_X and the boundaries as well as com_W and com_KV, prove their zero padding
+or commit their real positions only, and every block chunk opens the whole cache.
+A block chunk holds its whole witness until its proof is done, 28 GB of footprint at
+N = 1024 and F = 30, and the completion of the witness (limbs and multiplicities)
+adds 29% to the prover. Proofs have no serialised form, so there is no `verify`
+subcommand, and the cluster script `scripts/prove_offline_rorqual.sbatch` has not
+been run.
+
 *Measured so far.* Table 0c gives the constants which exist, for the cost model of
 Section 8 and for sizing the next milestones.
 
@@ -128,6 +141,9 @@ Rorqual CPU node with 192 threads.**
 | Query at N = 1024 and F = 30, prover / verifier, trivial commitment | 2.79 to 2.99 s / 1.25 to 1.26 s, proof of 354 MB, peak 2.5 to 2.9 GB | | `tabpfn.md` |
 | Query, marginal cost of one attention pair | 0.80 µs | | `tabpfn.md` |
 | c_lookup, c_range per limb, c_mm, c_mul, by node type in the largest query | 106, 185, 1.96 and 50 ns | | `tabpfn.md` |
+| One-time phase at N = 1024 and F = 30, cut by blocks, trivial commitment | 21 min wall-clock, 4,853 s user; prover 824 s, witness completion 237 s, advice 71 s, verifier 129 s; proofs of 67 GB; footprint 29 GB | | `offline.md` |
+| One-time phase, marginal cost of one attention pair | 0.37 to 0.42 µs in a column chunk, 0.64 to 0.69 µs in a block chunk; 4.3 µs single-core with everything included | | `offline.md` |
+| c_lookup, c_range per limb, c_mm, c_mul, by node type in the one-time phase | 57, 47, 0.54 and 25 ns | | `offline.md` |
 | Multiplicities, per lookup | 5 to 16 ns | | `logup.md`, Table 1 |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
@@ -142,6 +158,33 @@ the exported trace, v2 in `exports/v2` and v1 in `exports`, and both must keep
 passing. Every number in a note is measured or marked as an estimate; the per-pair
 counts of Section 3.8 and the widths of `semantics.md` are what the measurements
 are compared to.
+
+*Test and measurement budget.* The cycle of a milestone is bounded by its tests and
+its measurements, which took hours per milestone up to M6, so the tests are tiered
+and the large runs are deferred to the milestone which needs them.
+
+1. `cargo test` is the inner loop and stays under 3 minutes in debug. A test which
+   takes more than about 20 seconds there is `#[ignore]`d. Every soundness test, i.e.
+   a mutation or a forgery, runs on the smallest case which exercises its relation:
+   the toy of M4, `small_segment_N40` or a synthetic graph, never a full run.
+2. An implementer runs the ignored tests of its own module, once its code is final,
+   and not after each fix. The whole ignored set runs once per milestone, before the
+   commit, by whoever commits. The fix of a review finding re-runs the plain suite
+   and the tests the finding names.
+3. Until WHIR is in (M7), the prover times, the memories and the proof sizes are those
+   of the trivial commitment and decide nothing. A milestone therefore measures one
+   run per setting, on the small case and at N = 128, plus one point at N = 1024
+   when it takes under 5 minutes, enough to check the counts against `qtab.cost` and
+   to see that the code scales. There is no grid over N and F, no repeated run, no
+   full one-time phase at N = 1024 and no cluster run. The scale measurements, i.e.
+   the grids over N and F with three runs each, the full one-time phase at N = 1024
+   and F = 30, the cluster node and the fit of the constants of Section 8, are made
+   once, at M8, on the final commitment.
+4. A reviewer runs the plain suite and targeted tests of under 10 minutes, and
+   confirms a forgery on the small case.
+5. No run of more than about 10 minutes is started unless the milestone text asks
+   for it by name. If an acceptance criterion seems to need one, the agent reports
+   that and stops.
 
 ## 1. What we start from
 
@@ -213,7 +256,12 @@ which binds N and C.
 the model inputs of the N training rows, i.e. the features of shape (N, G, 4) and the
 targets of shape (N, 2) on the 12-bit grid, together with N and G. The prover outputs
 a commitment com_KV to the cache and a proof that the cache is the image of the
-committed inputs under the committed parameters, i.e. KV = PhaseA(W, X).
+committed inputs under the committed parameters, i.e. KV = PhaseA(W, X). The digest
+of com_X binds N and G, and since the verifier sees the inputs through their
+commitment only, their clamps are range-checked in the proof. The proof pins every
+entry of com_KV, including the columns of the last block other than the target's,
+which are zero, and the verifier returns the digest of com_KV, which the verifier of
+a query then trusts.
 
 *Online phase, once per query.* The public inputs are com_W, com_KV, the model inputs
 of one test row and the 10 logits. The verifier rejects a model input outside the
@@ -316,7 +364,10 @@ about five committed values (the rescale remainder of its score, the score, the
 exponential, the probability and the division remainder). This is of 250 MB in the
 base field per instance, and of about 1 GB with the extension-field working tables
 of the sumchecks. Under v2 (Section 3.8) a pair has two committed values, the
-exponential and a 7-bit remainder, and the instance is of about 100 MB (estimate). We therefore cut the
+exponential and a 7-bit remainder, and the instance is of about 100 MB (estimate);
+M6 measured 4.5 · 10⁷ committed entries per (block, column) chunk at this size, a
+proof of 369 MB under the trivial commitment and 4 to 6 GB per process, since the
+prover holds the whole witness and its extension-field tables. We therefore cut the
 one-time phase into chunks by default, see
 Section 3.6.
 
@@ -381,7 +432,8 @@ unity, which is enough for every polynomial we commit to.
 
 The cache is one polynomial, with the block index among its variables, of axes
 (kv, block, column, key, dim). The last block caches the target column only, which
-sits at column C − 1; its other columns are zero and never read. A query then
+sits at column C − 1; its other columns are zero, which the offline proof pins by a
+zero-check, and never read. A query then
 makes 24 claims on it, two per block, which are batched into one opening. The
 openings of several queries against the same cache can be batched further, which is
 the amortisation lever of `zkllm.md`, Section 3, and is measured at M7.
@@ -404,7 +456,10 @@ F = 30 under v1, and of the order of 2 · 10⁹ under v2 (estimates). The residu
 stream at the 11 boundaries is 3.4 · 10⁷ elements, 0.6% of that under v1 and 2%
 under v2, and the queries, keys and values of a block are of the same order. What the
 cut buys is independence: the chunks run on separate nodes with no coordination, a
-failed chunk is redone alone, and one block proof fits in about 1 GB on a laptop.
+failed chunk is redone alone. A block proof was estimated at about 1 GB; M6
+measured 2 GB at N = 128 and a footprint of 28 GB at N = 1024 and F = 30, since the
+prover holds every node's values until the proof is done, while a (block, column)
+chunk stays under 8 GB at every size.
 What it loses is proof size and verifier work: each chunk opens the parameters and
 the tables itself, and with WHIR that is of the order of 100 KB per chunk, i.e. some
 20 MB for 200 chunks against under 1 MB for one transcript (estimates). The prover
@@ -412,9 +467,25 @@ does the same sumchecks in the same order in both cases, since block i + 1 reads
 output of block i, so the single sweep is not faster. It needs the witness streamed
 from disk, 44 GB at this size, and a distributed sumcheck to use more than one node.
 
-As such, the per-block cut is the default for development, and the empty cut set is
-measured at M6 on a cluster node where the witness fits, which gives the proof-size
-and verifier numbers of the write-up. If the chunk proofs turn out too large, the
+*How the chunks are bound (M6).* Every boundary, i.e. the stream at a block
+boundary, and under the column cut the input, the queries, keys and values and the
+attention output of each column, is committed once, and the commitments are bound in
+a statement digest with com_W, com_X, com_KV and the name of the cut. Each chunk has
+its own transcript, seeded with the statement digest and its chunk label, so that a
+chunk proof cannot be moved to another statement, another cut or another position.
+The chunk which produces a boundary zero-checks it against what it computes, over
+the whole padded layout, and every chunk which reads it opens it as an input. The
+verifier requires exactly the chunks of the cut, in order, and may insist on one
+cut; every cut proves the same statement. The prover reads the exported cache only
+to compare with it, when the run carries one. Under the column cut the
+heads are the instance axis, so the sumchecks skip the padded heads (6 as 4 + 2),
+but the committed advice and the zero-checks span 8 heads, a third more entries
+than cut by blocks.
+
+As such, the per-block cut is the default for development. The single sweep costs
+the same as the block cut at N = 128 and fits the laptop only there (17 to 35 GB at
+N = 256); it is measured at M8 on a cluster node where the witness fits, which gives
+the proof-size and verifier numbers of the write-up. If the chunk proofs turn out too large, the
 fix is aggregation, not fewer cuts. We do not aggregate by recursion in this plan.
 
 ### 3.7 What we reuse and what we write
@@ -560,7 +631,8 @@ first.
 |---|---|---|---|---|
 | Which tensors are committed and which are reduced through: block boundaries, Q/K/V per column, the quotients of the rescales | the commit policy of the graph prover | per-block cut, every quotient committed | M6 (cuts), M7 (commitment cost) | M8 |
 | How the lookups are grouped into LogUp instances: per site, per table, per chunk | the grouping policy of `logup` | one instance per table per proof; per site is ruled out for a query (28.4 s and 4.6 GB, `tabpfn.md`) | M3, M5 | M8 |
-| Where the one-time phase is cut and how large a chunk is | the cut set and the chunk size | one block | M6 | M8 |
+| Where the one-time phase is cut and how large a chunk is | the cut set and the chunk size | one block; a column chunk stays under 8 GB, a block chunk needs 28 GB at N = 1024 and F = 30, the single sweep fits 16 GB at N = 128 only, and the column cut pads 6 heads to 8 (`offline.md`) | M6 | M8 |
+| The completion of the witness, i.e. the limbs and multiplicities, 29% of the prover of the one-time phase | the witness code of `logup` and `gkr` | as built | M6 | M8 |
 | The limb width of the range checks | `limb_bits` | 20, the fastest for a query against 16 and 12 (`tabpfn.md`) | M3, M5 | M8 |
 | k = 4 or k = 8 for the queries and keys (Section 4) | `qk_frac_bits` | 8 | M5 | M8 |
 | The exponential output format | the output bits of the table | 16 | M5, with a fidelity run | M8 |
@@ -886,7 +958,9 @@ The project is one crate, `zktfm`, with one module per part, in dependency order
    graph of a block chunk, the advice generation, the statements and the proofs;
 8. `main.rs`: the subcommands `check-export`, `commit-params`, `prove-offline`,
    `prove-online`, `verify` and `bench`. As of M5, `prove-online` verifies its
-   proof in the same process and there is no separate `verify` yet.
+   proof in the same process, and `prove-offline` verifies each chunk as soon as it
+   is proven; there is no separate `verify` yet, since proofs have no serialised
+   form.
 
 The Python side gets one script in `../quantization_experiments/scripts/`,
 `export_zktfm.py`. It writes the parameters (pre-shifted integer weights, biases,
@@ -983,27 +1057,40 @@ measured time per pair with the unit costs of `cost_model.md` and
 `field_choice.md`, and its per-node table is the first cost table of the model,
 from which the constants of Section 8 are fitted.
 
-**M6. Offline phase (4 weeks). Next.** The cut set of Section 3.6, the boundary
+**M6. Offline phase (4 weeks). Done on the M3, `offline.md`.** The cut set of Section 3.6, the boundary
 commitments, the cache commitment and the verifier of a cut proof, with the single
 sweep as the empty cut set. Accepted when
 the chunk proofs of the small case and of a run at N = 128 verify on the M3, and
-when a run at N = 1024 and F = 30 is proven on a cluster node. The time per chunk,
+when a run at N = 1024 and F = 30 is proven. The time per chunk,
 the number of chunks and the total are measured. The one-time phase has 1.1 · 10⁹
-attention pairs. At a time per pair of 1 to 10 µs (hypothesis), its attention is
-of 20 minutes to 3 hours of single-core time, i.e. 6 s to 1 minute per (block,
-column) instance. M5 measured 0.80 µs per pair at the margin of a query, on 8
-threads (`tabpfn.md`), the bottom of that range; the time per pair of phase A,
-whose pairs are N² per instance rather than 6 · N, is still to be measured. The chunks
-spread this over the cores of a node and over nodes, with the SLURM scripts of the
-quantization repository.
+attention pairs. At a time per pair of 1 to 10 µs (hypothesis), its attention was
+estimated at 20 minutes to 3 hours of single-core time, i.e. 6 s to 1 minute per
+(block, column) instance. *Outcome.* The run at N = 1024 and F = 30 was proven on
+the M3, cut by blocks, in 21 minutes of wall-clock and 81 minutes of single-core
+time for the whole phase, i.e. 4.3 µs per pair with everything included and 0.37
+to 0.69 µs per marginal pair (`offline.md`), and the counts of the attention
+products and of the 1.12 · 10⁹ exponential lookups equal those of `qtab.cost`. The
+cluster run was not made: under the trivial commitment its timings decide nothing,
+so it is deferred to M8, under WHIR, with `scripts/prove_offline_rorqual.sbatch`,
+a job array which spreads the chunks over the cores of a node and over nodes.
 
-**M7. WHIR (2 weeks).** The `p3-whir` adapter replaces the trivial commitment.
-Accepted when M5 and M6 pass with it, and when the proof sizes, the verifier times
-and the commitment share of the prover time are measured, including the cost of
-opening the cache for one query and for a batch of 16 queries.
+**M7. WHIR (2 weeks). Next.** The `p3-whir` adapter replaces the trivial commitment,
+for com_W, com_KV, com_X, the boundaries of the cuts and the advice, each with its
+zero padding proven or its real positions committed only, and with the opening of the
+whole cache by every block chunk of the one-time phase.
+Accepted when M5 and M6 pass with it, the one-time phase on the small case and at
+N = 128, and when the proof sizes, the verifier times and the commitment share of
+the prover time are measured, on a query at N = 128 and N = 1024 and on one chunk
+of the one-time phase at N = 128, including the cost of opening the cache for one
+query and for a batch of 16 queries. The larger runs wait for M8 (Section 0, test
+budget).
 
-**M8. Design review and cost tuning (2 weeks).** The decisions of Table 1c are
-taken from the measurements of M5 to M7: the commit policy, the lookup grouping, the
+**M8. Design review and cost tuning (2 weeks).** This milestone makes the scale
+measurements which the test budget of Section 0 defers: the grids over N in
+{128, 256, 512, 1024} and F in {10, 30} with three runs each, the full one-time
+phase at N = 1024 and F = 30 on a cluster node (`scripts/prove_offline_rorqual.sbatch`)
+and the fit of the constants of Section 8, all under WHIR. The decisions of Table 1c are
+taken from these measurements and those of M5 to M7: the commit policy, the lookup grouping, the
 cut set and the chunk size, the limb width, k, the exponential output format and the
 padding. Each is set by its measured cost, with a fidelity run where the semantics
 changes, and the thread count is tuned. The note re-estimates the cost model with
@@ -1045,10 +1132,12 @@ their interfaces may change. We pin the version, keep every use behind our own
 traits in the `sumcheck` and `pcs` modules, and accept rewriting an adapter rather
 than the project.
 
-*Memory of the one-time phase.* The 1 GB per instance of Section 3.3 is an estimate
-from the committed values; the working tables of the sumchecks in the extension field
-may double it. The cut set is a parameter, and a column can be split over its
-heads if needed.
+*Memory of the one-time phase.* The 1 GB per instance of Section 3.3 was an
+estimate; M6 measured 4 to 6 GB per (block, column) chunk and 28 GB of footprint per
+block chunk at N = 1024 and F = 30, since the prover keeps every node's values until
+the proof is done. Freeing a node once its claims are reduced, or streaming the
+witness, is the fix; until then the column cut is the one which fits 16 GB. The cut
+set is a parameter, and a column can be split over its heads if needed.
 
 *The cost of the attention pairs.* Nothing in this plan reduces the number of pairs,
 which is the term that dominates beyond N = 131 in the sumcheck model. The per-pair

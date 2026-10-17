@@ -16,6 +16,8 @@
 
 use std::collections::BTreeMap;
 
+use rayon::prelude::*;
+
 use super::query::QueryDims;
 use super::setup::{S_MAX, VARIANCE_BITS, cache_tensor, param_tensors};
 use super::{Query, Result, TabpfnError, public_inputs};
@@ -26,24 +28,55 @@ use crate::model::trace::{TraceResult, TraceSink};
 use crate::model::{Cache, IntTensor, Ops, Params, Run, layernorm_stats, phase_b};
 use crate::poly::{F, Tensor};
 
-/// Keeps every traced tensor, by key, in call order.
+/// Which traced tensors a capture keeps: by key and by the index of the call
+/// under that key.
+pub(super) type Keep = Box<dyn Fn(&str, usize) -> bool>;
+
+/// Keeps the traced tensors, by key, in call order: every one, or those `keep`
+/// selects, so that a pass over the training rows keeps only what a chunk reads.
 #[derive(Default)]
-struct Capture {
+pub(super) struct Capture {
     seen: BTreeMap<String, Vec<IntTensor>>,
+    calls: BTreeMap<String, usize>,
+    keep: Option<Keep>,
 }
 
 impl TraceSink for Capture {
     fn record(&mut self, key: &str, tensor: &IntTensor) -> TraceResult<()> {
-        self.seen
-            .entry(key.to_string())
-            .or_default()
-            .push(tensor.clone());
+        let call = self.calls.entry(key.to_string()).or_default();
+        let index = *call;
+        *call += 1;
+        if self.keep.as_ref().is_none_or(|k| k(key, index)) {
+            self.seen
+                .entry(key.to_string())
+                .or_default()
+                .push(tensor.clone());
+        }
         Ok(())
     }
 }
 
 impl Capture {
-    fn all(&self, key: &str) -> Result<&[IntTensor]> {
+    pub fn keeping(keep: Keep) -> Self {
+        Self {
+            keep: Some(keep),
+            ..Self::default()
+        }
+    }
+
+    /// The single traced tensor of a key, as traced.
+    pub fn whole(&self, key: &str) -> Result<IntTensor> {
+        let all = self.all(key)?;
+        if all.len() != 1 {
+            return Err(TabpfnError::Witness(format!(
+                "{key}: {} tensors traced",
+                all.len()
+            )));
+        }
+        Ok(all[0].clone())
+    }
+
+    pub fn all(&self, key: &str) -> Result<&[IntTensor]> {
         self.seen
             .get(key)
             .map(Vec::as_slice)
@@ -64,7 +97,7 @@ impl Capture {
     }
 }
 
-fn differs(what: &str) -> TabpfnError {
+pub(super) fn differs(what: &str) -> TabpfnError {
     TabpfnError::Witness(format!("{what} differs from the model"))
 }
 
@@ -83,51 +116,73 @@ fn rescale(
     let rows = x.len() / n_in;
     let mut q = vec![0i64; rows * n_out];
     let mut r = vec![0i64; rows * n_out];
-    for row in 0..rows {
-        let biased = bias_rows.is_none_or(|b| b[row]);
-        for o in 0..n_out {
-            let mut acc: i64 = 0;
-            for i in 0..n_in {
-                acc = x.data[row * n_in + i]
-                    .checked_mul(layer.weight.data[o * n_in + i])
-                    .and_then(|p| acc.checked_add(p))
-                    .ok_or_else(|| TabpfnError::Witness(format!("{site}: overflow")))?;
+    q.par_chunks_mut(n_out)
+        .zip(r.par_chunks_mut(n_out))
+        .enumerate()
+        .try_for_each(|(row, (q, r))| {
+            let biased = bias_rows.is_none_or(|b| b[row]);
+            for o in 0..n_out {
+                let mut acc: i64 = 0;
+                for i in 0..n_in {
+                    acc = x.data[row * n_in + i]
+                        .checked_mul(layer.weight.data[o * n_in + i])
+                        .and_then(|p| acc.checked_add(p))
+                        .ok_or_else(|| TabpfnError::Witness(format!("{site}: overflow")))?;
+                }
+                if biased && let Some(b) = &layer.bias {
+                    acc = acc
+                        .checked_add(b.data[o])
+                        .ok_or_else(|| TabpfnError::Witness(format!("{site}: overflow")))?;
+                }
+                let quotient = acc >> layer.shift;
+                q[o] = quotient;
+                r[o] = acc - (quotient << layer.shift);
             }
-            if biased && let Some(b) = &layer.bias {
-                acc = acc
-                    .checked_add(b.data[o])
-                    .ok_or_else(|| TabpfnError::Witness(format!("{site}: overflow")))?;
-            }
-            let quotient = acc >> layer.shift;
-            q[row * n_out + o] = quotient;
-            r[row * n_out + o] = acc - (quotient << layer.shift);
-        }
-    }
+            Ok::<(), TabpfnError>(())
+        })?;
     let mut shape = x.shape.clone();
     *shape.last_mut().unwrap() = n_out;
     Ok((IntTensor::new(shape.clone(), q), IntTensor::new(shape, r)))
 }
 
-struct Advice<'a> {
-    params: &'a Params,
-    policy: &'a CommitPolicy,
-    trace: Capture,
-    out: BTreeMap<String, (Vec<&'static str>, IntTensor)>,
+pub(super) struct Advice<'a> {
+    pub params: &'a Params,
+    pub policy: &'a CommitPolicy,
+    pub trace: Capture,
+    pub out: BTreeMap<String, (Vec<&'static str>, IntTensor)>,
 }
 
-impl Advice<'_> {
-    fn put(&mut self, name: &str, axes: &[&'static str], t: IntTensor) {
+impl<'a> Advice<'a> {
+    pub fn new(params: &'a Params, policy: &'a CommitPolicy, trace: Capture) -> Self {
+        Self {
+            params,
+            policy,
+            trace,
+            out: BTreeMap::new(),
+        }
+    }
+
+    pub fn put(&mut self, name: &str, axes: &[&'static str], t: IntTensor) {
         self.out.insert(name.to_string(), (axes.to_vec(), t));
+    }
+
+    /// The advice under the graph's layouts.
+    pub fn witness(&self) -> Result<Witness> {
+        let mut w = Witness::default();
+        for (name, (axes, t)) in &self.out {
+            w.insert(name, Tensor::<F>::from_int(axes, t)?);
+        }
+        Ok(w)
     }
 
     /// The remainder of a linear layer, and its quotient when the policy commits
     /// quotients, checked against the model's output on the rows `model_rows` of
     /// the result. Returns the quotient.
-    fn linear(
+    pub fn linear(
         &mut self,
         site: &str,
         x: &IntTensor,
-        axes: [&'static str; 2],
+        axes: &[&'static str],
         bias_rows: Option<&[bool]>,
         model: &IntTensor,
         model_rows: &[usize],
@@ -141,9 +196,9 @@ impl Advice<'_> {
                 return Err(differs(&format!("{site}: the quotient of row {row}")));
             }
         }
-        self.put(&format!("{site}.rem"), &axes, r);
+        self.put(&format!("{site}.rem"), axes, r);
         if self.policy.quotients {
-            self.put(site, &axes, q.clone());
+            self.put(site, axes, q.clone());
         }
         Ok(q)
     }
@@ -153,7 +208,7 @@ impl Advice<'_> {
     /// for the rows of one value block, and outputs `(R, D)`; written under the
     /// shapes of the graph.
     #[allow(clippy::too_many_arguments)]
-    fn attention(
+    pub fn attention(
         &mut self,
         site: &str,
         scores: &IntTensor,
@@ -174,31 +229,42 @@ impl Advice<'_> {
         let mut rho = vec![0i64; rows * keys];
         let mut sigma = vec![0i64; rows * keys];
         let mut div_rem = vec![0i64; rows * d];
-        for row in 0..rows {
-            let s = &scores.data[row * keys..(row + 1) * keys];
-            let ex = &e.data[row * keys..(row + 1) * keys];
-            let m = *s.iter().max().unwrap();
-            max[row] = m;
-            for j in 0..keys {
-                let diff = m - s[j];
-                rho[row * keys + j] = diff & ((1 << shift) - 1);
-                let h = diff >> shift;
-                sigma[row * keys + j] = i64::from(h >= size);
-                if ex[j] != table[h.min(size) as usize] {
-                    return Err(differs(&format!("{site}: the exponential ({row}, {j})")));
+        max.par_iter_mut()
+            .zip(rho.par_chunks_mut(keys))
+            .zip(sigma.par_chunks_mut(keys))
+            .zip(div_rem.par_chunks_mut(d))
+            .enumerate()
+            .try_for_each(|(row, (((max, rho), sigma), div_rem))| {
+                let s = &scores.data[row * keys..(row + 1) * keys];
+                let ex = &e.data[row * keys..(row + 1) * keys];
+                let m = *s.iter().max().unwrap();
+                *max = m;
+                for j in 0..keys {
+                    let diff = m - s[j];
+                    rho[j] = diff & ((1 << shift) - 1);
+                    let h = diff >> shift;
+                    sigma[j] = i64::from(h >= size);
+                    if ex[j] != table[h.min(size) as usize] {
+                        return Err(differs(&format!("{site}: the exponential ({row}, {j})")));
+                    }
                 }
-            }
-            let sum: i64 = ex.iter().sum();
-            let v = &values[row / per_block];
-            for l in 0..d {
-                let o: i64 = (0..keys).map(|j| ex[j] * v.data[j * d + l]).sum();
-                let r = o - y.data[row * d + l] * sum;
-                if !(0..sum).contains(&r) {
-                    return Err(differs(&format!("{site}: the division ({row}, {l})")));
+                let sum: i64 = ex.iter().sum();
+                let v = &values[row / per_block];
+                let mut o = vec![0i64; d];
+                for (&x, vj) in ex.iter().zip(v.data.chunks(d)) {
+                    for (ol, &w) in o.iter_mut().zip(vj) {
+                        *ol += x * w;
+                    }
                 }
-                div_rem[row * d + l] = r;
-            }
-        }
+                for l in 0..d {
+                    let r = o[l] - y.data[row * d + l] * sum;
+                    if !(0..sum).contains(&r) {
+                        return Err(differs(&format!("{site}: the division ({row}, {l})")));
+                    }
+                    div_rem[l] = r;
+                }
+                Ok(())
+            })?;
         let rows_axes = [pair_axes[0], pair_axes[1]];
         let pair_shape = vec![row_shape[0], row_shape[1], keys];
         let out_axes = [pair_axes[0], pair_axes[1], "dim"];
@@ -239,6 +305,20 @@ impl Advice<'_> {
     /// The LayerNorm witnesses of `site` on its input `x` of `(columns, E)`, checked
     /// against the model's output.
     fn layernorm(&mut self, site: &str, x: &IntTensor, model: &IntTensor) -> Result<()> {
+        let tokens = x.len() / self.params.layernorm.width;
+        self.layernorm_on(site, x, model, &["column"], &[tokens])
+    }
+
+    /// The LayerNorm witnesses of `site` on its input `x`, whose tokens are of the
+    /// axes `tok` and the shape `shape`, checked against the model's output.
+    pub fn layernorm_on(
+        &mut self,
+        site: &str,
+        x: &IntTensor,
+        model: &IntTensor,
+        tok: &[&'static str],
+        shape: &[usize],
+    ) -> Result<()> {
         let ln = &self.params.layernorm;
         let (width, eps) = (ln.width, ln.eps_int);
         let (k, t) = (ln.mantissa_bits as i32, ln.rsqrt_bits as i32);
@@ -286,21 +366,29 @@ impl Advice<'_> {
                 rem[tkn * width + l] = product - (y << out_shift);
             }
         }
+        if shape.iter().product::<usize>() != tokens {
+            return Err(TabpfnError::Witness(format!(
+                "{site}: {tokens} tokens of shape {shape:?}"
+            )));
+        }
         for (name, v) in cols {
             self.put(
                 &format!("{site}.{name}"),
-                &["column"],
-                IntTensor::new(vec![tokens], v),
+                tok,
+                IntTensor::new(shape.to_vec(), v),
             );
         }
-        let shape = vec![tokens, width];
+        let mut axes = tok.to_vec();
+        axes.push("lane");
+        let mut full = shape.to_vec();
+        full.push(width);
         self.put(
             &format!("{site}.rem"),
-            &["column", "lane"],
-            IntTensor::new(shape.clone(), rem),
+            &axes,
+            IntTensor::new(full.clone(), rem),
         );
         if self.policy.quotients {
-            self.put(site, &["column", "lane"], IntTensor::new(shape, out));
+            self.put(site, &axes, IntTensor::new(full, out));
         }
         Ok(())
     }
@@ -354,12 +442,7 @@ pub fn row_witness(
     if logits.data[..] != run.logits.data[row * a.n_out..(row + 1) * a.n_out] {
         return Err(differs("the logits of the row"));
     }
-    let mut adv = Advice {
-        params,
-        policy,
-        trace,
-        out: BTreeMap::new(),
-    };
+    let mut adv = Advice::new(params, policy, trace);
 
     // The public inputs, as the verifier builds them.
     let inputs = public_inputs(params, &Query::of_run(params, run, row)?)?;
@@ -372,7 +455,7 @@ pub fn row_witness(
     adv.linear(
         "embed.features",
         &feat,
-        ["column", "lane"],
+        &["column", "lane"],
         None,
         &xf_model,
         &rows_g,
@@ -382,7 +465,7 @@ pub fn row_witness(
     adv.linear(
         "embed.target",
         &tgt,
-        ["column", "lane"],
+        &["column", "lane"],
         Some(&bias_rows),
         &xt_model,
         &[c - 1],
@@ -410,7 +493,7 @@ pub fn row_witness(
         let q = adv.linear(
             &format!("{fs}.q"),
             &x_q,
-            ["column", "lane"],
+            &["column", "lane"],
             None,
             &q_model,
             &all,
@@ -419,7 +502,7 @@ pub fn row_witness(
         let k = adv.linear(
             &format!("{fs}.k"),
             &x,
-            ["kcol", "lane"],
+            &["kcol", "lane"],
             None,
             &k_model,
             &cols,
@@ -428,7 +511,7 @@ pub fn row_witness(
         let v = adv.linear(
             &format!("{fs}.v"),
             &x,
-            ["kcol", "lane"],
+            &["kcol", "lane"],
             None,
             &v_model,
             &cols,
@@ -465,7 +548,7 @@ pub fn row_witness(
         adv.linear(
             &format!("{fs}.out"),
             &merged,
-            ["column", "lane"],
+            &["column", "lane"],
             None,
             &out_model,
             &all,
@@ -480,7 +563,7 @@ pub fn row_witness(
         let q = adv.linear(
             &format!("{site}.item.q"),
             &x1,
-            ["column", "lane"],
+            &["column", "lane"],
             None,
             &qi_model,
             &all,
@@ -530,7 +613,7 @@ pub fn row_witness(
         adv.linear(
             &format!("{site}.item.out"),
             &attn,
-            ["column", "lane"],
+            &["column", "lane"],
             None,
             &out_model,
             &all,
@@ -542,7 +625,7 @@ pub fn row_witness(
         adv.linear(
             &format!("{site}.mlp.in"),
             &x2,
-            ["column", "hidden"],
+            &["column", "hidden"],
             None,
             &u_model,
             &all,
@@ -557,7 +640,7 @@ pub fn row_witness(
         adv.linear(
             &format!("{site}.mlp.out"),
             &gelu,
-            ["column", "lane"],
+            &["column", "lane"],
             None,
             &z_model,
             &all,
@@ -569,7 +652,7 @@ pub fn row_witness(
 
     // The head on the target token.
     let u_model = adv.trace.one("head.in:linear")?;
-    adv.linear("head.in", &x, ["column", "hidden"], None, &u_model, &[0])?;
+    adv.linear("head.in", &x, &["column", "hidden"], None, &u_model, &[0])?;
     let gelu = adv.trace.one("head:gelu")?;
     let gelu = gelu.reshape(vec![1, a.X]);
     adv.put("head.gelu", &["column", "hidden"], gelu.clone());
@@ -577,17 +660,14 @@ pub fn row_witness(
     adv.linear(
         "head.out",
         &gelu,
-        ["column", "logit"],
+        &["column", "logit"],
         None,
         &logit_model,
         &[0],
     )?;
 
     // Every advice, input, parameter and the cache, under the graph's layouts.
-    let mut w = Witness::default();
-    for (name, (axes, t)) in &adv.out {
-        w.insert(name, Tensor::<F>::from_int(axes, t)?);
-    }
+    let mut w = adv.witness()?;
     for (name, t) in inputs {
         w.insert(&name, t);
     }
@@ -596,6 +676,17 @@ pub fn row_witness(
         "cache".to_string(),
         cache_tensor(&run.cache_keys, &run.cache_values, c)?,
     );
+    fill_committed(graph, &mut w, setup)?;
+    Ok((w, logits))
+}
+
+/// The inputs and parameters of a graph which the witness lacks, from `setup` and
+/// under the graph's layouts, which may name the axes otherwise.
+pub(super) fn fill_committed(
+    graph: &Graph,
+    w: &mut Witness,
+    mut setup: BTreeMap<String, Tensor<F>>,
+) -> Result<()> {
     for n in &graph.nodes {
         if matches!(n.kind, Kind::Param | Kind::Input) && !w.values.contains_key(&n.name) {
             let t = setup
@@ -614,5 +705,5 @@ pub fn row_witness(
             w.insert(&n.name, Tensor::new(n.layout.clone(), t.into_evals())?);
         }
     }
-    Ok((w, logits))
+    Ok(())
 }

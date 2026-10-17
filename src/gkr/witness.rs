@@ -72,22 +72,50 @@ impl AxisMask {
     }
 }
 
+/// Which bits of a flat index hold a given index of some axes: per axis, its least
+/// significant bit, its width and the index.
+pub(crate) struct AxisAt {
+    fields: Vec<(usize, usize, usize)>,
+}
+
+impl AxisAt {
+    pub(crate) fn new(layout: &Layout, at: &[(String, usize)]) -> Result<Self> {
+        let n = layout.num_variables();
+        let fields = at
+            .iter()
+            .map(|(a, j)| {
+                let i = layout.index_of(a)?;
+                let vars = layout.vars(i);
+                Ok((n - vars.end, vars.len(), *j))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { fields })
+    }
+
+    #[inline]
+    pub(crate) fn hit(&self, x: usize) -> bool {
+        self.fields
+            .iter()
+            .all(|&(lsb, w, j)| (x >> lsb) & ((1 << w) - 1) == j)
+    }
+}
+
 fn linear(
     layout: &Layout,
-    terms: &[(&Tensor<F>, F, AxisMask)],
+    terms: &[(&Tensor<F>, F, AxisMask, AxisAt)],
     constants: &[(F, AxisMask)],
 ) -> Result<Tensor<F>> {
     let projections = terms
         .iter()
-        .map(|(t, _, _)| layout.projection(t.layout()))
+        .map(|(t, _, _, _)| layout.projection(t.layout()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let evals = (0..layout.len())
         .into_par_iter()
         .with_min_len(1 << 10)
         .map(|x| {
             let mut v = F::ZERO;
-            for ((t, c, m), p) in terms.iter().zip(&projections) {
-                if m.real(x) {
+            for ((t, c, m, at), p) in terms.iter().zip(&projections) {
+                if m.real(x) && at.hit(x) {
                     v += *c * t.evals()[p.apply(x)];
                 }
             }
@@ -307,6 +335,7 @@ pub fn evaluate(
                                 get(&values, t.tensor),
                                 t.coeff,
                                 AxisMask::new(&node.layout, &t.factor)?,
+                                AxisAt::new(&node.layout, &t.at)?,
                             ))
                         })
                         .collect::<Result<Vec<_>>>()?;

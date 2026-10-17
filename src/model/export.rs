@@ -396,9 +396,13 @@ impl Run {
         let dims: Dims = file.json("dims")?;
         let mut cache_keys = Vec::new();
         let mut cache_values = Vec::new();
-        for i in 0..dims.L {
-            cache_keys.push(take(&mut tensors, &format!("cache/keys/{i}"))?);
-            cache_values.push(take(&mut tensors, &format!("cache/values/{i}"))?);
+        // A training set to be proven need not come with its cache, which phase A
+        // computes: a run file has every block's cache or none.
+        if tensors.contains_key("cache/keys/0") {
+            for i in 0..dims.L {
+                cache_keys.push(take(&mut tensors, &format!("cache/keys/{i}"))?);
+                cache_values.push(take(&mut tensors, &format!("cache/values/{i}"))?);
+            }
         }
         let run = Self {
             name: file.string("run")?.to_string(),

@@ -29,6 +29,11 @@ by default the `v2` subdirectory of the above; the tests run on both when presen
     cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --row 0 --csv query.csv
     cargo run --release -- prove-online --run cmc_s0_N128 --policy reduced --limb-bits 16
     cargo test --release --test tabpfn -- --ignored  # six runs, every mutation, com_W and com_KV bound
+    cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --csv chunks.csv
+    cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --list
+    cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --chunk 5,6
+    cargo test --release --test offline -- --ignored # three cuts, N = 128, every mutation, binding
+    sbatch --array=0-24 scripts/prove_offline_rorqual.sbatch   # phase A at N = 1024 on Rorqual
     sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node
     cargo bench                              # Goldilocks throughput
 
@@ -61,5 +66,16 @@ The online phase (milestone M5, `docs/tabpfn.md`) is `tabpfn`: the parameters an
 large tables committed once under `com_W`, whose digest binds the metadata the graphs
 are built from, the cache of a training set under `com_KV`, the graph of a query,
 i.e. phase B of one test row under v2, its advice from `model`, and the prover and
-verifier of the statement `logits = PhaseB(W, KV, x)`. `cargo test` proves a query of
-the small case; the six evaluation runs and the soundness tests are `#[ignore]`.
+verifier of the statement `logits = PhaseB(W, KV, x)`. `cargo test` checks the
+relations of a query of the small case; its proof, the six evaluation runs and the
+soundness tests are `#[ignore]`.
+
+The offline phase (milestone M6, `docs/offline.md`) is `tabpfn::chunk`,
+`tabpfn::chunk_advice` and `tabpfn::offline`: the training rows committed under `com_X`,
+the graphs of phase A cut into chunks, one per block or within a block per column of
+the item attention, or one for the whole phase, the boundaries between chunks
+committed once, the advice of a chunk from `model`, and the prover and verifier of
+`KV = PhaseA(W, X)`, whose `com_KV` the queries of M5 read. `cargo test` checks the
+relations of the last block of the small case and the checks of the statement; the
+proofs of the small case under the three cuts, the runs at N = 128 and the soundness
+tests are `#[ignore]`.
