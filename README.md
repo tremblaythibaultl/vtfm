@@ -22,6 +22,9 @@ by default the `v2` subdirectory of the above; the tests run on both when presen
     cargo run --release -- bench --only logup-range,logup-pair,logup-small,logup-table
     cargo run --release -- bench --only logup-per-table,logup-per-chunk,logup-per-site
     cargo test --release --test logup -- --ignored   # lookups of 2^26 values, about 9 GB
+    cargo run --release -- prove-toy         # the toy block of M4 on 2^12 tokens, proven and verified
+    cargo run --release -- prove-toy --policy reduced --limb-bits 16 --csv cost.csv
+    cargo test --release --test gkr -- --ignored     # the toy of 2^12 tokens and every mutation
     sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node
     cargo bench                              # Goldilocks throughput
 
@@ -42,3 +45,10 @@ trees of `sumcheck`, with tables of an index column and value columns, tuple loo
 compressed by a challenge, multiplicities, the range tables and the limb split of wider
 values, small tables, and the grouping of the sites of a proof into instances, one per
 table by default, per site or per chunk as the alternatives.
+
+The graph prover (milestone M4, `docs/gkr.md`) is `pcs` and `gkr`: the commitment trait
+and the trivial commitment; the graph of tensor operations with its commit policy, the
+claim manager, the prover and the verifier, the grouping of instance counts by powers
+of two, and the cost of the prover per node type and per site in the columns of
+`results/p2_cost.csv`. Its acceptance test is `gkr::toy`, one block of v2 in miniature,
+proven, verified and rejected under a mutation of every advice tensor.

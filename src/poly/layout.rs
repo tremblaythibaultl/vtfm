@@ -88,7 +88,7 @@ impl Axis {
         acc
     }
 
-    /// The dense mask, for the tests of the closed form.
+    /// The dense mask of this axis, of which `Layout::mask_table` is the product.
     pub fn mask_table<F: Field>(&self) -> Vec<F> {
         (0..self.padded_size())
             .map(|x| F::from_bool(x < self.size))
@@ -133,6 +133,24 @@ enum VarTag {
     Zero,
     Empty,
     Block { odd: usize, len: usize },
+}
+
+/// The map from a flat index of a layout to the flat index of a sub-layout: the bit
+/// fields of the sub-layout's axes, least significant bit and width, concatenated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Projection {
+    fields: Vec<(usize, usize)>,
+}
+
+impl Projection {
+    #[inline]
+    pub fn apply(&self, index: usize) -> usize {
+        let mut out = 0;
+        for &(lsb, width) in &self.fields {
+            out = (out << width) | ((index >> lsb) & ((1 << width) - 1));
+        }
+        out
+    }
 }
 
 /// The axes of a tensor in significance order: the first axis holds the most
@@ -243,7 +261,8 @@ impl Layout {
         Ok(acc)
     }
 
-    /// The dense mask over every padded position, for tests.
+    /// The dense mask over every padded position: the prover's tables of a mask and
+    /// the commitment's check of the padding, the verifier using `mask_eval`.
     pub fn mask_table<F: Field>(&self) -> Vec<F> {
         let tables: Vec<Vec<F>> = self.axes.iter().map(|a| a.mask_table()).collect();
         let mut out = vec![F::ONE];
@@ -379,6 +398,65 @@ impl Layout {
             .map(|n| self.axis(n).cloned())
             .collect::<Result<_>>()?;
         Self::from_axes(axes)
+    }
+
+    /// Whether `sub` is this layout on some of its axes: the same axes, in the same
+    /// order, each of the same size. A tensor of layout `sub` broadcast over the other
+    /// axes is then a polynomial in a subset of the variables.
+    pub fn contains(&self, sub: &Layout) -> bool {
+        let mut i = 0;
+        for a in &sub.axes {
+            match self.axes[i..].iter().position(|b| b == a) {
+                Some(j) => i += j + 1,
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// The projection onto the axes of `sub`, which this layout contains.
+    pub fn projection(&self, sub: &Layout) -> Result<Projection> {
+        if !self.contains(sub) {
+            return Err(PolyError::Shape(format!(
+                "{} is not a sub-layout of {}",
+                sub.describe(),
+                self.describe()
+            )));
+        }
+        let fields = sub
+            .axes
+            .iter()
+            .map(|a| {
+                let i = self.index_of(&a.name).unwrap();
+                let vars = self.vars(i);
+                (self.num_variables() - vars.end, a.log)
+            })
+            .collect();
+        Ok(Projection { fields })
+    }
+
+    /// The coordinates of the axes of `sub` in a point of this layout.
+    pub fn sub_point<EF: Copy>(&self, sub: &Layout, point: &[EF]) -> Result<Vec<EF>> {
+        if point.len() != self.num_variables() {
+            return Err(PolyError::Shape(format!(
+                "a point of {} coordinates on {} of {} variables",
+                point.len(),
+                self.describe(),
+                self.num_variables()
+            )));
+        }
+        if !self.contains(sub) {
+            return Err(PolyError::Shape(format!(
+                "{} is not a sub-layout of {}",
+                sub.describe(),
+                self.describe()
+            )));
+        }
+        let mut out = Vec::with_capacity(sub.num_variables());
+        for a in &sub.axes {
+            out.extend_from_slice(&point[self.vars(self.index_of(&a.name)?)]);
+        }
+        Ok(out)
     }
 
     /// `name(size/2^log)` per axis, for messages.

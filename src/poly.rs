@@ -29,7 +29,7 @@ use p3_field::extension::BinomialExtensionField;
 use p3_goldilocks::Goldilocks;
 
 pub use eq::{eq_eval, eq_table, restrict_vars};
-pub use layout::{Axis, Layout, PolyError, log2_ceil};
+pub use layout::{Axis, Layout, PolyError, Projection, log2_ceil};
 pub use tensor::{Tensor, embed, unembed};
 
 /// The base field of the witnesses and tables.

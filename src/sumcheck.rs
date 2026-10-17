@@ -1,10 +1,11 @@
 //! Sumcheck drivers on top of `p3-sumcheck` (plan, Sections 3.2, 3.7 and 6, item 2):
 //! Thaler's matrix product batched over instances, the zero-check of a linear
-//! relation, the degree-three layer of a fraction tree, the sum and product trees
-//! over one axis, and the batching of claims on one tensor. Each driver has a
-//! prover, a verifier and a shape which both sides build from the layouts and never
-//! from a proof; the prover and the verifier derive the same challenges from a
-//! Fiat-Shamir transcript which observes every claim and every prover message.
+//! relation, the element-wise product of two tensors, the degree-three layer of a
+//! fraction tree, the sum and product trees over one axis, and the batching of
+//! claims on one tensor. Each driver has a prover, a verifier and a shape which both
+//! sides build from the layouts and never from a proof; the prover and the verifier
+//! derive the same challenges from a Fiat-Shamir transcript which observes every
+//! claim and every prover message.
 //!
 //! A reduction takes claims on an output and returns claims on inputs. A `Claim` is
 //! an evaluation point in the extension field and a value, on a named tensor; the
@@ -19,6 +20,7 @@
 pub mod batch;
 pub mod engine;
 pub mod fraction;
+pub mod hadamard;
 pub mod matmul;
 pub mod rounds;
 pub mod transcript;

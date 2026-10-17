@@ -227,6 +227,20 @@ impl<A: Field> Tensor<A> {
         Ok(Self { layout, ..self })
     }
 
+    /// This tensor repeated over the other axes of a layout which contains its own.
+    pub fn broadcast(&self, to: &Layout) -> Result<Self> {
+        if to == &self.layout {
+            return Ok(self.clone());
+        }
+        let proj = to.projection(&self.layout)?;
+        let evals = (0..to.len())
+            .into_par_iter()
+            .with_min_len(1 << 12)
+            .map(|x| self.evals[proj.apply(x)])
+            .collect();
+        Tensor::new(to.clone(), evals)
+    }
+
     /// The axes in another order. This moves every entry; the drivers address axes
     /// by name so that it is rarely needed.
     pub fn transpose_copy(&self, order: &[&str]) -> Result<Self> {
@@ -445,5 +459,29 @@ mod tests {
         assert_eq!(p.clone().reshape(&[("x", 24)]).unwrap().layout().ndim(), 1);
         assert!(p.clone().reshape(&[("a", 4), ("b", 6)]).is_err());
         assert_eq!(p.clone().reshape(&[("t", 3), ("e", 8)]).unwrap(), p);
+    }
+
+    /// A tensor over some of the axes of a layout, broadcast over the others, is the
+    /// polynomial in the variables of its axes: its value at a point is its value at
+    /// the coordinates of those axes.
+    #[test]
+    fn broadcast_is_a_polynomial_in_fewer_variables() {
+        let mut rng = SmallRng::seed_from_u64(10);
+        let full = Layout::new(&[("g", 3), ("t", 5), ("e", 6)]).unwrap();
+        let sub = Layout::new(&[("g", 3), ("e", 6)]).unwrap();
+        let t = IntTensor::new(
+            vec![3, 6],
+            (0..18).map(|_| rng.random_range(-100..100)).collect(),
+        );
+        let small = Tensor::<F>::from_int(&["g", "e"], &t).unwrap();
+        let big = small.broadcast(&full).unwrap();
+        assert_eq!(big.get(&[2, 7, 4]), small.get(&[2, 4]));
+        let q = point(&mut rng, full.num_variables());
+        let qs = full.sub_point(&sub, &q).unwrap();
+        assert_eq!(big.eval_naive(&q), small.eval_naive(&qs));
+        assert!(full.contains(&sub));
+        assert!(!full.contains(&Layout::new(&[("e", 6), ("g", 3)]).unwrap()));
+        assert!(!full.contains(&Layout::new(&[("g", 4)]).unwrap()));
+        assert!(small.broadcast(&Layout::new(&[("g", 3)]).unwrap()).is_err());
     }
 }

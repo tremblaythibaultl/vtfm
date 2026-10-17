@@ -28,9 +28,10 @@ tests keep passing.
 | M1 | done for v1 and v2 | `5e3ca48`, v2 in `d69f821` | `model.md` | `model::ops` and `model::forward`, bit-exact with the Python traces of both semantics on 7 runs |
 | M2 | done | `bd414cd` | `sumcheck.md` | `poly` and `sumcheck`: layouts, masks, restriction, Thaler product, zero-check, fraction, sum and product trees, claim batching, 45 tests, benchmarks |
 | v2 adoption | done | `d69f821` | `field_choice.md`, addendum of `semantics.md` | the deferred arithmetisation, v2 at 99.96% on 216 runs, exports in `exports/v2` |
-| M3 | done | the M3 commit | `logup.md` | `logup`: tables with a closed-form index, tuple lookups, multiplicities, range tables and limbs, small and pair tables, three groupings, signed range checks, 14 tests, benchmarks |
-| M4 | next | | | |
-| M5 to M10 | not started | | | |
+| M3 | done | `2c31355` | `logup.md` | `logup`: tables with a closed-form index, tuple lookups, multiplicities, range tables and limbs, small and pair tables, three groupings, signed range checks, 14 tests, benchmarks |
+| M4 | done | the M4 commit | `gkr.md` | `pcs` (trait, trivial Merkle commitment) and `gkr`: graph, commit policy, claim manager, instance grouping by powers of two, prover, verifier, per-node cost CSV, a toy v2 block at 2¹² tokens |
+| M5 | next | | | |
+| M6 to M10 | not started | | | |
 
 *Repositories.* Two sibling directories. `../quantization_experiments` is the Python
 simulation: the package `qtab` (reference forward pass, fake quantization, strict
@@ -59,7 +60,7 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 
 *Reading list.* Before a milestone, read this plan, then the note of every milestone
-before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`), then the quantization notes it
+before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`), then the quantization notes it
 cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
 the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
 for the deferred arithmetisation and the field. Each note ends with a paragraph on
@@ -108,6 +109,8 @@ Rorqual CPU node with 192 threads.**
 | v2 range-check limbs of 20 bits, phase A at N = 1024 | 4.16 · 10⁹ | | `qtab.cost` with `limb_bits = 20`, `logup.md` |
 | LogUp, per lookup, sites of 2²² to 2²³ | 30 to 47 ns, 33 to 37 ns repeated in one process | | `logup.md`, Tables 1 and 3 |
 | LogUp, per table row | 31 to 39 ns | | `logup.md`, Table 2 |
+| Toy v2 block of 2¹² tokens, prover / verifier | 0.53 to 0.57 s / 0.13 to 0.15 s | | `gkr.md`, Table 1 |
+| LogUp inside the toy, per lookup with the table side | 92 ns | | `gkr.md`, Table 2 |
 | Multiplicities, per lookup | 5 to 16 ns | | `logup.md`, Table 1 |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
@@ -303,6 +306,22 @@ masked after the exponential, i.e. e_i is multiplied by a public mask over the k
 axis, so that they take no probability mass. Padded rows and columns are masked the
 same way.
 
+The padding must also be pinned in the proof. The relations of Section 5 read the
+padded positions (the sum of a LayerNorm over its lanes, the contraction of a
+product, the recomposition of limbs) and the lookups do not, so a prover could put
+values there which no lookup sees: e.g. q + 1 and r − 2^s on a padded lane of the
+queries satisfy the rescale relation, and the same change on the keys moves the
+real scores through the contraction over lanes (`gkr.md`). Every tensor which no
+relation defines, i.e. the inputs, the parameters, the advice, the limbs and the
+multiplicities, is therefore zero off its real positions, and the opening checks it:
+the trivial commitment rejects a nonzero padded value, and the WHIR adapter of M7
+must commit the real positions only or prove the zeros. A derived tensor which is
+cut and committed is pinned by its definition and is exempt. A derived value which
+is range-checked must be zero on the padding as well, since its recomposition holds
+at every position; a term broadcast over an axis therefore carries the mask of that
+axis, e.g. S − 1 − ρ over the lanes, and the bias of a linear layer is
+mask_tokens ⊗ B.
+
 Padding E to 256 is padding H to 8 heads of 32, since a head is a slice of 32 lanes
 of E. The attention is nonetheless proven for 6 heads only: the heads are the
 instance index of the batched attention sumchecks, and the instances of one block
@@ -432,8 +451,12 @@ We apply this in four places:
    being a remainder checked per pair, and the agreement is of 99.96%, that of the
    per-pair rescale. We take k = 8, which costs 8% more than k = 4;
 3. A rescale which a lookup follows is checked by its remainder only, since the
-   lookup bounds the quotient. A residual addition is not range-checked: the
-   LayerNorm which consumes it checks its input;
+   lookup bounds the quotient. A residual addition is not range-checked. The
+   LayerNorm which consumes it range-checks its mean and variance, not its input,
+   so the proven function has no clamp at the residual sites: it agrees with v2
+   wherever those clamps do not clip, which the calibrated clamps never do on the
+   216 runs and the exported runs (`sanity.md`, A5; `model.md`), and its values stay
+   bounded since both summands are range-checked;
 4. The rescales after the other linear layers are kept. Deferring them to the next
    LayerNorm needs integers of up to 93 bits, i.e. a 254-bit field.
 
@@ -605,13 +628,13 @@ wider. Table 2 summarises and the paragraphs give the details.
 | Operation | Sumchecks | Advice per value | Lookups per value |
 |---|---|---|---|
 | Linear layer, n → m on T tokens | 1 matrix product (T × n)(n × m) | quotient, remainder | 2 range checks (remainder of s bits, quotient of b_s bits) |
-| Residual addition | none, linear | none | 1 range check (b_s bits) |
+| Residual addition | none, linear | none | 1 range check (b_s bits); none under v2 |
 | Scores, Sq × Sk per instance | 1 batched product (Sq × 32)(32 × Sk) | quotient, remainder | 2 range checks |
 | Softmax, per pair | 1 sum tree, 1 product tree | e, p, division remainder | 1 pair lookup (exp table), 2 comparisons (2 range checks each), 1 range check (p) |
 | Softmax, per row | | maximum m, sum S | |
 | Weighted sum | 1 batched product (Sq × Sk)(Sk × 32) | quotient, remainder | 2 range checks |
 | Scores (v2) | 1 batched product (Sq × 32)(32 × Sk) | none | none |
-| Softmax, per pair (v2) | 1 sum tree, 1 product tree | e, ρ, σ | 1 pair lookup (exp table), 2 range checks (ρ of 7 bits, beyond the table) |
+| Softmax, per pair (v2) | 1 sum tree, 1 product tree | e, ρ, σ | 1 triple lookup (exp table with its select column), 2 range checks (ρ of 7 bits, beyond the table) |
 | Weighted sum and division, per output (v2) | 1 batched product (Sq × Sk)(Sk × 32) | y, ρ | 3 range checks (ρ, S − 1 − ρ, y) |
 | GELU | none | output | 1 pair lookup (GELU table) |
 | LayerNorm, per token | 1 sum tree, 1 square-sum sumcheck, 5 products | μ, r_μ, V, r_V, m, s, ρ, r | 2 small-table lookups, 3 powers of two, range checks on μ, V (2), m (2), ρ (2) and r, 2 comparisons of 46 bits |
@@ -635,7 +658,9 @@ the range instead of saturating, as `cost_model.md` does.
 
 *Residual addition.* y = x + a is linear: a claim y(ρ) is the sum of two claims. The
 sum is range-checked to the clamp width of its site, which is what keeps the next
-LayerNorm's squares below 2⁴¹.
+LayerNorm's squares below 2⁴¹. Under v2 it is not, as Section 3.8 states: the clamp
+of a residual site is dropped from the proven function, which agrees with v2
+wherever it does not clip, and the sum of two range-checked summands is bounded.
 
 *Attention scores.* For one instance, the scores are Q · Kᵀ with Q (Sq × 32) and K
 (Sk × 32), and the instances of a column (the heads) or of a row (the heads of the
@@ -676,14 +701,17 @@ index 2¹⁶ for every difference beyond. The model looks up index min(h_i, 2¹�
 (`model::ops`), and honest differences reach 28 bits (`model.md`, Table 4), so h_i
 itself is the index only on the pairs within the table. The remainder ρ_i, the 7 low
 bits of d_i on every pair, is committed, and h_i = (d_i − ρ_i) / 2⁷ is linear in d_i
-and ρ_i and needs no advice. A committed bit σ_i, Boolean by a zero-check, selects
-the pairs beyond the table: the looked-up index is ι_i = h_i + σ_i · (2¹⁶ − h_i), and
+and ρ_i and needs no advice. A committed σ_i selects the pairs beyond the table: the looked-up index is ι_i = h_i + σ_i · (2¹⁶ − h_i), and
 σ_i · (h_i − 2¹⁶) is range-checked to the width of the scores less 7 bits, which is
 the check that a difference beyond the table gives 0. A σ_i of 0 on a pair beyond
 the table looks up an index past the table and is rejected, and a σ_i of 1 on a pair
-within it makes h_i − 2¹⁶ negative. ι_i is of degree two, and whether it is
-committed or reduced through a product sumcheck is M5's choice. ρ_i is range-checked
-to 7 bits by one lookup of ρ_i · 2¹³ into [0, 2²⁰). The scaled lookup is sound here
+within it makes h_i − 2¹⁶ negative. σ_i is looked up with the index and the
+exponential, as the triple (ι_i, e_i, σ_i) against a table whose third column is 1
+at the trailing row only, so that σ_i is a bit with no further check, and ι_i is
+reduced through the one element-wise product σ_i · h_i (`gkr.md`). ρ_i is
+range-checked to 7 bits, either in the table [0, 2⁷) of its own width, as the toy of
+M4 does, which needs no argument, or by one lookup of ρ_i · 2¹³ into [0, 2²⁰). The
+scaled lookup is sound here
 (Section 3.2), and the bound does not come from the check itself: once the product
 tree has shown m to be a real score, d_i is a difference of two scores, of at most
 40 bits with queries and keys of at most 18 bits; h_i is an integer of at most 34
@@ -739,10 +767,12 @@ check ρ · 2^(20 − c) < 2²⁰, which an earlier version of this plan used, c
 past p (Section 3.2); the direct checks cannot. The relation then holds over the
 integers, since V · 2^a < 2⁵² and m · 2^c + ρ < 2³⁷. The
 reciprocal square root r = ⌊2^t / √m⌋ with t = 31 satisfies r² m ≤ 4^t < (r + 1)² m.
-The prover commits to r and range-checks it to [0, 2²⁰], its range since m ≥ 2²².
-This check is not optional: without it, an r' of about √5 · r makes r'² m wrap past
-p and the two differences below pass. With it, r² m < 2⁶⁴, and a wrapped product
-lands above 2⁶², which the differences reject. Rather than range-checking a 63-bit
+The prover commits to r and checks r − 1 in [0, 2²⁰), i.e. r in [1, 2²⁰], its
+range since m ≥ 2²². This check is not optional: without it, an r' of about √5 · r
+makes r'² m wrap past p and the two differences below pass. With it,
+r² m ≤ 2⁴⁰ (2²⁴ − 1) < p never wraps. A check of 21 bits, which [0, 2²⁰] would
+take as written, is not enough: it lets r² m reach 2⁶⁶, and for m = 2²³ the value
+r' = 1,657,944 against the honest 741,455 passes both differences (`gkr.md`). Rather than range-checking a 63-bit
 difference, we check two differences: A = 4^t − r² m lies in [0, 2⁴⁶), and
 (2r + 1) m − 1 − A lies in [0, 2⁴⁶), since (2r + 1) m < 2⁴⁶ for r ≤ 2²⁰ and
 m < 2²⁴. The outputs are y_i = ⌊c_i · r / 2^(t + s/2 − f)⌋, whose shift depends on
@@ -862,7 +892,7 @@ the time per lookup and per table entry, for one instance per table and for the
 other groupings. The time per lookup is the constant which the cost model of
 `cost_model.md` calls c_lookup, and this is where we first calibrate it.
 
-**M4. Graph prover (3 weeks). Next.** `gkr` and `pcs` with the trivial commitment. The
+**M4. Graph prover (3 weeks). Done, `gkr.md`.** `gkr` and `pcs` with the trivial commitment. The
 graph takes a commit policy (Section 3.9): every tensor, including the quotient of a
 rescale, is either committed or reduced through, chosen per tensor class, with the
 per-block cut and every quotient committed as the default. The prover observes the
@@ -871,10 +901,11 @@ samples its own challenge (`sumcheck.md`); it groups instance counts by powers o
 two; its claim manager batches the claims on a tensor with several consumers
 through the `batch` driver. The prover attributes its cost per node type and per
 site: wall-clock time, sumcheck terms, restricted entries, committed elements,
-lookups and range-check limbs, written as a CSV in the columns of
-`results/p2_cost.csv` (`category`, `name`, `mults_wa`, `mults_aa`,
+lookups and range-check limbs, written as a CSV in the category rows and count
+columns of `results/p2_cost.csv` (`category`, `mults_wa`, `mults_aa`,
 `matmul_sumcheck`, `mults_elementwise`, `lookups`, `range_checks`, `range_limbs`),
-plus `committed` and `seconds`. Accepted on a toy model: a two-layer MLP with
+with the site name, the committed entries and the seconds as additional columns;
+`gkr.md` states where a count differs from `qtab.cost`. Accepted on a toy model: a two-layer MLP with
 rescales, a GELU table, a residual addition, a LayerNorm and one deferred attention
 of Section 5 (scores without rescale, the exponential lookup with its 7-bit
 remainder, the row sums, the weighted sum on the raw exponentials and the
@@ -883,7 +914,7 @@ mutation of any advice tensor. The claim manager is tested on a tensor with thre
 consumers, and the commit policy on the same toy model with its quotients committed
 and reduced through.
 
-**M5. Online phase (3 weeks).** `tabpfn` builds the graph of a query against a
+**M5. Online phase (3 weeks). Next.** `tabpfn` builds the graph of a query against a
 committed cache, with every operation of Section 5 under v2, and its advice from
 `model::ops`: the 7-bit remainders of the exponential indices, the division
 remainders, the LayerNorm witnesses, the rescale remainders. Accepted when the proof

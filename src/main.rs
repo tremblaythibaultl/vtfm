@@ -1,4 +1,4 @@
-//! Command-line tools of zktfm. At M3: `check-export`, `check-model` and `bench`.
+//! Command-line tools of zktfm. At M4: `check-export`, `check-model`, `bench` and `prove-toy`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,10 +9,13 @@ use clap::{Parser, Subcommand};
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
+use zktfm::gkr::toy::{Toy, ToyDims};
+use zktfm::gkr::{self, CommitPolicy, CostSheet};
 use zktfm::logup::{self, Grouping, LogupShape, LookupShape, Table};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
 use zktfm::model::{Params, Run, SiteStats, check_one_shot, check_rows, check_run};
+use zktfm::pcs::TrivialPcs;
 use zktfm::poly::{EF, F, Layout, Tensor, embed};
 use zktfm::sumcheck::matmul::{self, MatmulShape, Operand, Restricted};
 use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
@@ -64,6 +67,35 @@ enum Command {
         #[arg(long)]
         csv: Option<PathBuf>,
     },
+    /// Prove and verify the toy model of M4, one block of v2 in miniature, and
+    /// print the prover's cost per node type and per category.
+    ProveToy {
+        /// Groups of tokens, each a separate attention.
+        #[arg(long, default_value_t = 64)]
+        groups: usize,
+        /// Tokens per group.
+        #[arg(long, default_value_t = 64)]
+        tokens: usize,
+        #[arg(long, default_value_t = 32)]
+        lanes: usize,
+        #[arg(long, default_value_t = 64)]
+        hidden: usize,
+        /// log2 of the entries of the exponential table.
+        #[arg(long, default_value_t = 12)]
+        exp_bits: u32,
+        /// The commit policy: `default` (every quotient committed), `reduced`
+        /// (quotients reduced through) or `cut` (the residual stream committed too).
+        #[arg(long, default_value = "default")]
+        policy: String,
+        /// The grouping of the lookups: `per-table`, `per-site` or `per-chunk`.
+        #[arg(long, default_value = "per-table")]
+        grouping: String,
+        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        limb_bits: u32,
+        /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -74,7 +106,152 @@ fn main() -> anyhow::Result<()> {
             check_model(dir.unwrap_or_else(default_export_dir), run, widths)
         }
         Command::Bench { sizes, only, csv } => bench(&sizes, &only, csv),
+        Command::ProveToy {
+            groups,
+            tokens,
+            lanes,
+            hidden,
+            exp_bits,
+            policy,
+            grouping,
+            limb_bits,
+            csv,
+        } => {
+            let dims = ToyDims {
+                groups,
+                tokens,
+                lanes,
+                hidden,
+                exp_bits,
+                seed: 7,
+            };
+            prove_toy(dims, &policy, &grouping, limb_bits, csv)
+        }
     }
+}
+
+fn prove_toy(
+    dims: ToyDims,
+    policy: &str,
+    grouping: &str,
+    limb_bits: u32,
+    csv: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let policy = match policy {
+        "default" => CommitPolicy::default(),
+        "reduced" => CommitPolicy::reduced_quotients(),
+        "cut" => CommitPolicy::default().with_cut("stream"),
+        other => anyhow::bail!("unknown policy {other}"),
+    };
+    let grouping = match grouping {
+        "per-table" => Grouping::PerTable,
+        "per-site" => Grouping::PerSite,
+        "per-chunk" => Grouping::PerChunk,
+        other => anyhow::bail!("unknown grouping {other}"),
+    };
+    let start = Instant::now();
+    let toy = Toy::new(dims)?;
+    let graph = toy.graph(policy.clone(), limb_bits, grouping)?;
+    let setup = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    let given = toy.witness(&policy)?;
+    let mut sheet = CostSheet::default();
+    let witness = gkr::complete(&graph, &given, &mut sheet)?;
+    let advice = start.elapsed().as_secs_f64();
+    let pcs = TrivialPcs;
+    let public = gkr::statement(&graph, &pcs, &witness)?;
+    let start = Instant::now();
+    let (proof, prover_sheet) =
+        gkr::prove(&graph, &pcs, &witness, &mut new_transcript(b"zktfm-toy"))?;
+    let prover = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    gkr::verify(
+        &graph,
+        &pcs,
+        &public,
+        &proof,
+        &mut new_transcript(b"zktfm-toy"),
+    )?;
+    let verifier = start.elapsed().as_secs_f64();
+    let advice_sheet = sheet.clone();
+    sheet.merge(&prover_sheet);
+    let size = proof.size(&pcs);
+    let committed: usize = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_advice())
+        .map(|n| n.layout.len())
+        .sum();
+    println!(
+        "toy: {} groups of {} tokens, {} lanes, {} hidden, {} pairs ({} beyond the table of 2^{}), policy {}, {grouping:?}, limbs of {limb_bits}",
+        dims.groups,
+        dims.tokens,
+        dims.lanes,
+        dims.hidden,
+        dims.pairs(),
+        toy.pairs_beyond()?,
+        dims.exp_bits,
+        policy.describe()
+    );
+    println!(
+        "graph: {} nodes, {} constraints, {} lookup sites in {} instances, {} committed tensors of {} entries",
+        graph.nodes.len(),
+        graph.constraints.len(),
+        graph.sites.len(),
+        graph.logup.instances().len(),
+        proof.commitments.len(),
+        committed
+    );
+    println!(
+        "time: setup {setup:.3} s, advice {advice:.3} s, prover {prover:.3} s, verifier {verifier:.3} s"
+    );
+    println!(
+        "proof: {} steps, messages {} B, commitments {} B, openings {} B, total {} B",
+        proof.steps.len(),
+        size.messages,
+        size.commitments,
+        size.openings,
+        size.total()
+    );
+    if let Some(mb) = peak_rss_mb() {
+        println!("peak RSS {mb:.0} MB");
+    }
+    let print = |title: &str, rows: &BTreeMap<String, gkr::Cost>| {
+        println!(
+            "\n{title:<20} {:>9} {:>12} {:>10} {:>10} {:>10} {:>12} {:>10} {:>9}",
+            "seconds",
+            "terms",
+            "restricted",
+            "committed",
+            "lookups",
+            "range limbs",
+            "elementwise",
+            "share"
+        );
+        let total: f64 = rows.values().map(|c| c.seconds).sum();
+        for (k, c) in rows {
+            println!(
+                "{k:<20} {:>9.4} {:>12} {:>10} {:>10} {:>10} {:>12} {:>10} {:>8.1}%",
+                c.seconds,
+                c.sumcheck_terms,
+                c.restricted_entries,
+                c.committed_entries,
+                c.lookups,
+                c.range_limbs,
+                c.mults_elementwise,
+                100.0 * c.seconds / total
+            );
+        }
+    };
+    print("advice", &advice_sheet.by_kind());
+    print("prover, node type", &prover_sheet.by_kind());
+    print("prover, category", &prover_sheet.by_category());
+    if let Some(path) = csv {
+        std::fs::write(&path, sheet.to_csv())
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("\nwrote {}", path.display());
+    }
+    Ok(())
 }
 
 /// The run files of a directory, sorted, or the named ones.
