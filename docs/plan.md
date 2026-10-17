@@ -30,7 +30,7 @@ tests keep passing.
 | v2 adoption | done | `d69f821` | `field_choice.md`, addendum of `semantics.md` | the deferred arithmetisation, v2 at 99.96% on 216 runs, exports in `exports/v2` |
 | M3 | done | `2c31355` | `logup.md` | `logup`: tables with a closed-form index, tuple lookups, multiplicities, range tables and limbs, small and pair tables, three groupings, signed range checks, 14 tests, benchmarks |
 | M4 | done | `411d926` | `gkr.md` | `pcs` (trait, trivial Merkle commitment) and `gkr`: graph, commit policy, claim manager, instance grouping by powers of two, prover, verifier, per-node cost CSV, a toy v2 block at 2¹² tokens |
-| M5 | done | the M5 commit | `tabpfn.md` | `tabpfn`: com_W with a digest which binds the metadata, com_KV, the v2 graph of a query, its advice from `model`, `commit-params` and `prove-online`, the six runs verified bit for bit, every advice class mutated |
+| M5 | done | `fec78b5` | `tabpfn.md` | `tabpfn`: com_W with a digest which binds the metadata, com_KV, the v2 graph of a query, its advice from `model`, `commit-params` and `prove-online`, the six runs verified bit for bit, every advice class mutated |
 | M6 | next | | | |
 | M7 to M10 | not started | | | |
 
