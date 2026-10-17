@@ -208,6 +208,18 @@ impl<'g> Claims<'g> {
     }
 }
 
+/// The input's point of a claim on a relabeled tensor.
+fn relabel_point(n_in: usize, vars: &[usize], fixed: &[(usize, bool)], point: &[EF]) -> Vec<EF> {
+    let mut out = vec![EF::ZERO; n_in];
+    for (&v, &r) in vars.iter().zip(point) {
+        out[v] = r;
+    }
+    for &(v, b) in fixed {
+        out[v] = EF::from_bool(b);
+    }
+    out
+}
+
 /// A verifier error with the relation it comes from.
 fn named(what: &str, e: impl Into<GkrError>) -> GkrError {
     GkrError::Rejected(format!("{what}: {}", e.into()))
@@ -387,12 +399,34 @@ impl Timer<'_> {
     }
 }
 
+/// The commitments to inputs and parameters made once, outside a proof, e.g. the
+/// parameters under `com_W` and the cache under `com_KV`, with what the prover keeps
+/// to open them, by node name.
+pub type Known<P> =
+    BTreeMap<String, (<P as Pcs<F, EF>>::Commitment, <P as Pcs<F, EF>>::ProverData)>;
+
 /// The proof of a complete witness, and the cost sheet of the prover: the
 /// structural counts of the graph with the times and the measured counts added.
 pub fn prove<P, T>(
     graph: &Graph,
     pcs: &P,
     witness: &Witness,
+    t: &mut T,
+) -> Result<(ProofOf<P>, CostSheet)>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
+    prove_with(graph, pcs, witness, &[], t)
+}
+
+/// `prove` with the commitments of some inputs and parameters made beforehand, in
+/// any of the maps `known`: they are not recomputed, and the others are committed here.
+pub fn prove_with<P, T>(
+    graph: &Graph,
+    pcs: &P,
+    witness: &Witness,
+    known: &[&Known<P>],
     t: &mut T,
 ) -> Result<(ProofOf<P>, CostSheet)>
 where
@@ -416,9 +450,16 @@ where
     let mut public = BTreeMap::new();
     for (i, n) in graph.nodes.iter().enumerate() {
         if matches!(n.kind, Kind::Input | Kind::Param) {
+            if let Some((c, _)) = known.iter().find_map(|k| k.get(&n.name)) {
+                public.insert(n.name.clone(), c.clone());
+                continue;
+            }
+            let s = Instant::now();
             let (c, d) = pcs.commit(&values[i]);
             public.insert(n.name.clone(), c);
             data[i] = Some(d);
+            let (cat, site) = at(n);
+            timer.add((&cat, &site), "commit", s, Cost::default());
         }
     }
     let outputs: BTreeMap<String, Tensor<F>> = graph
@@ -470,6 +511,12 @@ where
             claims.extend(site)?;
         }
         claims.add(out.multiplicity)?;
+        // A committed table column is opened; a public one the verifier evaluates.
+        for (k, c) in out.table.into_iter().enumerate() {
+            if let Some(id) = graph.table_param(inst.table().name(), k) {
+                claims.add(Claim::new(&graph.nodes[id].name, c.point, c.value))?;
+            }
+        }
         proof.steps.push(Step::Lookup(p));
         // The instance's time, shared by its trees in proportion to their leaves.
         let seconds = s.elapsed().as_secs_f64();
@@ -690,6 +737,12 @@ where
                 claims.add(reduce_sum(&tn.layout, axis, &tn.name, &claim)?)?;
                 None
             }
+            Edge::Relabel { input, vars, fixed } => {
+                let tn = &graph.nodes[*input];
+                let point = relabel_point(tn.layout.num_variables(), vars, fixed, &claim.point);
+                claims.add(Claim::new(&tn.name, point, claim.value))?;
+                None
+            }
         };
         if let Some(step) = step {
             let kind = step.kind();
@@ -705,6 +758,10 @@ where
         let s = Instant::now();
         let d = data[i]
             .as_ref()
+            .or_else(|| {
+                let name = &graph.nodes[i].name;
+                known.iter().find_map(|k| k.get(name)).map(|(_, d)| d)
+            })
             .expect("a commitment to every committed node");
         proof.openings.push(pcs.open(d, &values[i], &claim, t));
         let (cat, site) = at(&graph.nodes[i]);
@@ -771,7 +828,9 @@ where
         claims.add(out.multiplicity)?;
         let table = graph.table(inst.table().name())?;
         for (k, c) in out.table.iter().enumerate() {
-            if table.column_eval(k, &c.point) != c.value {
+            if let Some(id) = graph.table_param(inst.table().name(), k) {
+                claims.add(Claim::new(&graph.nodes[id].name, c.point.clone(), c.value))?;
+            } else if table.column_eval(k, &c.point) != c.value {
                 return Err(GkrError::Rejected(format!(
                     "{}: the claim is not the public table at its point",
                     c.tensor
@@ -968,6 +1027,11 @@ where
                 let tn = &graph.nodes[*input];
                 claims.add(reduce_sum(&tn.layout, axis, &tn.name, &claim)?)?;
             }
+            Edge::Relabel { input, vars, fixed } => {
+                let tn = &graph.nodes[*input];
+                let point = relabel_point(tn.layout.num_variables(), vars, fixed, &claim.point);
+                claims.add(Claim::new(&tn.name, point, claim.value))?;
+            }
         }
     }
     if steps.next().is_some() {
@@ -1011,7 +1075,7 @@ mod tests {
     use super::*;
     use crate::gkr::graph::{Builder, CommitPolicy, term};
     use crate::gkr::witness::complete;
-    use crate::logup::Grouping;
+    use crate::logup::{Grouping, Table};
     use crate::pcs::TrivialPcs;
     use crate::poly::embed;
     use crate::sumcheck::new_transcript;
@@ -1211,5 +1275,132 @@ mod tests {
         claims.add(Claim::new("x", point(4), EF::ONE)).unwrap();
         claims.take(graph.id("x").unwrap());
         claims.check_empty().unwrap();
+    }
+
+    /// A head split, a transpose and a slice at an index, each a relabeling of the
+    /// variables of its input with no sumcheck, read by a product and a sum; the
+    /// proof verifies, and a changed input or a changed output is rejected.
+    #[test]
+    fn relabelings() {
+        let mut rng = SmallRng::seed_from_u64(67);
+        let lx = Layout::new(&[("t", 3), ("e", 6)]).unwrap();
+        let mut b = Builder::new(CommitPolicy::default(), 20);
+        b.scope("test", "relabel");
+        let x = b.input("x", &lx).unwrap();
+        let split = Layout::new(&[("t", 3), ("h", 3), ("d", 2)]).unwrap();
+        let y = b.reshape("y", x, &split, "relabel").unwrap();
+        // (2, 3) does not describe the real positions of 6 over 3 variables.
+        let bad = Layout::new(&[("t", 3), ("h", 2), ("d", 3)]).unwrap();
+        assert!(b.reshape("bad", x, &bad, "relabel").is_err());
+        let z = b.transpose("z", y, &["h", "t", "d"], "relabel").unwrap();
+        let w = b.select("w", z, &[("h", 2)], "relabel").unwrap();
+        assert!(b.select("past", z, &[("h", 3)], "relabel").is_err());
+        let sq = b.hadamard("sq", w, w, "activation").unwrap();
+        let s = b.sum("s", z, "h", "activation").unwrap();
+        b.output(sq);
+        b.output(s);
+        let graph = b.finish(Grouping::PerTable).unwrap();
+        let mut wit = Witness::default();
+        wit.insert("x", random(&lx, &mut rng, 1000));
+        let values = evaluate(&graph, &wit.values, false, &mut CostSheet::default()).unwrap();
+        let xv = wit.values["x"].to_int().unwrap();
+        let wv = values[graph.id("w").unwrap()].to_int().unwrap();
+        for t in 0..3 {
+            for d in 0..2 {
+                assert_eq!(wv.get(&[t, d]), xv.get(&[t, 2 * 2 + d]));
+            }
+        }
+        let zv = values[graph.id("z").unwrap()].to_int().unwrap();
+        assert_eq!(zv.get(&[1, 2, 0]), xv.get(&[2, 2]));
+        run(&graph, &wit).unwrap();
+
+        let pcs = TrivialPcs;
+        let public = statement(&graph, &pcs, &wit).unwrap();
+        let other = wit.mutated("x", 5, F::ONE).unwrap();
+        let (proof, _) = prove(&graph, &pcs, &other, &mut new_transcript(b"gkr-test")).unwrap();
+        let mut tv = new_transcript(b"gkr-test");
+        assert!(verify(&graph, &pcs, &public, &proof, &mut tv).is_err());
+        let (proof, _) = prove(&graph, &pcs, &wit, &mut new_transcript(b"gkr-test")).unwrap();
+        let mut forged = public.clone();
+        forged.outputs.get_mut("sq").unwrap().evals_mut()[1] += F::ONE;
+        let mut tv = new_transcript(b"gkr-test");
+        assert!(verify(&graph, &pcs, &forged, &proof, &mut tv).is_err());
+    }
+
+    /// A pair lookup into a table committed with the parameters: the claim on its
+    /// value column is opened against the parameter's commitment, which a prover
+    /// that proves against another table cannot satisfy.
+    #[test]
+    fn committed_table() {
+        let squares: Vec<i64> = (0..12).map(|j| j * j).collect();
+        let graph_of = |values: &[i64]| {
+            let table = Table::new("sq", 12, 0, &[("y", values)]).unwrap();
+            let layout = Layout::new(&[("n", 5)]).unwrap();
+            let mut b = Builder::new(CommitPolicy::default(), 20);
+            b.scope("test", "table");
+            b.committed_table(table).unwrap();
+            let a = b.input("a", &layout).unwrap();
+            let y = b.advice("y", &layout).unwrap();
+            b.lookup("sq", "sq", &[(a, F::ONE), (y, F::ONE)]).unwrap();
+            let out = b.combine("out", &[(y, F::ONE)], "activation").unwrap();
+            b.output(out);
+            b.finish(Grouping::PerTable).unwrap()
+        };
+        let witness_of = |graph: &Graph, ys: &[i64]| {
+            let mut given = Witness::default();
+            given.insert("a", Tensor::from_i64("n", &[3, 7, 0, 11, 7]).unwrap());
+            given.insert("y", Tensor::from_i64("n", ys).unwrap());
+            for (name, t) in graph.table_columns() {
+                given.insert(&name, t);
+            }
+            complete(graph, &given, &mut CostSheet::default()).unwrap()
+        };
+        let graph = graph_of(&squares);
+        assert_eq!(graph.table_params.len(), 1);
+        let w = witness_of(&graph, &[9, 49, 0, 121, 49]);
+        run(&graph, &w).unwrap();
+
+        // A prover with a table changed at row 7, i.e. the same statement but 7² = 50,
+        // proves under the commitment to the true table, which the verifier holds:
+        // every sumcheck passes and the opening of the column rejects.
+        let pcs = TrivialPcs;
+        let public = statement(&graph, &pcs, &w).unwrap();
+        let mut changed = squares.clone();
+        changed[7] = 50;
+        let forged_graph = graph_of(&changed);
+        assert_eq!(forged_graph.describe(), graph.describe());
+        let forged = witness_of(&forged_graph, &[9, 50, 0, 121, 50]);
+        let known: Known<TrivialPcs> =
+            [("sq/y".to_string(), (public.commitments["sq/y"], ()))].into();
+        let mut tp = new_transcript(b"gkr-test");
+        let (proof, _) = prove_with(&forged_graph, &pcs, &forged, &[&known], &mut tp).unwrap();
+        let mut claimed = public.clone();
+        claimed.outputs = statement(&forged_graph, &pcs, &forged).unwrap().outputs;
+        let mut tv = new_transcript(b"gkr-test");
+        let err = verify(&graph, &pcs, &claimed, &proof, &mut tv).unwrap_err();
+        assert!(
+            matches!(&err, GkrError::Pcs(e) if e.to_string().contains("sq/y")),
+            "{err}"
+        );
+        // Against the commitment to its own table, the same proof verifies: what binds
+        // the table is the commitment the verifier holds, i.e. com_W.
+        let mut own = claimed.clone();
+        own.commitments = statement(&forged_graph, &pcs, &forged).unwrap().commitments;
+        let mut tp = new_transcript(b"gkr-test");
+        let (proof, _) = prove(&forged_graph, &pcs, &forged, &mut tp).unwrap();
+        let mut tv = new_transcript(b"gkr-test");
+        verify(&graph, &pcs, &own, &proof, &mut tv).unwrap();
+    }
+
+    /// A rescale by 2^0 is refused: its remainder would be range-checked to one bit,
+    /// so that `acc = q + r` with `r` in {0, 1} would leave the quotient free by one.
+    #[test]
+    fn exact_rescale_is_refused() {
+        let layout = Layout::new(&[("t", 3)]).unwrap();
+        let mut b = Builder::new(CommitPolicy::default(), 20);
+        b.scope("test", "rescale");
+        let x = b.input("x", &layout).unwrap();
+        assert!(matches!(b.rescale("q", x, 0), Err(GkrError::Graph(_))));
+        assert!(b.rescale("q", x, 1).is_ok());
     }
 }

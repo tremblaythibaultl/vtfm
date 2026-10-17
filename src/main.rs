@@ -1,4 +1,5 @@
-//! Command-line tools of zktfm. At M4: `check-export`, `check-model`, `bench` and `prove-toy`.
+//! Command-line tools of zktfm. At M5: `check-export`, `check-model`, `bench`, `prove-toy`,
+//! `commit-params` and `prove-online`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use zktfm::poly::{EF, F, Layout, Tensor, embed};
 use zktfm::sumcheck::matmul::{self, MatmulShape, Operand, Restricted};
 use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
 use zktfm::sumcheck::{Claim, new_transcript};
+use zktfm::tabpfn::{self, Settings};
 
 #[derive(Parser)]
 #[command(name = "zktfm", about = "Proofs of integer TabPFN v2 inference")]
@@ -96,6 +98,39 @@ enum Command {
         #[arg(long)]
         csv: Option<PathBuf>,
     },
+    /// Commit to the parameters and the large tables of an export (`com_W`) and
+    /// print or write the commitments and their digest.
+    CommitParams {
+        /// The export directory (default: the v2 exports).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Write the commitments as JSON.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Prove and verify a query: test row `row` of a run against `com_W` and the
+    /// cache of its training set (`com_KV`), and print the times, sizes and costs.
+    ProveOnline {
+        /// The export directory (default: the v2 exports).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The run, e.g. `cmc_s0_N128`.
+        #[arg(long)]
+        run: String,
+        #[arg(long, default_value_t = 0)]
+        row: usize,
+        /// The commit policy: `default`, `reduced` or `cut`.
+        #[arg(long, default_value = "default")]
+        policy: String,
+        /// The grouping of the lookups: `per-table`, `per-site` or `per-chunk`.
+        #[arg(long, default_value = "per-table")]
+        grouping: String,
+        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        limb_bits: u32,
+        /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -127,6 +162,198 @@ fn main() -> anyhow::Result<()> {
             };
             prove_toy(dims, &policy, &grouping, limb_bits, csv)
         }
+        Command::CommitParams { dir, out } => {
+            commit_params(dir.unwrap_or_else(zktfm::model::export::export_dir_v2), out)
+        }
+        Command::ProveOnline {
+            dir,
+            run,
+            row,
+            policy,
+            grouping,
+            limb_bits,
+            csv,
+        } => {
+            let settings = Settings {
+                policy: parse_policy(&policy)?,
+                limb_bits,
+                grouping: parse_grouping(&grouping)?,
+            };
+            prove_online(
+                dir.unwrap_or_else(zktfm::model::export::export_dir_v2),
+                &run,
+                row,
+                &settings,
+                csv,
+            )
+        }
+    }
+}
+
+fn parse_policy(policy: &str) -> anyhow::Result<CommitPolicy> {
+    Ok(match policy {
+        "default" => CommitPolicy::default(),
+        "reduced" => CommitPolicy::reduced_quotients(),
+        "cut" => CommitPolicy::default().with_cut("stream"),
+        other => anyhow::bail!("unknown policy {other}"),
+    })
+}
+
+fn parse_grouping(grouping: &str) -> anyhow::Result<Grouping> {
+    Ok(match grouping {
+        "per-table" => Grouping::PerTable,
+        "per-site" => Grouping::PerSite,
+        "per-chunk" => Grouping::PerChunk,
+        other => anyhow::bail!("unknown grouping {other}"),
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn commit_params(dir: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
+    let start = Instant::now();
+    let params = Params::load(&dir.join("params.safetensors"))?;
+    let load = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    let com_w = tabpfn::commit_params(&TrivialPcs, &params)?;
+    let commit = start.elapsed().as_secs_f64();
+    let entries: usize = com_w.layouts.values().map(Layout::len).sum();
+    println!(
+        "com_W of {} ({}): {} tensors, {entries} padded entries, digest {}",
+        params.config_name,
+        params.config_hash,
+        com_w.known.len(),
+        com_w.hex_digest()
+    );
+    println!("time: load {load:.3} s, commit {commit:.3} s");
+    if let Some(path) = out {
+        let commitments: BTreeMap<String, String> = com_w
+            .known
+            .iter()
+            .map(|(n, (c, _))| (n.clone(), hex(c)))
+            .collect();
+        let json = serde_json::json!({
+            "config_name": params.config_name,
+            "config_hash": params.config_hash,
+            "digest": com_w.hex_digest(),
+            "commitments": commitments,
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&json)?)
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote {}", path.display());
+    }
+    Ok(())
+}
+
+fn prove_online(
+    dir: PathBuf,
+    name: &str,
+    row: usize,
+    settings: &Settings,
+    csv: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let params = Params::load(&dir.join("params.safetensors"))?;
+    let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
+    run.check_against(&params)?;
+    let pcs = TrivialPcs;
+    let start = Instant::now();
+    let com_w = tabpfn::commit_params(&pcs, &params)?;
+    let commit_w = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    let cache = tabpfn::cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C)?;
+    let com_kv = tabpfn::commit_cache(&pcs, cache)?;
+    let commit_kv = start.elapsed().as_secs_f64();
+    let mut tp = new_transcript(b"zktfm-query");
+    let (query, proof, report) =
+        tabpfn::prove(&pcs, &params, &com_w, &com_kv, &run, row, settings, &mut tp)?;
+    let trusted = tabpfn::Trusted::of(&com_w, &com_kv)?;
+    let start = Instant::now();
+    let mut tv = new_transcript(b"zktfm-query");
+    tabpfn::verify(&pcs, &params, &trusted, &query, settings, &proof, &mut tv)?;
+    let verifier = start.elapsed().as_secs_f64();
+    let graph = tabpfn::graph(&params, query.dims, settings)?;
+    let pairs: usize = graph
+        .sites
+        .iter()
+        .filter(|s| s.shape.table() == "exp")
+        .map(|s| s.shape.layout().real_sizes().iter().product::<usize>())
+        .sum();
+    let size = proof.size(&pcs);
+    let prover = report.prove.as_secs_f64();
+    println!(
+        "query: {name} row {row}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        run.dims.N,
+        run.dims.G,
+        run.dims.C,
+        query.logits.data,
+        settings.policy.describe(),
+        settings.grouping,
+        settings.limb_bits
+    );
+    println!(
+        "graph: {} nodes, {} constraints, {} lookup sites in {} instances, {} committed tensors of {} entries",
+        graph.nodes.len(),
+        graph.constraints.len(),
+        graph.sites.len(),
+        graph.logup.instances().len(),
+        proof.commitments.len(),
+        report.committed_entries
+    );
+    println!(
+        "time: com_W {commit_w:.3} s and com_KV {commit_kv:.3} s once; graph {:.3} s, advice {:.3} s, limbs and multiplicities {:.3} s, prover {prover:.3} s, verifier {verifier:.3} s",
+        report.graph.as_secs_f64(),
+        report.advice.as_secs_f64(),
+        report.complete.as_secs_f64()
+    );
+    println!("per pair: prover {:.0} ns", 1e9 * prover / pairs as f64);
+    println!(
+        "proof: {} steps, messages {} B, commitments {} B, openings {} B, total {} B",
+        proof.steps.len(),
+        size.messages,
+        size.commitments,
+        size.openings,
+        size.total()
+    );
+    if let Some(mb) = peak_rss_mb() {
+        println!("peak RSS {mb:.0} MB");
+    }
+    print_sheet("prover, node type", &report.sheet.by_kind());
+    print_sheet("prover, category", &report.sheet.by_category());
+    if let Some(path) = csv {
+        std::fs::write(&path, report.sheet.to_csv())
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("\nwrote {}", path.display());
+    }
+    Ok(())
+}
+
+fn print_sheet(title: &str, rows: &BTreeMap<String, gkr::Cost>) {
+    println!(
+        "\n{title:<20} {:>9} {:>12} {:>10} {:>10} {:>10} {:>12} {:>10} {:>9}",
+        "seconds",
+        "terms",
+        "restricted",
+        "committed",
+        "lookups",
+        "range limbs",
+        "elementwise",
+        "share"
+    );
+    let total: f64 = rows.values().map(|c| c.seconds).sum();
+    for (k, c) in rows {
+        println!(
+            "{k:<20} {:>9.4} {:>12} {:>10} {:>10} {:>10} {:>12} {:>10} {:>8.1}%",
+            c.seconds,
+            c.sumcheck_terms,
+            c.restricted_entries,
+            c.committed_entries,
+            c.lookups,
+            c.range_limbs,
+            c.mults_elementwise,
+            100.0 * c.seconds / total
+        );
     }
 }
 
@@ -137,18 +364,8 @@ fn prove_toy(
     limb_bits: u32,
     csv: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    let policy = match policy {
-        "default" => CommitPolicy::default(),
-        "reduced" => CommitPolicy::reduced_quotients(),
-        "cut" => CommitPolicy::default().with_cut("stream"),
-        other => anyhow::bail!("unknown policy {other}"),
-    };
-    let grouping = match grouping {
-        "per-table" => Grouping::PerTable,
-        "per-site" => Grouping::PerSite,
-        "per-chunk" => Grouping::PerChunk,
-        other => anyhow::bail!("unknown grouping {other}"),
-    };
+    let policy = parse_policy(policy)?;
+    let grouping = parse_grouping(grouping)?;
     let start = Instant::now();
     let toy = Toy::new(dims)?;
     let graph = toy.graph(policy.clone(), limb_bits, grouping)?;
@@ -216,36 +433,9 @@ fn prove_toy(
     if let Some(mb) = peak_rss_mb() {
         println!("peak RSS {mb:.0} MB");
     }
-    let print = |title: &str, rows: &BTreeMap<String, gkr::Cost>| {
-        println!(
-            "\n{title:<20} {:>9} {:>12} {:>10} {:>10} {:>10} {:>12} {:>10} {:>9}",
-            "seconds",
-            "terms",
-            "restricted",
-            "committed",
-            "lookups",
-            "range limbs",
-            "elementwise",
-            "share"
-        );
-        let total: f64 = rows.values().map(|c| c.seconds).sum();
-        for (k, c) in rows {
-            println!(
-                "{k:<20} {:>9.4} {:>12} {:>10} {:>10} {:>10} {:>12} {:>10} {:>8.1}%",
-                c.seconds,
-                c.sumcheck_terms,
-                c.restricted_entries,
-                c.committed_entries,
-                c.lookups,
-                c.range_limbs,
-                c.mults_elementwise,
-                100.0 * c.seconds / total
-            );
-        }
-    };
-    print("advice", &advice_sheet.by_kind());
-    print("prover, node type", &prover_sheet.by_kind());
-    print("prover, category", &prover_sheet.by_category());
+    print_sheet("advice", &advice_sheet.by_kind());
+    print_sheet("prover, node type", &prover_sheet.by_kind());
+    print_sheet("prover, category", &prover_sheet.by_category());
     if let Some(path) = csv {
         std::fs::write(&path, sheet.to_csv())
             .with_context(|| format!("writing {}", path.display()))?;

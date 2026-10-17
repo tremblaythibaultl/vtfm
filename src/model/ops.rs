@@ -460,28 +460,38 @@ impl Default for LayerNormExtrema {
     }
 }
 
-/// One token: mean, centred values, variance, normalised mantissa, exact
-/// reciprocal square root and the rescaled product, as `qtab.intfuncs.layernorm`.
-#[allow(clippy::too_many_arguments)]
-fn layernorm_token(
+/// The statistics of one token of a LayerNorm, the witnesses of its relations in the
+/// plan, Section 5: the total and the mean, the sum of squares and the variance, the
+/// even exponent `s` and the mantissa `m` with `variance ≈ m · 2^s`, and the exact
+/// reciprocal square root `r = ⌊2^t / √m⌋`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerNormStats {
+    pub total: i64,
+    pub mean: i64,
+    pub square_sum: i64,
+    pub variance: i64,
+    pub exponent: i32,
+    pub mantissa: i64,
+    pub rsqrt: i64,
+}
+
+/// The statistics of one token, as `qtab.intfuncs.layernorm` computes them.
+pub fn layernorm_stats(
     site: &str,
     x: &[i64],
-    width: i64,
     eps: i64,
     mantissa_bits: i32,
     t: i32,
-    frac: i32,
-    out: &mut [i64],
-) -> LayerNormExtrema {
+) -> LayerNormStats {
+    let width = x.len() as i64;
     let total = x
         .iter()
         .try_fold(0i64, |acc, &v| acc.checked_add(v))
         .unwrap_or_else(|| overflow(site));
     let mean = floor_div(total, width);
     let mut square_sum = 0i64;
-    for (o, &v) in out.iter_mut().zip(x) {
+    for &v in x {
         let c = v.checked_sub(mean).unwrap_or_else(|| overflow(site));
-        *o = c;
         square_sum = mul_add(site, square_sum, c, c);
     }
     let variance = (floor_div(square_sum, width)
@@ -494,18 +504,44 @@ fn layernorm_token(
     s += s & 1;
     let m = shift(site, variance, s);
     debug_assert!(m >= 1 << (mantissa_bits - 2) && m < 1 << mantissa_bits);
-    let r = isqrt((1i64 << (2 * t)) / m);
+    LayerNormStats {
+        total,
+        mean,
+        square_sum,
+        variance,
+        exponent: s,
+        mantissa: m,
+        rsqrt: isqrt((1i64 << (2 * t)) / m),
+    }
+}
+
+/// One token: the statistics, the centred values and the rescaled product.
+#[allow(clippy::too_many_arguments)]
+fn layernorm_token(
+    site: &str,
+    x: &[i64],
+    width: i64,
+    eps: i64,
+    mantissa_bits: i32,
+    t: i32,
+    frac: i32,
+    out: &mut [i64],
+) -> LayerNormExtrema {
+    debug_assert_eq!(x.len() as i64, width);
+    let stats = layernorm_stats(site, x, eps, mantissa_bits, t);
+    let (r, s) = (stats.rsqrt, stats.exponent);
     let out_shift = t + s / 2 - frac;
     let mut product_max = 0i64;
-    for o in out.iter_mut() {
-        let product = o.checked_mul(r).unwrap_or_else(|| overflow(site));
+    for (o, &v) in out.iter_mut().zip(x) {
+        let c = v - stats.mean;
+        let product = c.checked_mul(r).unwrap_or_else(|| overflow(site));
         product_max = product_max.max(product.abs());
         *o = shift(site, product, out_shift);
     }
     LayerNormExtrema {
-        square_sum,
-        variance_max: variance,
-        variance_min: variance,
+        square_sum: stats.square_sum,
+        variance_max: stats.variance,
+        variance_min: stats.variance,
         product: product_max,
     }
 }

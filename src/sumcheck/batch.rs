@@ -7,11 +7,12 @@
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field};
 use p3_sumcheck::SumcheckData;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Tensor, eq_eval};
+use crate::poly::{Tensor, eq_eval, eq_table};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BatchProof<F, EF> {
@@ -61,6 +62,46 @@ fn sample_lambdas<F: Field, EF: ExtensionField<F>, T: Transcript<F, EF>>(
     t.sample_exts(claims.len())
 }
 
+/// The leading coordinates of a point which are 0 or 1.
+fn boolean_prefix<EF: Field>(point: &[EF]) -> usize {
+    point
+        .iter()
+        .take_while(|&&r| r == EF::ZERO || r == EF::ONE)
+        .count()
+}
+
+/// `Σ_j λ_j eq(r_j, x)` over the hypercube. When every point has Boolean leading
+/// coordinates, as the claims on the slices of one tensor do, e.g. the cache read
+/// block by block, `eq(r_j, x)` vanishes outside the slice `x_top = r_j^top` and is
+/// `eq(r_j^rest, x_rest)` on it, so that each claim fills its slice only.
+fn weights<F: Field, EF: ExtensionField<F>>(
+    n: usize,
+    claims: &[Claim<EF>],
+    lambdas: &[EF],
+) -> Table<F, EF> {
+    let prefixes: Vec<usize> = claims.iter().map(|c| boolean_prefix(&c.point)).collect();
+    if prefixes.contains(&0) {
+        let mut weights = Table::<F, EF>::eq(&claims[0].point, lambdas[0]);
+        for (c, &l) in claims.iter().zip(lambdas).skip(1) {
+            weights.add_assign(&Table::eq(&c.point, l));
+        }
+        return weights;
+    }
+    let mut w = EF::zero_vec(1 << n);
+    for ((c, &l), &k) in claims.iter().zip(lambdas).zip(&prefixes) {
+        let slice = c.point[..k]
+            .iter()
+            .fold(0usize, |acc, &b| (acc << 1) | usize::from(b == EF::ONE));
+        let len = 1usize << (n - k);
+        let eq = eq_table(&c.point[k..]);
+        w[slice * len..(slice + 1) * len]
+            .par_iter_mut()
+            .zip(eq.par_iter())
+            .for_each(|(x, &e)| *x += l * e);
+    }
+    Table::ext(w)
+}
+
 pub fn prove<F, EF, T>(
     tensor: &Tensor<F>,
     name: &str,
@@ -74,10 +115,7 @@ where
 {
     check(name, tensor.num_variables(), claims)?;
     let lambdas = sample_lambdas(claims, t);
-    let mut weights = Table::<F, EF>::eq(&claims[0].point, lambdas[0]);
-    for (c, &l) in claims.iter().zip(&lambdas).skip(1) {
-        weights.add_assign(&Table::eq(&c.point, l));
-    }
+    let weights = weights::<F, EF>(tensor.num_variables(), claims, &lambdas);
     let poly = engine::product(Table::lift(tensor.evals()), weights);
     let (rounds, r, (value, _)) = engine::prove_rounds(poly, t);
     Ok((BatchProof { rounds, value }, Claim::new(name, r, value)))
@@ -180,5 +218,50 @@ mod tests {
             verify(1, "s", std::slice::from_ref(&c), &proof, &mut tv).unwrap(),
             out
         );
+    }
+
+    /// Claims at points with Boolean leading coordinates, the claims on slices of one
+    /// tensor, fill their slices only; the weights are those of the dense sum and the
+    /// batch verifies, also when two claims share a slice.
+    #[test]
+    fn slices() {
+        let mut rng = SmallRng::seed_from_u64(53);
+        let n = 9;
+        let layout = Layout::new(&[("b", 4), ("x", 128)]).unwrap();
+        let f: Vec<F> = (0..1 << n).map(|_| rng.random()).collect();
+        let tensor = Tensor::from_values(layout, &f).unwrap();
+        let claims: Vec<Claim<EF>> = [[0u8, 1], [1, 1], [0, 1], [1, 0]]
+            .iter()
+            .enumerate()
+            .map(|(j, b)| {
+                let mut p: Vec<EF> = b.iter().map(|&x| EF::from_u64(x as u64)).collect();
+                // The last claim is Boolean on its first coordinate only.
+                if j == 3 {
+                    p[1] = ext(&mut rng);
+                }
+                p.extend((0..n - 2).map(|_| ext(&mut rng)));
+                Claim::new("x", p.clone(), tensor.eval_naive(&p))
+            })
+            .collect();
+        let lambdas: Vec<EF> = (0..4).map(|_| ext(&mut rng)).collect();
+        let dense = |claims: &[Claim<EF>]| -> Vec<EF> {
+            let mut w = vec![EF::ZERO; 1 << n];
+            for (c, &l) in claims.iter().zip(&lambdas) {
+                for (x, e) in eq_table(&c.point).into_iter().enumerate() {
+                    w[x] += l * e;
+                }
+            }
+            w
+        };
+        let fast = match weights::<F, EF>(n, &claims, &lambdas) {
+            Table::Packed(p) => p.unpack::<F, EF>().as_slice().to_vec(),
+            Table::Scalar(p) => p.as_slice().to_vec(),
+        };
+        assert_eq!(fast, dense(&claims));
+        let mut tp = new_transcript(b"b");
+        let (proof, claim) = prove(&tensor, "x", &claims, &mut tp).unwrap();
+        let mut tv = new_transcript(b"b");
+        assert_eq!(verify(n, "x", &claims, &proof, &mut tv).unwrap(), claim);
+        assert_eq!(claim.value, tensor.eval_naive(&claim.point));
     }
 }

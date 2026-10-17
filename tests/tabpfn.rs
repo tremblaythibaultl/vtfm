@@ -1,0 +1,578 @@
+//! The online phase of milestone M5 (`docs/tabpfn.md`): the proof of a query, one
+//! test row of an exported v2 run, against the committed parameters and the
+//! committed cache of its training set. The small case is proven in `cargo test`;
+//! the six evaluation runs, the mutation of every class of advice and the binding of
+//! the cache and the parameters are `#[ignore]` and run with
+//! `cargo test --release --test tabpfn -- --ignored`.
+
+use std::path::Path;
+
+use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
+use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete, evaluate};
+use zktfm::logup::Grouping;
+use zktfm::model::export::export_dir_v2;
+use zktfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
+use zktfm::pcs::TrivialPcs;
+use zktfm::poly::{EF, F, unembed};
+use zktfm::sumcheck::{Transcript, new_transcript};
+use zktfm::tabpfn::{
+    self, Commitments, Query, Settings, TabpfnError, Trusted, cache_tensor, com_w_digest,
+    commit_cache, commit_params, row_witness,
+};
+
+mod common;
+use common::{first_real, forge};
+
+const SMALL: &str = "small_segment_N40";
+const RUNS: [&str; 6] = [
+    "phoneme_s0_N128",
+    "cmc_s0_N128",
+    "PhishingWebsites_s0_N128",
+    "cmc_s0_N1024",
+    "pendigits_s0_N1024",
+    "PhishingWebsites_s0_N1024",
+];
+
+fn load(run: &str) -> Option<(Params, Run)> {
+    let dir = export_dir_v2();
+    let params_path = dir.join("params.safetensors");
+    let run_path = dir.join(format!("run_{run}.safetensors"));
+    if !Path::new(&params_path).exists() || !Path::new(&run_path).exists() {
+        eprintln!("skipping: no v2 export of {run} in {}", dir.display());
+        return None;
+    }
+    let params = Params::load(&params_path).unwrap();
+    let run = Run::load(&run_path).unwrap();
+    run.check_against(&params).unwrap();
+    Some((params, run))
+}
+
+struct Setup {
+    com_w: Commitments<TrivialPcs>,
+    com_kv: Commitments<TrivialPcs>,
+}
+
+fn setup(params: &Params, run: &Run) -> Setup {
+    let pcs = TrivialPcs;
+    let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
+    Setup {
+        com_w: commit_params(&pcs, params).unwrap(),
+        com_kv: commit_cache(&pcs, cache).unwrap(),
+    }
+}
+
+/// The verifier's verdict on a proof of `witness` for `query`, the prover holding the
+/// setup's commitments; the transcripts end in the same state on acceptance.
+fn run_query(
+    params: &Params,
+    s: &Setup,
+    graph: &Graph,
+    settings: &Settings,
+    query: &Query,
+    witness: &Witness,
+) -> Result<(), TabpfnError> {
+    let pcs = TrivialPcs;
+    let mut tp = new_transcript(b"zktfm-query");
+    let (proof, _) = tabpfn::prove_witness(&pcs, &s.com_w, &s.com_kv, graph, witness, &mut tp)?;
+    let mut tv = new_transcript(b"zktfm-query");
+    let trusted = Trusted::of(&s.com_w, &s.com_kv)?;
+    tabpfn::verify(&pcs, params, &trusted, query, settings, &proof, &mut tv)?;
+    assert_eq!(
+        Transcript::<F, EF>::sample_ext(&mut tp),
+        Transcript::<F, EF>::sample_ext(&mut tv)
+    );
+    Ok(())
+}
+
+/// Prove and verify row `row` of a run through `tabpfn::prove`, and check the
+/// statement's logits against the export.
+fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Settings) {
+    let pcs = TrivialPcs;
+    let mut tp = new_transcript(b"zktfm-query");
+    let (query, proof, report) = tabpfn::prove(
+        &pcs, params, &s.com_w, &s.com_kv, run, row, settings, &mut tp,
+    )
+    .unwrap();
+    let n_out = params.arch.n_out;
+    assert_eq!(
+        query.logits.data[..],
+        run.logits.data[row * n_out..(row + 1) * n_out]
+    );
+    let mut tv = new_transcript(b"zktfm-query");
+    let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
+    tabpfn::verify(&pcs, params, &trusted, &query, settings, &proof, &mut tv)
+        .unwrap_or_else(|e| panic!("{} row {row}: {e}", run.name));
+    assert_eq!(
+        Transcript::<F, EF>::sample_ext(&mut tp),
+        Transcript::<F, EF>::sample_ext(&mut tv)
+    );
+    // One exponential lookup per attention pair, one GELU lookup per hidden value and
+    // one powers-of-two lookup per token of a LayerNorm.
+    let a = &params.arch;
+    let (n, c) = (run.dims.N, run.dims.C);
+    let pairs = (a.L - 1) * a.H * (c * c + c * n) + a.H * (c + n);
+    let tokens = (a.L - 1) * c + 1;
+    let gelu = tokens * a.X + a.X;
+    let ln = 3 * tokens;
+    let total = report.sheet.total();
+    assert_eq!(total.lookups as usize, pairs + gelu + ln, "{}", run.name);
+}
+
+/// The query of the small case: the graph's statement holds the exported logits,
+/// the proof verifies and the transcripts end in the same state.
+#[test]
+fn small_case_query() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let s = setup(&params, &run);
+    prove_row(&params, &run, &s, 0, &Settings::default());
+    // The digest of com_W follows from its commitments and the parameter file's
+    // metadata, and moves with a calibrated clamp or a shift, which the graph reads.
+    let commitments = s.com_w.commitments();
+    let digest = |p: &Params| com_w_digest(p, &commitments).unwrap();
+    assert_eq!(digest(&params), s.com_w.digest);
+    let mut other = params.clone();
+    *other.clamp_bits.get_mut("block0.item.test:scores").unwrap() += 1;
+    assert_ne!(digest(&other), s.com_w.digest);
+    let mut other = params.clone();
+    other.layers.get_mut("block0.mlp.in").unwrap().shift += 1;
+    assert_ne!(digest(&other), s.com_w.digest);
+}
+
+/// A query of each of the six evaluation runs, the first and the last test row.
+#[test]
+#[ignore]
+fn evaluation_runs() {
+    for name in RUNS {
+        let Some((params, run)) = load(name) else {
+            continue;
+        };
+        let s = setup(&params, &run);
+        for row in [0, run.dims.M - 1] {
+            prove_row(&params, &run, &s, row, &Settings::default());
+        }
+    }
+}
+
+/// The quotients reduced through, a cut class, limbs of 16 bits and the other
+/// groupings verify on the small case.
+#[test]
+#[ignore]
+fn settings_verify() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let s = setup(&params, &run);
+    for settings in [
+        Settings {
+            policy: zktfm::gkr::CommitPolicy::reduced_quotients(),
+            ..Settings::default()
+        },
+        Settings {
+            policy: zktfm::gkr::CommitPolicy::default().with_cut("stream"),
+            ..Settings::default()
+        },
+        Settings {
+            limb_bits: 16,
+            ..Settings::default()
+        },
+        Settings {
+            grouping: Grouping::PerSite,
+            ..Settings::default()
+        },
+    ] {
+        prove_row(&params, &run, &s, 1, &settings);
+    }
+}
+
+fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
+    matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m))) if m.starts_with(relation))
+}
+
+/// The forger's own statement: its logits are those its witness implies.
+fn forged_query(graph: &Graph, query: &Query, witness: &Witness) -> Query {
+    let values = evaluate(graph, &witness.values, false, &mut CostSheet::default()).unwrap();
+    let out = &values[graph.outputs[0]];
+    let logits: Vec<i64> = out
+        .values()
+        .into_iter()
+        .map(|v| unembed(v).unwrap())
+        .collect();
+    Query {
+        logits: IntTensor::new(vec![logits.len()], logits),
+        ..query.clone()
+    }
+}
+
+/// One mutation per class of advice of the query graph, the limbs and multiplicities
+/// forged from it so that only the relations which bind the changed tensor fail,
+/// rejected at the relation expected.
+#[test]
+#[ignore]
+fn mutations_are_rejected() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let s = setup(&params, &run);
+    let settings = Settings::default();
+    let query = Query::of_run(&params, &run, 0).unwrap();
+    let graph = tabpfn::graph(&params, query.dims, &settings).unwrap();
+    let (given, _) = row_witness(&graph, &params, &run, 0, &settings.policy).unwrap();
+    let honest = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+    assert_eq!(forge(&graph, &given).values, honest.values);
+    run_query(&params, &s, &graph, &settings, &query, &honest).unwrap();
+    let expected = [
+        // The stream's consumers are accumulators of committed quotients: the change
+        // breaks its own rescale first.
+        ("embed.features", "zero-check embed.features:rescale"),
+        ("embed.target.rem", "zero-check embed.target:rescale"),
+        ("block0.feature.q", "lookup exp"),
+        (
+            "block0.feature.v.rem",
+            "zero-check block0.feature.v:rescale",
+        ),
+        ("block0.feature.max", "lookup exp"),
+        ("block0.feature.e", "lookup exp"),
+        ("block0.feature.exp.rem", "lookup exp"),
+        ("block0.feature.beyond", "lookup exp"),
+        ("block0.feature.y", "zero-check block0.feature.div"),
+        ("block0.feature.div.rem", "zero-check block0.feature.div"),
+        ("block0.norm1.mean", "zero-check block0.norm1.mean"),
+        ("block0.norm1.mean.rem", "zero-check block0.norm1.mean"),
+        ("block0.norm1.var", "zero-check block0.norm1.var"),
+        ("block0.norm1.var.rem", "zero-check block0.norm1.var"),
+        ("block0.norm1.exp", "lookup lnpow"),
+        ("block0.norm1.pow.a", "lookup lnpow"),
+        ("block0.norm1.pow.c", "lookup lnpow"),
+        ("block0.norm1.pow.f", "lookup lnpow"),
+        ("block0.norm1.mantissa", "zero-check block0.norm1.mantissa"),
+        // The first token's remainder is at the top of its 12 bits: one more leaves
+        // [0, 2^c), which the direct range check rejects.
+        ("block0.norm1.mantissa.rem", "lookup range12"),
+        ("block0.norm1.rsqrt", "lookup range"),
+        ("block0.norm1", "zero-check block0.norm1:rescale"),
+        ("block0.norm1.rem", "zero-check block0.norm1:rescale"),
+        ("block0.item.q", "lookup exp"),
+        ("block0.item.test.max", "lookup exp"),
+        ("block0.item.test.e", "lookup exp"),
+        ("block0.item.test.exp.rem", "lookup exp"),
+        // σ = 1 on a pair within the table makes σ · (h − 2^16) negative, which its
+        // range check rejects, before the instance of the exponential.
+        ("block0.item.test.beyond", "lookup range20"),
+        ("block0.item.test.y", "zero-check block0.item.test.div"),
+        (
+            "block0.item.test.div.rem",
+            "zero-check block0.item.test.div",
+        ),
+        ("block0.mlp.in.rem", "zero-check block0.mlp.in:rescale"),
+        ("block0.mlp.gelu", "lookup gelu"),
+        ("block0.mlp.out.rem", "zero-check block0.mlp.out:rescale"),
+        ("block11.feature.max", "lookup exp"),
+        ("block11.item.test.e", "lookup exp"),
+        ("block11.norm3", "zero-check block11.norm3:rescale"),
+        ("head.gelu", "lookup gelu"),
+        ("head.out", "zero-check head.out:rescale"),
+        // The classes of the review of M5.
+        ("block0.feature.k", "lookup exp"),
+        (
+            "block0.feature.out",
+            "zero-check block0.feature.out:rescale",
+        ),
+        ("block0.item.out", "zero-check block0.item.out:rescale"),
+        ("block0.mlp.in", "lookup gelu"),
+        ("head.in", "lookup gelu"),
+        ("head.in.rem", "zero-check head.in:rescale"),
+        ("head.out.rem", "zero-check head.out:rescale"),
+    ];
+    let mut failures = Vec::new();
+    for (name, relation) in expected {
+        let bad = forge(
+            &graph,
+            &given
+                .mutated(name, first_real(&graph, name), F::ONE)
+                .unwrap(),
+        );
+        let q = forged_query(&graph, &query, &bad);
+        let result = run_query(&params, &s, &graph, &settings, &q, &bad);
+        if !rejected_at(&result, relation) {
+            failures.push(format!("{name}: expected {relation}, got {result:?}"));
+        }
+    }
+    // The select of a pair beyond the table set to 0: the index is then past the
+    // table, which the lookup of the exponential rejects.
+    let name = "block0.item.test.beyond";
+    let sigma = given.values[name].evals();
+    let mask = graph.node(name).unwrap().layout.mask_table::<F>();
+    let beyond = (0..sigma.len())
+        .find(|&x| !mask[x].is_zero() && sigma[x] == F::ONE)
+        .unwrap();
+    let bad = forge(&graph, &given.mutated(name, beyond, F::NEG_ONE).unwrap());
+    let q = forged_query(&graph, &query, &bad);
+    let result = run_query(&params, &s, &graph, &settings, &q, &bad);
+    if !rejected_at(&result, "lookup exp") {
+        failures.push(format!(
+            "{name} 1 to 0: expected lookup exp, got {result:?}"
+        ));
+    }
+    // A limb, changed below the top of its range, fails its recomposition only, and
+    // a multiplicity its instance.
+    let forged = forge(&graph, &given);
+    let limb = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, Kind::Limb { .. }))
+        .unwrap();
+    let Kind::Limb { of, check, k } = limb.kind else {
+        unreachable!()
+    };
+    let top = (1u64 << check.width(k)) - 1;
+    let mask = limb.layout.mask_table::<F>();
+    let index = (0..mask.len())
+        .find(|&x| {
+            !mask[x].is_zero() && forged.values[&limb.name].evals()[x].as_canonical_u64() < top
+        })
+        .unwrap();
+    let bad = forge(&graph, &forged.mutated(&limb.name, index, F::ONE).unwrap());
+    let result = run_query(&params, &s, &graph, &settings, &query, &bad);
+    let relation = format!("zero-check {}:recompose", graph.nodes[of].name);
+    if !rejected_at(&result, &relation) {
+        failures.push(format!(
+            "{}: expected {relation}, got {result:?}",
+            limb.name
+        ));
+    }
+    let mult = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, Kind::Multiplicity { .. }) && n.name.starts_with("exp"))
+        .unwrap();
+    let bad = forged.mutated(&mult.name, 0, F::ONE).unwrap();
+    let result = run_query(&params, &s, &graph, &settings, &query, &bad);
+    if !rejected_at(&result, "lookup exp") {
+        failures.push(format!(
+            "{}: expected lookup exp, got {result:?}",
+            mult.name
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The logits a model with these parameters and this cache gives the row.
+fn model_logits(params: &Params, run: &Run, row: usize) -> IntTensor {
+    let mut sink = NullSink;
+    let mut ops = Ops::new(params, &mut sink).unwrap();
+    let cache = Cache {
+        keys: run.cache_keys.clone(),
+        values: run.cache_values.clone(),
+    };
+    let x = run.test_features.slice(0, row, row + 1);
+    let t = run.test_targets.slice(0, row, row + 1);
+    phase_b(&mut ops, &cache, &x, &t).unwrap()
+}
+
+/// A prover which runs the model on another cache, or on other parameters, and
+/// satisfies every relation with the outputs these give, is rejected at the opening
+/// of the cache against `com_KV`, or of the changed weight against `com_W`.
+#[test]
+#[ignore]
+fn cache_and_parameters_are_bound() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let s = setup(&params, &run);
+    let settings = Settings::default();
+    let row = 0;
+    let dims = Query::of_run(&params, &run, row).unwrap().dims;
+    let graph = tabpfn::graph(&params, dims, &settings).unwrap();
+    let n_out = params.arch.n_out;
+
+    // A key of a training row of block 3, read by the item attention.
+    let mut other = run.clone();
+    other.cache_keys[3].data[5] += 1 << 6;
+    let logits = model_logits(&params, &other, row);
+    other.logits.data[row * n_out..(row + 1) * n_out].copy_from_slice(&logits.data);
+    let (given, _) = row_witness(&graph, &params, &other, row, &settings.policy).unwrap();
+    let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+    let query = Query::of_run(&params, &other, row).unwrap();
+    let result = run_query(&params, &s, &graph, &settings, &query, &w);
+    assert!(
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: cache")),
+        "{result:?}"
+    );
+    // The same proof against the commitment to its own cache verifies: com_KV is what
+    // binds the training set.
+    let own = setup(&params, &other);
+    let mixed = Setup {
+        com_w: s.com_w,
+        com_kv: own.com_kv,
+    };
+    run_query(&params, &mixed, &graph, &settings, &query, &w).unwrap();
+
+    // A weight of the item output projection of block 3.
+    let mut changed = params.clone();
+    changed
+        .layers
+        .get_mut("block3.item.out")
+        .unwrap()
+        .weight
+        .data[7] += 1 << 4;
+    let mut other = run.clone();
+    let logits = model_logits(&changed, &other, row);
+    other.logits.data[row * n_out..(row + 1) * n_out].copy_from_slice(&logits.data);
+    let (given, _) = row_witness(&graph, &changed, &other, row, &settings.policy).unwrap();
+    let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+    let query = Query::of_run(&changed, &other, row).unwrap();
+    let honest = setup(&params, &run);
+    let result = run_query(&params, &honest, &graph, &settings, &query, &w);
+    assert!(
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: block3.item.out.w")),
+        "{result:?}"
+    );
+}
+
+/// A forgery the lookups cannot see: the maximum of one row of the feature attention
+/// raised by one and every exponential remainder of the row with it, so that the
+/// index, the exponentials and the logits are unchanged and every lookup holds. The
+/// maximum is then no score of the row, and the vanishing product rejects it.
+#[test]
+#[ignore]
+fn vanishing_product_binds_the_maximum() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let s = setup(&params, &run);
+    let settings = Settings::default();
+    let query = Query::of_run(&params, &run, 0).unwrap();
+    let graph = tabpfn::graph(&params, query.dims, &settings).unwrap();
+    let (given, _) = row_witness(&graph, &params, &run, 0, &settings.policy).unwrap();
+    let (max, rem) = ("block0.feature.max", "block0.feature.exp.rem");
+    let rows = graph.node(max).unwrap().layout.clone();
+    let pairs = graph.node(rem).unwrap().layout.clone();
+    let keys = query.dims.columns();
+    let real = rows.real_sizes();
+    let rho = given.values[rem].evals();
+    let (h, i) = (0..real[0])
+        .flat_map(|h| (0..real[1]).map(move |i| (h, i)))
+        .find(|&(h, i)| {
+            (0..keys).all(|j| rho[pairs.flat_index(&[h, i, j])].as_canonical_u64() < 127)
+        })
+        .expect("a row whose remainders all have room");
+    let mut bad = given
+        .mutated(max, rows.flat_index(&[h, i]), F::ONE)
+        .unwrap();
+    for j in 0..keys {
+        bad = bad
+            .mutated(rem, pairs.flat_index(&[h, i, j]), F::ONE)
+            .unwrap();
+    }
+    let bad = forge(&graph, &bad);
+    let q = forged_query(&graph, &query, &bad);
+    assert_eq!(q.logits, query.logits);
+    let result = run_query(&params, &s, &graph, &settings, &q, &bad);
+    assert!(
+        rejected_at(&result, "product block0.feature.max"),
+        "{result:?}"
+    );
+}
+
+/// The statement binds the public inputs, the logits, the parameter file and the
+/// training set. An honest proof is rejected with other features, other targets or
+/// other logits, a public input outside its clamp is refused, and a wrong digest of
+/// `com_KV` is rejected. A prover which runs another parameter file, one shift
+/// changed and every tensor the same, so that the commitments of `com_W` are byte for
+/// byte the trusted ones, is rejected on the digest, which binds the metadata.
+#[test]
+#[ignore]
+fn statement_binding() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let pcs = TrivialPcs;
+    let s = setup(&params, &run);
+    let settings = Settings::default();
+    let row = 0;
+    let mut tp = new_transcript(b"zktfm-query");
+    let (query, proof, _) = tabpfn::prove(
+        &pcs, &params, &s.com_w, &s.com_kv, &run, row, &settings, &mut tp,
+    )
+    .unwrap();
+    let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
+    let verdict = |q: &Query, t: &Trusted<_>, p: &Params| {
+        let mut tv = new_transcript(b"zktfm-query");
+        tabpfn::verify(&pcs, p, t, q, &settings, &proof, &mut tv)
+    };
+    verdict(&query, &trusted, &params).unwrap();
+    let mut other = query.clone();
+    other.features.data[3] += 1;
+    assert!(verdict(&other, &trusted, &params).is_err());
+    let mut other = query.clone();
+    other.targets.data[0] += 1;
+    assert!(verdict(&other, &trusted, &params).is_err());
+    let mut other = query.clone();
+    other.logits.data[1] += 1;
+    assert!(verdict(&other, &trusted, &params).is_err());
+    let mut other = query.clone();
+    other.features.data[0] = 1 << 40;
+    let refused = verdict(&other, &trusted, &params);
+    assert!(
+        matches!(&refused, Err(TabpfnError::Statement(m)) if m.contains("outside")),
+        "{refused:?}"
+    );
+    let mut wrong = trusted.clone();
+    wrong.com_kv_digest[0] ^= 1;
+    let refused = verdict(&query, &wrong, &params);
+    assert!(
+        matches!(&refused, Err(TabpfnError::Statement(m)) if m.contains("com_KV")),
+        "{refused:?}"
+    );
+    let mut other = query.clone();
+    other.dims.n += 1;
+    assert!(matches!(
+        verdict(&other, &trusted, &params),
+        Err(TabpfnError::Statement(_))
+    ));
+
+    // The forgery of the review: head.out shifted by one more bit, the logits halved.
+    let mut changed = params.clone();
+    changed.layers.get_mut("head.out").unwrap().shift += 1;
+    let com_w = commit_params(&pcs, &changed).unwrap();
+    assert_eq!(com_w.commitments(), s.com_w.commitments());
+    assert_ne!(com_w.digest, s.com_w.digest);
+    let mut forged_run = run.clone();
+    let n_out = params.arch.n_out;
+    let logits = model_logits(&changed, &run, row);
+    forged_run.logits.data[row * n_out..(row + 1) * n_out].copy_from_slice(&logits.data);
+    let mut tp = new_transcript(b"zktfm-query");
+    let (forged_query, forged, _) = tabpfn::prove(
+        &pcs,
+        &changed,
+        &com_w,
+        &s.com_kv,
+        &forged_run,
+        row,
+        &settings,
+        &mut tp,
+    )
+    .unwrap();
+    let verdict = |t: &Trusted<_>| {
+        let mut tv = new_transcript(b"zktfm-query");
+        tabpfn::verify(
+            &pcs,
+            &changed,
+            t,
+            &forged_query,
+            &settings,
+            &forged,
+            &mut tv,
+        )
+    };
+    let refused = verdict(&trusted);
+    assert!(
+        matches!(&refused, Err(TabpfnError::Statement(m)) if m.contains("checkpoint")),
+        "{refused:?}"
+    );
+    // A verifier which trusted the other checkpoint would accept: the digest is what
+    // tells the two statements apart.
+    verdict(&Trusted::of(&com_w, &s.com_kv).unwrap()).unwrap();
+}

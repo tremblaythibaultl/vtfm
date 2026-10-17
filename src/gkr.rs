@@ -22,7 +22,9 @@ use crate::sumcheck::SumcheckError;
 
 pub use cost::{CSV_HEADER, Cost, CostSheet};
 pub use graph::{Builder, CommitPolicy, Constraint, Edge, Graph, Id, Kind, Node, Term};
-pub use proof::{Proof, ProofSize, Public, Step, prove, statement, verify};
+pub use proof::{
+    Known, Proof, ProofOf, ProofSize, Public, Step, prove, prove_with, statement, verify,
+};
 pub use witness::{Witness, complete, evaluate};
 
 #[derive(Debug, Error)]

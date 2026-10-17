@@ -25,6 +25,10 @@ by default the `v2` subdirectory of the above; the tests run on both when presen
     cargo run --release -- prove-toy         # the toy block of M4 on 2^12 tokens, proven and verified
     cargo run --release -- prove-toy --policy reduced --limb-bits 16 --csv cost.csv
     cargo test --release --test gkr -- --ignored     # the toy of 2^12 tokens and every mutation
+    cargo run --release -- commit-params --out com_w.json   # com_W of the v2 exports and its digest
+    cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --row 0 --csv query.csv
+    cargo run --release -- prove-online --run cmc_s0_N128 --policy reduced --limb-bits 16
+    cargo test --release --test tabpfn -- --ignored  # six runs, every mutation, com_W and com_KV bound
     sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node
     cargo bench                              # Goldilocks throughput
 
@@ -52,3 +56,10 @@ claim manager, the prover and the verifier, the grouping of instance counts by p
 of two, and the cost of the prover per node type and per site in the columns of
 `results/p2_cost.csv`. Its acceptance test is `gkr::toy`, one block of v2 in miniature,
 proven, verified and rejected under a mutation of every advice tensor.
+
+The online phase (milestone M5, `docs/tabpfn.md`) is `tabpfn`: the parameters and the
+large tables committed once under `com_W`, whose digest binds the metadata the graphs
+are built from, the cache of a training set under `com_KV`, the graph of a query,
+i.e. phase B of one test row under v2, its advice from `model`, and the prover and
+verifier of the statement `logits = PhaseB(W, KV, x)`. `cargo test` proves a query of
+the small case; the six evaluation runs and the soundness tests are `#[ignore]`.

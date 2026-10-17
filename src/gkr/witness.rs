@@ -193,6 +193,45 @@ fn sum(input: &Tensor<F>, axis: &str, output: &Layout) -> Result<Tensor<F>> {
     Ok(Tensor::new(output.clone(), evals)?)
 }
 
+/// The input's values under the variables of a relabeling: output variable `j` is
+/// input variable `vars[j]`, the variables of `fixed` constant. A variable `v` of `n`
+/// is the bit `n − 1 − v` of the flat index.
+fn relabel(
+    input: &Tensor<F>,
+    vars: &[usize],
+    fixed: &[(usize, bool)],
+    output: &Layout,
+) -> Result<Tensor<F>> {
+    let (n_in, n_out) = (input.num_variables(), vars.len());
+    if n_out != output.num_variables() || n_out + fixed.len() != n_in {
+        return Err(GkrError::Graph(format!(
+            "a relabeling of {n_in} variables to {}",
+            output.describe()
+        )));
+    }
+    let base: usize = fixed
+        .iter()
+        .filter(|&&(_, b)| b)
+        .map(|&(v, _)| 1usize << (n_in - 1 - v))
+        .sum();
+    let moves: Vec<(usize, usize)> = vars
+        .iter()
+        .enumerate()
+        .map(|(j, &v)| (n_out - 1 - j, n_in - 1 - v))
+        .collect();
+    let evals = (0..output.len())
+        .into_par_iter()
+        .with_min_len(1 << 12)
+        .map(|y| {
+            let x = moves
+                .iter()
+                .fold(base, |x, &(o, i)| x | (((y >> o) & 1) << i));
+            input.evals()[x]
+        })
+        .collect();
+    Ok(Tensor::new(output.clone(), evals)?)
+}
+
 /// The limbs of the range check of a tensor at its real positions, zero elsewhere.
 fn limbs(value: &Tensor<F>, check: &logup::RangeCheck) -> Result<Vec<Tensor<F>>> {
     let mask = value.layout().mask_table::<F>();
@@ -282,6 +321,9 @@ pub fn evaluate(
                     a, b, a_op, b_op, ..
                 } => matmul(get(&values, *a), a_op, get(&values, *b), b_op, &node.layout)?,
                 Edge::Sum { input, axis } => sum(get(&values, *input), axis, &node.layout)?,
+                Edge::Relabel { input, vars, fixed } => {
+                    relabel(get(&values, *input), vars, fixed, &node.layout)?
+                }
             },
         };
         if value.layout() != &node.layout {

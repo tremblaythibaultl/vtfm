@@ -26,7 +26,7 @@ use p3_field::{Field, PrimeCharacteristicRing};
 use super::cost::{Cost, CostSheet};
 use super::{GkrError, Result};
 use crate::logup::{Grouping, LogupShape, LookupShape, Narrow, RangeCheck, Table};
-use crate::poly::{F, Layout};
+use crate::poly::{F, Layout, Tensor};
 use crate::sumcheck::matmul::{MatmulShape, Operand};
 
 pub type Id = usize;
@@ -63,6 +63,17 @@ pub enum Edge {
     },
     /// The sum over one axis of the input.
     Sum { input: Id, axis: String },
+    /// The input's values under other variables: output variable `j` is input
+    /// variable `vars[j]`, and the input variables of `fixed` are set to 0 or 1. A
+    /// reshape, a head split, a transpose and the slice of a tensor at an index of
+    /// some axes are of this form, and a claim on the output is the claim on the input
+    /// at the mapped point with no sumcheck, since the output agrees with the input
+    /// polynomial at that point on the whole hypercube.
+    Relabel {
+        input: Id,
+        vars: Vec<usize>,
+        fixed: Vec<(usize, bool)>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +221,10 @@ pub struct Graph {
     pub limb_bits: u32,
     /// The structural counts of every operation, per category, site and kind.
     pub counts: CostSheet,
+    /// The value columns of the tables committed with the parameters: the node, the
+    /// table and the column. The claims the lookups return on them are opened rather
+    /// than evaluated by the verifier.
+    pub table_params: Vec<(Id, usize, usize)>,
     names: BTreeMap<String, Id>,
 }
 
@@ -229,6 +244,24 @@ impl Graph {
             .iter()
             .find(|t| t.shape().name() == name)
             .ok_or_else(|| GkrError::Graph(format!("no table {name}")))
+    }
+
+    /// The node of value column `column` of table `table` when it is committed with
+    /// the parameters, i.e. when the verifier opens it rather than evaluating it.
+    pub fn table_param(&self, table: &str, column: usize) -> Option<Id> {
+        let t = self.tables.iter().position(|x| x.shape().name() == table)?;
+        self.table_params
+            .iter()
+            .find(|&&(_, x, c)| x == t && c == column)
+            .map(|&(id, _, _)| id)
+    }
+
+    /// The values of the committed table columns, by node name, for the witness.
+    pub fn table_columns(&self) -> Vec<(String, Tensor<F>)> {
+        self.table_params
+            .iter()
+            .map(|&(id, t, c)| (self.nodes[id].name.clone(), self.tables[t].column_tensor(c)))
+            .collect()
     }
 
     /// One line per node, constraint and instance, which binds the statement.
@@ -278,6 +311,9 @@ impl Graph {
                             a, b, a_op, b_op, ..
                         } => format!("matmul {} {:?} {} {:?}", name(a), a_op, name(b), b_op),
                         Edge::Sum { input, axis } => format!("sum {} {axis}", name(input)),
+                        Edge::Relabel { input, vars, fixed } => {
+                            format!("relabel {} {vars:?} {fixed:?}", name(input))
+                        }
                     };
                     format!("{e} committed={committed}")
                 }
@@ -324,6 +360,7 @@ pub struct Builder {
     policy: CommitPolicy,
     limb_bits: u32,
     counts: CostSheet,
+    table_params: Vec<(Id, usize, usize)>,
     names: BTreeMap<String, Id>,
     masks: BTreeMap<String, Id>,
     category: String,
@@ -345,6 +382,7 @@ impl Builder {
             policy,
             limb_bits,
             counts: CostSheet::default(),
+            table_params: Vec::new(),
             names: BTreeMap::new(),
             masks: BTreeMap::new(),
             category: String::new(),
@@ -360,6 +398,10 @@ impl Builder {
 
     pub fn name(&self, id: Id) -> &str {
         &self.nodes[id].name
+    }
+
+    pub fn layout_of(&self, id: Id) -> &Layout {
+        &self.nodes[id].layout
     }
 
     fn push(&mut self, name: &str, layout: Layout, kind: Kind, class: &str) -> Result<Id> {
@@ -549,6 +591,78 @@ impl Builder {
         )
     }
 
+    fn relabel(
+        &mut self,
+        name: &str,
+        input: Id,
+        layout: Layout,
+        vars: Vec<usize>,
+        fixed: Vec<(usize, bool)>,
+        class: &str,
+    ) -> Result<Id> {
+        let edge = Edge::Relabel { input, vars, fixed };
+        self.derived(name, &layout, edge, class)
+    }
+
+    /// The input under new axes of the same variables and the same real positions:
+    /// a reshape, a head split or a merge of axes, an axis of size 1 added or removed.
+    pub fn reshape(&mut self, name: &str, input: Id, layout: &Layout, class: &str) -> Result<Id> {
+        let from = self.nodes[input].layout.clone();
+        if from.num_variables() != layout.num_variables() || !from.same_real_positions(layout) {
+            return Err(GkrError::Graph(format!(
+                "{name}: {} is not a relabeling of {}",
+                layout.describe(),
+                from.describe()
+            )));
+        }
+        let vars = (0..from.num_variables()).collect();
+        self.relabel(name, input, layout.clone(), vars, vec![], class)
+    }
+
+    /// The input with its axes in another order: each output axis takes the
+    /// variables of the input axis of its name.
+    pub fn transpose(&mut self, name: &str, input: Id, order: &[&str], class: &str) -> Result<Id> {
+        let from = self.nodes[input].layout.clone();
+        let layout = from.permuted(order)?;
+        let mut vars = Vec::with_capacity(from.num_variables());
+        for a in order {
+            vars.extend(from.vars(from.index_of(a)?));
+        }
+        self.relabel(name, input, layout, vars, vec![], class)
+    }
+
+    /// The input at a real index of each of some axes, which the output drops.
+    pub fn select(
+        &mut self,
+        name: &str,
+        input: Id,
+        at: &[(&str, usize)],
+        class: &str,
+    ) -> Result<Id> {
+        let from = self.nodes[input].layout.clone();
+        let mut fixed = Vec::new();
+        for &(axis, index) in at {
+            let i = from.index_of(axis)?;
+            let a = &from.axes()[i];
+            if index >= a.size {
+                return Err(GkrError::Graph(format!(
+                    "{name}: index {index} of {axis}, of {} real positions",
+                    a.size
+                )));
+            }
+            let vars = from.vars(i);
+            for (k, v) in vars.clone().enumerate() {
+                fixed.push((v, (index >> (vars.len() - 1 - k)) & 1 == 1));
+            }
+        }
+        let names: Vec<&str> = at.iter().map(|&(a, _)| a).collect();
+        let layout = from.without(&names)?;
+        let vars = (0..from.num_variables())
+            .filter(|v| !fixed.iter().any(|(f, _)| f == v))
+            .collect();
+        self.relabel(name, input, layout, vars, fixed, class)
+    }
+
     pub fn sum(&mut self, name: &str, input: Id, axis: &str, class: &str) -> Result<Id> {
         let layout = self.nodes[input].layout.without(&[axis])?;
         self.derived(
@@ -625,6 +739,32 @@ impl Builder {
                 }
             }
         }
+    }
+
+    /// A public table whose value columns are committed with the parameters, as
+    /// parameters named `<table>/<column>` over its padded rows: the claims the
+    /// lookups return on them are opened instead of evaluated by the verifier, whose
+    /// work is then independent of the size of the table.
+    pub fn committed_table(&mut self, table: Table<F>) -> Result<()> {
+        let names = table.shape().column_names();
+        let rows = Layout::new(&[("row", table.shape().padded_size())])?;
+        self.table(table.clone())?;
+        let t = self
+            .tables
+            .iter()
+            .position(|x| x.shape().name() == table.shape().name())
+            .expect("just registered");
+        if self.table_params.iter().any(|&(_, x, _)| x == t) {
+            return Ok(());
+        }
+        let (category, site) = (self.category.clone(), self.site.clone());
+        self.scope("proof: tables", table.shape().name());
+        for (c, n) in names.iter().enumerate() {
+            let id = self.param(n, &rows)?;
+            self.table_params.push((id, t, c));
+        }
+        self.scope(&category, &site);
+        Ok(())
     }
 
     fn site(&mut self, name: &str, table: &str, columns: &[(Id, F)], range: bool) -> Result<()> {
@@ -753,9 +893,16 @@ impl Builder {
     /// range-checked; the quotient is advice under a zero-check when the policy
     /// commits quotients, and `(acc − r) / 2^shift` reduced through otherwise.
     pub fn rescale(&mut self, name: &str, acc: Id, shift: u32) -> Result<(Id, Id)> {
+        // A remainder in [0, 2^0) is 0: a range check of one bit would let it be 1
+        // and the quotient off by one, and an exact rescale is the accumulator itself.
+        if shift == 0 {
+            return Err(GkrError::Graph(format!(
+                "{name}: a rescale by 2^0, which is the accumulator"
+            )));
+        }
         let layout = self.nodes[acc].layout.clone();
         let r = self.advice(&format!("{name}.rem"), &layout)?;
-        self.range_check(r, shift.max(1), false)?;
+        self.range_check(r, shift, false)?;
         let two_s = F::from_u64(1 << shift);
         let q = if self.policy.quotients {
             let q = self.push(name, layout, Kind::Advice, "quotient")?;
@@ -818,7 +965,7 @@ impl Builder {
                         used[*a] = true;
                         used[*b] = true;
                     }
-                    Edge::Sum { input, .. } => used[*input] = true,
+                    Edge::Sum { input, .. } | Edge::Relabel { input, .. } => used[*input] = true,
                 }
             }
         }
@@ -835,6 +982,11 @@ impl Builder {
         }
         for &o in &self.outputs {
             used[o] = true;
+        }
+        // A committed table column is read by the lookups into its table.
+        for &(id, t, _) in &self.table_params {
+            let name = self.tables[t].shape().name();
+            used[id] |= self.sites.iter().any(|s| s.shape.table() == name);
         }
         for (i, n) in self.nodes.iter().enumerate() {
             let free =
@@ -856,6 +1008,7 @@ impl Builder {
             policy: self.policy,
             limb_bits: self.limb_bits,
             counts: self.counts,
+            table_params: self.table_params,
             names: self.names,
         })
     }

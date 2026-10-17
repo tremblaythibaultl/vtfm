@@ -29,9 +29,10 @@ tests keep passing.
 | M2 | done | `bd414cd` | `sumcheck.md` | `poly` and `sumcheck`: layouts, masks, restriction, Thaler product, zero-check, fraction, sum and product trees, claim batching, 45 tests, benchmarks |
 | v2 adoption | done | `d69f821` | `field_choice.md`, addendum of `semantics.md` | the deferred arithmetisation, v2 at 99.96% on 216 runs, exports in `exports/v2` |
 | M3 | done | `2c31355` | `logup.md` | `logup`: tables with a closed-form index, tuple lookups, multiplicities, range tables and limbs, small and pair tables, three groupings, signed range checks, 14 tests, benchmarks |
-| M4 | done | the M4 commit | `gkr.md` | `pcs` (trait, trivial Merkle commitment) and `gkr`: graph, commit policy, claim manager, instance grouping by powers of two, prover, verifier, per-node cost CSV, a toy v2 block at 2¹² tokens |
-| M5 | next | | | |
-| M6 to M10 | not started | | | |
+| M4 | done | `411d926` | `gkr.md` | `pcs` (trait, trivial Merkle commitment) and `gkr`: graph, commit policy, claim manager, instance grouping by powers of two, prover, verifier, per-node cost CSV, a toy v2 block at 2¹² tokens |
+| M5 | done | the M5 commit | `tabpfn.md` | `tabpfn`: com_W with a digest which binds the metadata, com_KV, the v2 graph of a query, its advice from `model`, `commit-params` and `prove-online`, the six runs verified bit for bit, every advice class mutated |
+| M6 | next | | | |
+| M7 to M10 | not started | | | |
 
 *Repositories.* Two sibling directories. `../quantization_experiments` is the Python
 simulation: the package `qtab` (reference forward pass, fake quantization, strict
@@ -60,7 +61,7 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 
 *Reading list.* Before a milestone, read this plan, then the note of every milestone
-before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`), then the quantization notes it
+before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`), then the quantization notes it
 cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
 the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
 for the deferred arithmetisation and the field. Each note ends with a paragraph on
@@ -89,6 +90,18 @@ caller. A narrow value or a narrow top limb is looked up in a table of its own w
 (Section 3.2), and the scaled lookup is chosen only where another relation bounds the
 value. On the M3 a site holds at most 2²³ lookups, since a tree of 2²⁶ leaves pages.
 
+*What M5 leaves to M6*, restated from `tabpfn.md`. The cache of a query is taken
+from the export: it is committed under com_KV, of axes (kv, block, column, key,
+dim) with the target column of the last block at C − 1, but not proven, and M6
+commits it under that layout. The verifier recomputes the digests of com_W and
+com_KV from the metadata, so a cut proof of M6 must bind its boundary commitments
+the same way. The commitment is still trivial, so a query's proof carries the
+parameters it reads and the whole cache. The variance of the LayerNorm has no
+calibrated width in the export, and the arithmetisation takes 36 bits and
+s_max = 12. About a third of a query's prover is fixed cost (the table side, the
+batching of the claims and the commitments), and the time per pair of phase A,
+whose sites hold millions of lookups, is still to be measured.
+
 *Measured so far.* Table 0c gives the constants which exist, for the cost model of
 Section 8 and for sizing the next milestones.
 
@@ -111,6 +124,10 @@ Rorqual CPU node with 192 threads.**
 | LogUp, per table row | 31 to 39 ns | | `logup.md`, Table 2 |
 | Toy v2 block of 2¹² tokens, prover / verifier | 0.53 to 0.57 s / 0.13 to 0.15 s | | `gkr.md`, Table 1 |
 | LogUp inside the toy, per lookup with the table side | 92 ns | | `gkr.md`, Table 2 |
+| com_W, 131 tensors of 1.42 · 10⁷ entries, trivial commitment | 0.19 s | | `tabpfn.md` |
+| Query at N = 1024 and F = 30, prover / verifier, trivial commitment | 2.79 to 2.99 s / 1.25 to 1.26 s, proof of 354 MB, peak 2.5 to 2.9 GB | | `tabpfn.md` |
+| Query, marginal cost of one attention pair | 0.80 µs | | `tabpfn.md` |
+| c_lookup, c_range per limb, c_mm, c_mul, by node type in the largest query | 106, 185, 1.96 and 50 ns | | `tabpfn.md` |
 | Multiplicities, per lookup | 5 to 16 ns | | `logup.md`, Table 1 |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
@@ -183,7 +200,14 @@ linear layer, their biases, the column embeddings, the lookup tables, the per-la
 shifts and the clamp widths. All of them are deterministic functions of the
 checkpoint and of the configuration, and all are integers. We commit to them once,
 with a multilinear polynomial commitment, and we call the commitment com_W. A
-verifier which trusts the checkpoint only needs com_W.
+verifier which trusts the checkpoint only needs com_W, as a digest which binds the
+commitments of the tensors together with the metadata the graphs are built from:
+the shifts, the calibrated clamp widths, the formats and the table sizes. These do
+not appear in the commitments of the tensors, and a verifier which checked the
+tensors alone could be handed a parameter file with another shift, i.e. another
+statement (`tabpfn.md`). The verifier recomputes the digest from the metadata and
+the commitments it is given and rejects on a mismatch; com_KV likewise has a digest
+which binds N and C.
 
 *Offline phase, once per training set.* The public input is a commitment com_X to
 the model inputs of the N training rows, i.e. the features of shape (N, G, 4) and the
@@ -192,7 +216,10 @@ a commitment com_KV to the cache and a proof that the cache is the image of the
 committed inputs under the committed parameters, i.e. KV = PhaseA(W, X).
 
 *Online phase, once per query.* The public inputs are com_W, com_KV, the model inputs
-of one test row and the 10 logits. The proof shows logits = PhaseB(W, KV, x). The
+of one test row and the 10 logits. The verifier rejects a model input outside the
+clamps of the input sites, which it can check itself since the inputs are public.
+The proof shows logits = PhaseB(W, KV, x), with PhaseB the v2 function without the
+clamps listed in Section 3.8, item 3. The
 predicted class is the argmax of the logits, which the verifier computes itself. The
 class probabilities, which need an output softmax, are not part of the statement in
 the first version.
@@ -301,10 +328,11 @@ in general, and N is one in our runs but need not be. We pad: E to 256, X to 102
 to the next power of two, N likewise. The padded weight rows and columns are zero,
 so a padded lane of a linear output is zero. LayerNorm centres its inputs, which
 would make a padded lane equal to minus the mean; the centred tensor is therefore
-multiplied by a public mask over the E axis. Padded keys of an attention map are
-masked after the exponential, i.e. e_i is multiplied by a public mask over the key
-axis, so that they take no probability mass. Padded rows and columns are masked the
-same way.
+multiplied by a public mask over the E axis. Padded keys of an attention map take
+no probability mass: under v1 e_i is multiplied by a public mask over the key axis,
+and under v2 the committed e_i is zero off its real positions, which the opening
+checks (below), so that no mask product is needed. Padded rows and columns are
+treated the same way.
 
 The padding must also be pinned in the proof. The relations of Section 5 read the
 padded positions (the sum of a LayerNorm over its lanes, the contraction of a
@@ -338,13 +366,22 @@ The leaves of the graph are opened with a multilinear polynomial commitment. We 
 two implementations behind one trait. The first is a trivial commitment: a Merkle
 root over the values, opened by sending the values, i.e. a proof of the size of the
 witness. It is sound, it costs the prover one hash per value and it is what the
-milestones M4 to M6 use to measure the sumcheck and lookup costs alone. The second
+milestones M4 to M6 use to measure the sumcheck and lookup costs alone. com_W holds
+the weights, the biases, the column embeddings and the value columns of the
+exponential table (with its select column) and of the GELU table; the 15 rows of
+the powers-of-two table and the small table [0, E) are public constants which the
+verifier evaluates. The public inputs of a query, i.e. the test row, the one-hot of
+its target and the selection of the column embeddings, are committed and opened by
+the verifier itself under the trivial commitment; under WHIR they should be
+evaluated directly. The second
 is WHIR, which Plonky3 implements over two-adic prime fields as `p3-whir` with the
 `MultilinearPcs` interface of `p3-commit`, and which has a hiding variant with
 masked sumchecks for a later zero-knowledge version. Goldilocks has 2³² roots of
 unity, which is enough for every polynomial we commit to.
 
-The cache is one polynomial, with the block index among its variables. A query then
+The cache is one polynomial, with the block index among its variables, of axes
+(kv, block, column, key, dim). The last block caches the target column only, which
+sits at column C − 1; its other columns are zero and never read. A query then
 makes 24 claims on it, two per block, which are batched into one opening. The
 openings of several queries against the same cache can be batched further, which is
 the amortisation lever of `zkllm.md`, Section 3, and is measured at M7.
@@ -452,11 +489,21 @@ We apply this in four places:
    per-pair rescale. We take k = 8, which costs 8% more than k = 4;
 3. A rescale which a lookup follows is checked by its remainder only, since the
    lookup bounds the quotient. A residual addition is not range-checked. The
-   LayerNorm which consumes it range-checks its mean and variance, not its input,
-   so the proven function has no clamp at the residual sites: it agrees with v2
-   wherever those clamps do not clip, which the calibrated clamps never do on the
-   216 runs and the exported runs (`sanity.md`, A5; `model.md`), and its values stay
-   bounded since both summands are range-checked;
+   LayerNorm which consumes it range-checks its mean and variance, not its input.
+   The proven function therefore has no clamp at four kinds of site: the residual
+   additions; the addition of the column embeddings to the embedded inputs; the
+   scores, which are never rescaled; and the linear layers which feed a GELU, whose
+   quotients the GELU lookup bounds to the 20 bits of its table instead of their
+   18-bit and 19-bit clamps. It agrees with v2 wherever those clamps do not clip,
+   which the calibrated clamps never do on the 216 runs and the exported runs
+   (`sanity.md`, A5; `model.md`), and its values stay bounded, since each such value
+   is a sum or a product of range-checked or committed terms; the widest are of
+   about 2⁵⁶ (the LayerNorm product) and 2⁵² (the sum of squares). For an honest
+   prover a clip at the scores or at a GELU input shows as a disagreement between
+   the advice and the model, and a clip at a residual or at the embedding addition
+   as a rejected proof; against a malicious prover the statement is the function
+   without these clamps, which Section 2 states. The clamps of the input sites are
+   kept, and checked by the verifier on the public inputs;
 4. The rescales after the other linear layers are kept. Deferring them to the next
    LayerNorm needs integers of up to 93 bits, i.e. a 254-bit field.
 
@@ -512,9 +559,9 @@ first.
 | Decision | Parameter | Default until measured | Measured at | Decided at |
 |---|---|---|---|---|
 | Which tensors are committed and which are reduced through: block boundaries, Q/K/V per column, the quotients of the rescales | the commit policy of the graph prover | per-block cut, every quotient committed | M6 (cuts), M7 (commitment cost) | M8 |
-| How the lookups are grouped into LogUp instances: per site, per table, per chunk | the grouping policy of `logup` | one instance per table per proof | M3, M5 | M8 |
+| How the lookups are grouped into LogUp instances: per site, per table, per chunk | the grouping policy of `logup` | one instance per table per proof; per site is ruled out for a query (28.4 s and 4.6 GB, `tabpfn.md`) | M3, M5 | M8 |
 | Where the one-time phase is cut and how large a chunk is | the cut set and the chunk size | one block | M6 | M8 |
-| The limb width of the range checks | `limb_bits` | 20 | M3 | M8 |
+| The limb width of the range checks | `limb_bits` | 20, the fastest for a query against 16 and 12 (`tabpfn.md`) | M3, M5 | M8 |
 | k = 4 or k = 8 for the queries and keys (Section 4) | `qk_frac_bits` | 8 | M5 | M8 |
 | The exponential output format | the output bits of the table | 16 | M5, with a fidelity run | M8 |
 | The split of E = 192 and of the instance counts into powers of two (Section 3.4) | the padding policy of `poly` | pad to 256 | M5 | M8 |
@@ -636,7 +683,7 @@ wider. Table 2 summarises and the paragraphs give the details.
 | Scores (v2) | 1 batched product (Sq × 32)(32 × Sk) | none | none |
 | Softmax, per pair (v2) | 1 sum tree, 1 product tree | e, ρ, σ | 1 triple lookup (exp table with its select column), 2 range checks (ρ of 7 bits, beyond the table) |
 | Weighted sum and division, per output (v2) | 1 batched product (Sq × Sk)(Sk × 32) | y, ρ | 3 range checks (ρ, S − 1 − ρ, y) |
-| GELU | none | output | 1 pair lookup (GELU table) |
+| GELU | none | output | 1 pair lookup (GELU table); the linear layer before it has 1 range check (its remainder) |
 | LayerNorm, per token | 1 sum tree, 1 square-sum sumcheck, 5 products | μ, r_μ, V, r_V, m, s, ρ, r | 2 small-table lookups, 3 powers of two, range checks on μ, V (2), m (2), ρ (2) and r, 2 comparisons of 46 bits |
 | LayerNorm, per value | | output, remainder | 2 range checks |
 
@@ -654,7 +701,8 @@ eq(ρ, x) · (acc(x) − 2^s q(x) − r(x)) over the output positions, whose cla
 is the one reduced above. The shift s is the largest per-channel exponent of the layer,
 of 21 bits in `big-field` (`cost_model.md`, C1), so r needs two limbs. The clamp is the range
 check on q: the calibrated clamps never clip (`sanity.md`, A5), so the prover asserts
-the range instead of saturating, as `cost_model.md` does.
+the range instead of saturating, as `cost_model.md` does. A shift of 0 has no
+remainder: a range check of r to one bit would admit r ∈ {0, 1} and two quotients.
 
 *Residual addition.* y = x + a is linear: a claim y(ρ) is the sum of two claims. The
 sum is range-checked to the clamp width of its site, which is what keeps the next
@@ -717,22 +765,24 @@ tree has shown m to be a real score, d_i is a difference of two scores, of at mo
 40 bits with queries and keys of at most 18 bits; h_i is an integer of at most 34
 bits, through the lookup when σ_i = 0 and through the range check when σ_i = 1; and
 ρ_i = d_i − 2⁷ h_i is an integer of magnitude below 2⁴², under p / 2²⁰, so that
-ρ_i · 2¹³ does not wrap past p. The row sum
-S = Σ_i e'_i is a sum tree as before. The weighted sum is
-O = Σ_i e'_i · V_i, a batched product (Sq × Sk)(Sk × 32) on the masked exponentials,
+ρ_i · 2¹³ does not wrap past p. The committed e_i is zero on the padded keys
+(Section 3.4), so e'_i = e_i needs no mask product, and the row sum
+S = Σ_i e_i is a sum tree as before. The weighted sum is
+O = Σ_i e_i · V_i, a batched product (Sq × Sk)(Sk × 32) on the exponentials,
 with no probabilities; it is of 46 bits at N = 1024. The division is then per
 output: O_j = y_j · S + ρ_j with 0 ≤ ρ_j < S, a zero-check with two range checks of
 27 bits on ρ_j and on S − 1 − ρ_j, and y_j is range-checked to the clamp of the
 attention output. Per pair this leaves three committed values, e_i, ρ_i and the bit
 σ_i, the bit being one more than Section 3.8 and Table 1b count, one pair
-lookup, the leaf of the product tree, the mask product and two range checks; per
+lookup, the leaf of the product tree and two range checks; per
 output it adds one product and three range checks. The quotient and the 20-bit
 remainder of the score rescale, the probabilities and the per-pair division
 remainders are gone.
 
 *GELU.* y = T_gelu[x] is one pair lookup of (x + 2¹⁹, y) in a table of 2²⁰ entries,
-where the offset makes the index non-negative. The input x is a committed quotient
-whose range the previous linear layer has checked. A variant which keeps the
+where the offset makes the index non-negative. The input x is the committed quotient
+of the previous linear layer, whose remainder that layer range-checks and whose
+range the lookup itself bounds (Section 3.8, item 3). A variant which keeps the
 per-channel shifts, at the price of one degree-two sumcheck per linear layer, is to
 look up r · 2^(20 − s_c) with 2^(20 − s_c) a public tensor over the channel axis; we
 keep it in reserve. It is subject to the condition of Section 3.2: r = acc − 2^s q is
@@ -747,7 +797,9 @@ commits to the mean μ, range-checked to the clamp width of the stream, and show
 table [0, E). The centred values c_i = (x_i − μ) · mask_i are linear. The sum of
 squares is a degree-two sumcheck, Q = Σ_i c_i², and the variance is V = ⌊Q / E⌋ + ε
 with Q = (V − ε) · E + r_V, r_V in [0, E), and V is range-checked to the 36 bits of
-its calibrated width, two limbs. The kernel writes V as m · 2^s with s
+its width, two limbs. The export carries no calibrated width of the variance, so the
+36 bits and s_max = 12 below are constants of the arithmetisation, bound by the
+graph description in the transcript, until it does; the exported runs reach 2³³. The kernel writes V as m · 2^s with s
 even and 2²² ≤ m < 2²⁴, dropping the low s bits of V when s > 0 and shifting V left
 when s < 0. With a = max(−s, 0) and c = max(s, 0), the relation is
 V · 2^a = m · 2^c + ρ with 0 ≤ ρ < 2^c, and ρ = 0 when c = 0. The powers 2^a and 2^c
@@ -755,9 +807,9 @@ are read from a public table indexed by the committed exponent s, whose rows are
 the even s from −16 to s_max = 12 only, two small-table lookups. The table is indexed
 by s/2, i.e. the site looks up s with the public scale ½, so that an odd s, whose
 half is no integer index, is rejected by the lookup itself. Two range checks of 24 bits on m − 2²² and on 2²⁴ − 1 − m bound m to
-[2²², 2²⁴), which makes (m, s) unique since s is even, and ρ is bounded by two range checks of 20
-bits, on ρ and on 2^c − 1 − ρ, the latter linear in the looked-up 2^c since
-c ≤ s_max = 12. Both the check on V and the direct checks on ρ are needed. Without
+[2²², 2²⁴), which makes (m, s) unique since s is even, and ρ is bounded by two range checks of
+s_max = 12 bits, on ρ and on 2^c − 1 − ρ, the latter linear in the looked-up 2^c
+since c ≤ s_max; with c = 0 they force ρ = 0. Both the check on V and the direct checks on ρ are needed. Without
 the check on V, the relation on Q holds modulo p only and leaves V one of E field
 elements, one per r_V. An r_V three above the honest one gives V − 1/64; on a token
 with V = 5000 and s = −10, V · 2^a = m · 2^c + ρ then holds with ρ = 0 and the
@@ -800,11 +852,14 @@ matters, and it is where the cost of the cache openings is counted.
 
 *Verifier.* The verifier replays the reductions, which cost O(log n) field
 operations per sumcheck plus the final evaluations: the eq and mask polynomials in
-closed form, the public inputs of a query directly, and the committed tensors (the
+closed form, the public inputs of a query directly (under the trivial commitment
+the verifier commits them itself and opens them like the others), and the committed tensors (the
 parameters, the tables, the cache, the inputs and the advice) through the
 commitment openings. The parameters and the tables are committed precisely so that
 the verifier never evaluates a multilinear polynomial of 7.2 · 10⁶ or 2²⁰ entries
-itself.
+itself. Before any of this it recomputes the digests of com_W and com_KV from the
+metadata and checks them against the ones it trusts (Section 2), and it rejects
+public inputs outside their clamps.
 
 ## 6. Repository layout
 
@@ -830,7 +885,8 @@ The project is one crate, `zktfm`, with one module per part, in dependency order
 7. `tabpfn`: the mapping of the model to the graph: the graph of a query, the
    graph of a block chunk, the advice generation, the statements and the proofs;
 8. `main.rs`: the subcommands `check-export`, `commit-params`, `prove-offline`,
-   `prove-online`, `verify` and `bench`.
+   `prove-online`, `verify` and `bench`. As of M5, `prove-online` verifies its
+   proof in the same process and there is no separate `verify` yet.
 
 The Python side gets one script in `../quantization_experiments/scripts/`,
 `export_zktfm.py`. It writes the parameters (pre-shifted integer weights, biases,
@@ -914,7 +970,7 @@ mutation of any advice tensor. The claim manager is tested on a tensor with thre
 consumers, and the commit policy on the same toy model with its quotients committed
 and reduced through.
 
-**M5. Online phase (3 weeks). Next.** `tabpfn` builds the graph of a query against a
+**M5. Online phase (3 weeks). Done, `tabpfn.md`.** `tabpfn` builds the graph of a query against a
 committed cache, with every operation of Section 5 under v2, and its advice from
 `model::ops`: the 7-bit remainders of the exponential indices, the division
 remainders, the LayerNorm witnesses, the rescale remainders. Accepted when the proof
@@ -927,15 +983,17 @@ measured time per pair with the unit costs of `cost_model.md` and
 `field_choice.md`, and its per-node table is the first cost table of the model,
 from which the constants of Section 8 are fitted.
 
-**M6. Offline phase (4 weeks).** The cut set of Section 3.6, the boundary
+**M6. Offline phase (4 weeks). Next.** The cut set of Section 3.6, the boundary
 commitments, the cache commitment and the verifier of a cut proof, with the single
 sweep as the empty cut set. Accepted when
 the chunk proofs of the small case and of a run at N = 128 verify on the M3, and
 when a run at N = 1024 and F = 30 is proven on a cluster node. The time per chunk,
 the number of chunks and the total are measured. The one-time phase has 1.1 · 10⁹
-attention pairs. At a time per pair of 1 to 10 µs (hypothesis, to be replaced by
-the M3 and M5 measurements), its attention is of 20 minutes to 3 hours of
-single-core time, i.e. 6 s to 1 minute per (block, column) instance. The chunks
+attention pairs. At a time per pair of 1 to 10 µs (hypothesis), its attention is
+of 20 minutes to 3 hours of single-core time, i.e. 6 s to 1 minute per (block,
+column) instance. M5 measured 0.80 µs per pair at the margin of a query, on 8
+threads (`tabpfn.md`), the bottom of that range; the time per pair of phase A,
+whose pairs are N² per instance rather than 6 · N, is still to be measured. The chunks
 spread this over the cores of a node and over nodes, with the SLURM scripts of the
 quantization repository.
 
