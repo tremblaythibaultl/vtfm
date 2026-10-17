@@ -180,6 +180,81 @@ clamp with one margin bit gives: the clamps are tight, and the range checks of t
 prover will take their widths from the parameter file as the plan says, not from a
 global width.
 
+## The v2 semantics
+
+Section 3.8 of the plan defers two rescales of v1, and the addendum of
+`docs/semantics.md` fixes the resulting v2 configuration (`zktfm-v2` in
+`qtab.qconfig`) and its fidelity, 99.959% over the 216 runs. The module runs v2
+behind the parameter file: the loader reads which semantics a file carries, and
+nothing changes in `forward`. Four things change in `ops`.
+
+1. The query and key layers of both attentions carry a shift larger by 4 and a clamp
+   narrower by 4, since their output has 8 fractional bits (`out_frac_bits` in the
+   layer metadata). `linear` is unchanged: the shift and the clamp come from the
+   file, and the cache keys are therefore at 8 fractional bits too;
+2. `score_shift` is 0: the scores are the raw products, at 16 fractional bits;
+3. `softmax` indexes the attention table by `(max − s) >> shift` with
+   `tables.exp_body.shift` = 7, reading the trailing 0 at and beyond 2²³, and under
+   `deferred_division` returns the exponentials themselves; the output softmax of
+   the head still divides, from its own table;
+4. `attend` sums the raw exponentials against the values, then floor-divides each
+   of the 32 outputs of a row by the row sum, after shifting the divisor or the
+   numerator by the difference between the stream and the attention-output
+   fractional bits, as `QuantOps._attend_deferred` does; with 12 and 12 the shift
+   is 0 and the output lands directly in the attention-output format.
+
+The loader accepts `zktfm-v1` and `zktfm-v2` and refuses any other name. The new
+metadata fields (`formats.qk_frac_bits`, `formats.deferred_division`,
+`tables.*.shift`, `layers.*.out_frac_bits`) default to the v1 values when absent, so
+the v1 files load as before; it checks that the query and key layers are in the
+`qk_frac_bits` format and that `score_shift = 2 · qk_frac_bits − score_frac_bits`.
+The v2 exports are written by `export_zktfm.py --config zktfm-v2 --out exports/v2`
+and looked for in `$ZKTFM_EXPORT_DIR_V2`, by default the `v2` subdirectory of the
+export directory; the tests run on both directories when both are present.
+
+*Acceptance.* The same seven runs were exported under v2 (the small case with its
+full trace, six evaluation runs with digests). On every run, both phases produce the
+exported trace entry by entry, with the operation counts of Table 1, the cache,
+the logits and the probabilities equal the exported ones, and the clamp changes no
+value. On the four runs with N ≤ 128 the one-shot pass gives the logits of the two
+phases, and a test row alone its row of the batch (8 rows of the small case, 3 of
+the others). The v1 exports still pass the same checks. The trace matched on the
+first run of the small case. A unit test fixes the deferred softmax and attention
+on a hand case, including a negative numerator, whose floor division follows the
+Python `//`. The times are those of v1 within 7%: 70.4 s for phase A and 33.9 s for
+phase B of PhishingWebsites at N = 1024 under `check-model`, against 66.2 s and
+32.9 s in Table 2.
+
+*Widths.* Table 4 gives the widest integers of v2 over the seven runs, in the
+convention of Table 3, against Table 6 of the semantics note, which pools the 216
+evaluation runs. No class is wider than the note predicts. The scores are the raw
+products at 32 bits (the 40-bit accumulator of v1 is gone), max − score reaches 28
+bits in the feature attention and 26 in the item attention, the row sums are of 26
+bits, and the attention accumulator Σ e · v is of 41 bits, against 33 for v1.
+Everything else is as in Table 3: linear accumulators of 37 bits, residual stream
+of 21, LayerNorm product of 40 and sum of squares of 41. The queries and keys are
+of at most 16 bits here against 17 over the 216 runs, with a margin of 1 bit to
+their clamp, like the other linear outputs.
+
+**Table 4: widest integers of v2 over the seven runs, against Table 6 of the
+semantics note.**
+
+| Quantity | Semantics note, 216 runs | M1, 7 runs |
+|---|---|---|
+| Queries and keys (8 fractional bits) | 17 | 16 |
+| Scores Q · Kᵀ, no rescale (16 fractional bits) | 32 | 32 |
+| max − score, attention and output softmax pooled | 28 | 28 |
+| Softmax row sum | 26 | 26 |
+| Attention accumulator Σ e · v | 41 | 41 |
+| Linear accumulator, pre-shifted weights | 37 | 37 |
+| Linear output, residual stream | 21 | 21 |
+| LayerNorm sum of squares | 41 | 41 |
+| LayerNorm output product | 40 | 40 |
+
+As such, the model is the witness generator of v2 in all but its advice: the 7-bit
+remainder of each exponential index and the per-output division remainder are
+values which `ops` computes and drops, as the quotients and remainders of v1 are.
+
 ## What M1 leaves
 
 The model is the witness generator of the prover in all but its advice. The

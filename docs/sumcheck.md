@@ -14,7 +14,8 @@ for the transcript and the round provers, and one file per driver under
 and the tool is the subcommand `bench` of `src/main.rs`. Every number below comes
 from `cargo test`, from `cargo test --release --test sumcheck -- --ignored` and from
 `cargo run --release -- bench --sizes n --only d` under `/usr/bin/time -l`, run on
-the development machine, an Apple M3 with 8 cores and 16 GB, with 8 rayon threads.
+the development machine, an Apple M3 with 8 cores and 16 GB, with 8 rayon threads,
+and, for Table 4, from `scripts/bench_rorqual.sbatch` on one CPU node of Rorqual.
 
 ## The polynomials
 
@@ -243,8 +244,8 @@ the machine held 4.6 GB of other processes with pageouts during the run. Two ear
 runs of the same binary at 2²⁶ took 3.0 s and 3.2 s, i.e. 45 and 48 ns per term.
 The tables of the prover at 2²⁶ are the three base-field tensors, of 1.5 GB, and the
 packed combination and the equality table, of 1 GB each; the peak resident set of
-2.4 GB is below their sum because of the paging. The cluster node, with 768 GB, will
-give the arithmetic-bound figure.
+2.4 GB is below their sum because of the paging. Table 4 gives the figure on a
+cluster node with 768 GB.
 
 Table 2 gives the batched product of 8 instances in the `X · Wᵀ` orientation, with
 `A` and `B` of shape `(8, t, k)` and `|A| + |B| = 2ⁿ` entries. The restriction fixes
@@ -285,6 +286,40 @@ of 2.3 GB at 2²⁶ is the two tables of 1 GB and their packed copies, which the
 engine takes by value. The products of the model have at most 2¹³ terms per
 instance, so this step does not matter to its cost; the table fixes the constant for
 the cost model.
+
+Table 4 gives the same three drivers on one CPU node of Rorqual, an AMD EPYC 9654
+with 192 cores, 768 GB and AVX-512, under `scripts/bench_rorqual.sbatch`: job
+23397208, Rust 1.95 from `StdEnv/2023`, `-C target-cpu=native`, 192 rayon threads,
+one run per size and driver under GNU time. The build took 2 minutes and the nine
+runs under 3 seconds of wall-clock time together. The M3 column repeats Tables 1
+to 3.
+
+**Table 4: the three drivers on one node of Rorqual, 192 threads, against the M3
+with 8 threads.**
+
+| Driver | Terms or entries | Rorqual | M3 | Peak RSS, Rorqual |
+|---|---|---|---|---|
+| Zero-check, per term | 2²⁰ | 64 ns | 38 ns | 60 MB |
+| | 2²³ | 14 ns | 37 ns | 453 MB |
+| | 2²⁶ | 7.1 ns | 66 ns, paged | 3,593 MB |
+| Restriction, per entry | 2²⁰ | 1.25 ns | 3.25 ns | 12 MB |
+| | 2²³ | 0.65 ns | 1.36 ns | 68 MB |
+| | 2²⁶ | 0.27 ns | 0.61 ns | 516 MB |
+| Product sumcheck, per term | 2²⁰ | 19 ns | 26 ns | 38 MB |
+| | 2²³ | 7.6 ns | 16 ns | 277 MB |
+| | 2²⁶ | 3.1 ns | 12 ns | 2,181 MB |
+
+We observe that the node is 2 to 7 times faster than the laptop at 2²⁶ with 24
+times the threads, and slower on the zero-check at 2²⁰, where 192 threads share
+2²⁰ terms. The arithmetic-bound figure of the zero-check is 7.1 ns per term of
+wall-clock time, i.e. 1.4 µs of core time against 0.3 µs on the M3: the rounds do
+not scale to 192 threads at these sizes, and GNU time reports an average of 37 busy
+cores over the whole process at 2²⁶, the generation of the inputs included, which
+is single-threaded. The thread count is one of the parameters of M8. The zero-check
+at 2²⁶ holds 3.6 GB on the node, the sum of its tables, which the M3 could not
+show. The restriction, the term the plan prices as the Thaler cost, runs at 0.27 ns
+per entry, i.e. 2 ms for the weighted sum of one (block, column) instance at
+N = 1024.
 
 ## What M2 leaves
 

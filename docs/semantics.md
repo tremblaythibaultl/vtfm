@@ -185,3 +185,53 @@ The first benchmark gives the unit of every later cost: a scalar inner product o
 2²⁰ Goldilocks elements takes 1.9 ms on one core of the M3, i.e. 1.8 ns per
 multiply-add in the base field without SIMD packing. The integer forward pass in
 Rust, bit-identical to these traces, is milestone M1.
+
+## Addendum: the v2 semantics
+
+Section 3.8 of the plan defers two rescales of v1. The softmax division moves from
+the pairs to the attention outputs, and the queries and keys leave their linear
+layer with 8 fractional bits, so that the scores carry 16 and the exponential table
+has 2¹⁶ entries indexed by the 16 high bits of max − score, the 7 low bits being a
+remainder. The configuration is v1 with `scores.frac_bits = 16`, `exp` a table of
+2¹⁶ entries with `in_frac_bits = 16`, `qk_frac_bits = 8` and
+`deferred_division = true` (`configs/zktfm_v2.yaml`); the GELU and head tables are
+those of v1. It ran on the 216 runs on the development machine in 4 shards of 2
+threads, in 21 minutes (`results/zktfm_v2.csv`, rows in `results/zktfm_v2/rows/`).
+
+**Table 5: fidelity of v2 over 216 runs, against v1 (Table 2).**
+
+| | `zktfm-v2` | `zktfm-v1` |
+|---|---|---|
+| Agreement with float | 99.959% | 99.922% |
+| Worst dataset | 99.84% (steel-plates-fault) | 99.80% (cmc) |
+| Worst run | 99.41% | 99.22% |
+| Mean KL divergence | 0.6 · 10⁻⁴ | 0.7 · 10⁻⁴ |
+| Accuracy change (p) | +0.006 pt (0.85) | +0.000 pt (0.50) |
+| ROC-AUC change (p) | +0.00001 (0.99) | +0.00002 (0.98) |
+| Log-loss change (p) | +0.00001 (0.59) | −0.00008 (0.98) |
+| Rows whose class changes | 45 (0.041%) | 85 (0.077%) |
+| Changed rows with float margin below 0.05 | 100% | 94.1% |
+| Largest margin of a changed row | 0.012 | 0.14 |
+| Flips, float right / integer right | 15 / 21 | 38 / 38 |
+| Agreement at N = 128 / 256 / 512 / 1024 | 99.951 / 99.957 / 99.959 / 99.967% | 99.937 / 99.948 / 99.925 / 99.877% |
+
+We observe that v2 is more faithful than v1 on every count, since it rounds once
+per attention output instead of once per pair, and that its agreement no longer
+falls with N. The exponentials equal to 0 are 13.2% in both.
+
+**Table 6: widest integers of v2 over the 216 runs, where they differ from v1
+(Table 4).**
+
+| Quantity | `zktfm-v2` | `zktfm-v1` |
+|---|---|---|
+| Queries and keys (8 fractional bits) | 17 | 21 |
+| Scores Q · Kᵀ, no rescale (16 fractional bits) | 32 | 40 (accumulator), 20 (after rescale) |
+| max − score | 28 | 17 |
+| Softmax row sum of exponentials | 26 | 27 |
+| Attention accumulator Σ e · v (28 fractional bits) | 41 | 33 |
+
+The differences max − score beyond 2²³ index past the table and read 0, which is
+the per-pair range check of the plan's Section 5. Everything else is unchanged:
+linear accumulators of 37 bits, residual stream of 21, LayerNorm product of 40 and
+sum of squares of 41. The export of v2 is not written yet: `export_zktfm.py` and
+the Rust loader know `zktfm-v1` only.

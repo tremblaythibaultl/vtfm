@@ -4,33 +4,41 @@
 
 use std::path::{Path, PathBuf};
 
-use zktfm::model::export::{default_export_dir, run_files};
+use zktfm::model::export::{default_export_dir, export_dir_v2, run_files};
 use zktfm::model::{Params, Run, check_one_shot, check_rows, check_run};
 
 const SMALL_CASE: &str = "small_segment_N40";
 
-fn exports() -> Option<PathBuf> {
-    let dir = default_export_dir();
+fn exports_at(dir: PathBuf, env: &str) -> Option<PathBuf> {
     if dir.join("params.safetensors").exists() {
         return Some(dir);
     }
     assert!(
-        std::env::var_os("ZKTFM_EXPORT_DIR").is_none(),
-        "ZKTFM_EXPORT_DIR is set but holds no params.safetensors"
+        std::env::var_os(env).is_none(),
+        "{env} is set but holds no params.safetensors"
     );
     eprintln!("no export at {}, skipping", dir.display());
     None
+}
+
+fn exports() -> Option<PathBuf> {
+    exports_at(default_export_dir(), "ZKTFM_EXPORT_DIR")
+}
+
+fn exports_v2() -> Option<PathBuf> {
+    exports_at(export_dir_v2(), "ZKTFM_EXPORT_DIR_V2")
 }
 
 fn load_run(dir: &Path, name: &str) -> Run {
     Run::load(&dir.join(format!("run_{name}.safetensors"))).unwrap()
 }
 
-#[test]
-fn small_case_is_bit_identical() {
-    let Some(dir) = exports() else { return };
+/// The small case of one export directory: both phases against the trace, no clip,
+/// the one-shot pass and every test row alone.
+fn check_small_case(dir: &Path, config_name: &str) {
     let params = Params::load(&dir.join("params.safetensors")).unwrap();
-    let run = load_run(&dir, SMALL_CASE);
+    assert_eq!(params.config_name, config_name);
+    let run = load_run(dir, SMALL_CASE);
     assert!(
         !run.trace_tensors.is_empty(),
         "the small case carries the full trace"
@@ -48,10 +56,21 @@ fn small_case_is_bit_identical() {
 }
 
 #[test]
-#[ignore = "the evaluation runs take minutes; run with --release -- --ignored"]
-fn evaluation_runs_are_bit_identical() {
+fn small_case_is_bit_identical() {
     let Some(dir) = exports() else { return };
+    check_small_case(&dir, "zktfm-v1");
+}
+
+#[test]
+fn small_case_v2_is_bit_identical() {
+    let Some(dir) = exports_v2() else { return };
+    check_small_case(&dir, "zktfm-v2");
+}
+
+/// Every evaluation run of one export directory, both phases against the trace.
+fn check_evaluation_runs(dir: &Path, config_name: &str) {
     let params = Params::load(&dir.join("params.safetensors")).unwrap();
+    assert_eq!(params.config_name, config_name);
     let runs: Vec<(String, PathBuf)> = run_files(&dir)
         .unwrap()
         .into_iter()
@@ -65,4 +84,18 @@ fn evaluation_runs_are_bit_identical() {
         assert_eq!(check.clips(), 0, "{name}: the clamp changed a value");
         eprintln!("{name}: ok in {:.1?}", start.elapsed());
     }
+}
+
+#[test]
+#[ignore = "the evaluation runs take minutes; run with --release -- --ignored"]
+fn evaluation_runs_are_bit_identical() {
+    let Some(dir) = exports() else { return };
+    check_evaluation_runs(&dir, "zktfm-v1");
+}
+
+#[test]
+#[ignore = "the evaluation runs take minutes; run with --release -- --ignored"]
+fn evaluation_runs_v2_are_bit_identical() {
+    let Some(dir) = exports_v2() else { return };
+    check_evaluation_runs(&dir, "zktfm-v2");
 }

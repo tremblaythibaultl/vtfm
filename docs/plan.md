@@ -5,8 +5,110 @@ integer-only TabPFN v2 of `../quantization_experiments`. It fixes the statement,
 proof system, the arithmetisation of every operation and the layout of the code, and
 it cuts the work in milestones with acceptance tests. It builds on the notes of
 `../quantization_experiments/docs/`, which we cite by file name, and on their code,
-which we cite by module. Nothing here has been run: every number which is not taken
-from those notes is an estimate and is marked as such.
+which we cite by module. Section 0 gives the state of the work, the two repositories, the commands and the
+rules an agent follows; every number which is not taken from a note or a result file
+is an estimate and is marked as such.
+
+## 0. Status, repositories and working rules
+
+This section is for an agent which starts a milestone with nothing but this plan and
+the two repositories. It says what is done, where everything is, how it is run and
+which rules the work follows.
+
+*Status.* Table 0 gives the state of each milestone on 2026-10-16. The semantics to
+prove is v2 (Section 4). v1 stays supported by the model and the loader, and its
+tests keep passing.
+
+**Table 0: milestones.**
+
+| Milestone | State | Commit | Note | Delivered |
+|---|---|---|---|---|
+| Simulation study | done | `../quantization_experiments`, no git | `report.md`, `summary.md` and the notes they cite | integer-only TabPFN v2 at 99.95% agreement, the two-phase split, the cost model |
+| M0 | done | `d1b09d7` | `semantics.md` | the v1 semantics at 99.92% on 216 runs, the export format, the crate skeleton |
+| M1 | done for v1 and v2 | `5e3ca48`, v2 in the working tree | `model.md` | `model::ops` and `model::forward`, bit-exact with the Python traces of both semantics on 7 runs |
+| M2 | done | `bd414cd` | `sumcheck.md` | `poly` and `sumcheck`: layouts, masks, restriction, Thaler product, zero-check, fraction, sum and product trees, claim batching, 45 tests, benchmarks |
+| v2 adoption | done | working tree | `field_choice.md`, addendum of `semantics.md` | the deferred arithmetisation, v2 at 99.96% on 216 runs, exports in `exports/v2` |
+| M3 | next | | | |
+| M4 to M10 | not started | | | |
+
+The uncommitted changes of 2026-10-16 are the v2 semantics on both sides
+(`qtab/qconfig.py`, `scripts/export_zktfm.py` and their tests; `src/model/export.rs`,
+`src/model/ops.rs`, `tests/export.rs`, `tests/model.rs`, `docs/model.md`, `README.md`,
+`src/lib.rs`), this plan and the notes. They are the commit which closes M1 for v2.
+
+*Repositories.* Two sibling directories. `../quantization_experiments` is the Python
+simulation: the package `qtab` (reference forward pass, fake quantization, strict
+int64 path, two-phase split, cost model), the experiment configurations in
+`configs/`, the results in `results/` (one CSV per experiment, merged from
+`results/<name>/part-*.csv`, the per-row logits in `results/<name>/rows/`), the
+exports in `exports/` for v1 and `exports/v2/` for v2, the notes in `docs/` and the
+SLURM scripts in `cluster/`. It is not a git repository. `zktfm` is the Rust crate of
+Section 6, a git repository, with its notes in `docs/` and its cluster script in
+`scripts/`. The Python environment is `.venv` in the simulation repository, run as
+`PYTHONPATH=. .venv/bin/python`. The Rust side finds the exports through
+`ZKTFM_EXPORT_DIR` and `ZKTFM_EXPORT_DIR_V2`, by default
+`../quantization_experiments/exports` and its `v2` subdirectory.
+
+**Table 0b: commands, from the root of the repository concerned.**
+
+| Task | Command |
+|---|---|
+| Evaluate a configuration on the 216 runs | `PYTHONPATH=. .venv/bin/python scripts/run_experiment.py configs/<name>.yaml --device cpu --shard i/n --save-rows`, one process per shard, then `scripts/merge_parts.py <name>`; about 20 minutes per configuration in 4 shards of 2 threads on the M3, or `cluster/run_experiment.sbatch` on Rorqual |
+| Export parameters and witnesses | `PYTHONPATH=. .venv/bin/python scripts/export_zktfm.py --config zktfm-v2 --out exports/v2 --small --full-trace --run cmc:0:128 ...` |
+| Cost a configuration under an arithmetisation | `qtab.cost.phase_a_builder(config, N, G, widths=w, arith="deferred-64")`, as `scripts/field_choice.py` does |
+| Rust unit tests and the small case | `cargo test`, about 1 minute |
+| The six evaluation runs, v1 and v2 | `cargo test --release -- --ignored`, about 5 minutes |
+| Every exported run against its trace, with the widths | `cargo run --release -- check-model [--dir ../quantization_experiments/exports/v2] [--widths widths.csv]` |
+| Sumcheck benchmarks | `cargo run --release -- bench [--sizes 20,23,26] [--only zerocheck,matmul] [--csv bench.csv]`; `sbatch scripts/bench_rorqual.sbatch` on a node |
+| Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
+
+*Reading list.* Before a milestone, read this plan, then the note of every milestone
+before it (`semantics.md`, `model.md`, `sumcheck.md`), then the quantization notes it
+cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
+the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
+for the deferred arithmetisation and the field. Each note ends with a paragraph on
+what it leaves to the next milestone, which is binding.
+
+*What M2 leaves to M3 and M4*, restated from `sumcheck.md` since it shapes their
+interfaces. The grouping of an instance count by powers of two (96 as 64 plus 32)
+is not implemented and falls to the graph prover. The batching of claims from
+several consumers exists as the `batch` driver; the bookkeeping of which claims to
+batch is the claim manager of M4. The zero-check samples its own challenge, so M4
+must observe the commitments to the tensors of a relation before it calls the
+driver. The fraction tree keeps its numerators in the extension field, and M3 may
+keep the multiplicities in the base field for the first layer. There is no grinding
+and no zero-knowledge mask.
+
+*Measured so far.* Table 0c gives the constants which exist, for the cost model of
+Section 8 and for sizing the next milestones.
+
+**Table 0c: measurements to date. M3 is the Apple M3 with 8 threads, node is one
+Rorqual CPU node with 192 threads.**
+
+| Quantity | M3 | Node | Source |
+|---|---|---|---|
+| Goldilocks multiply-add, scalar inner product of 2²⁰ | 1.8 ns | | `semantics.md` |
+| Checked i64 multiply-add of the integer model, wall-clock | 0.09 ns | | `model.md`, Table 2 |
+| Integer phase A at N = 1024 and C = 16, without trace | 16.5 s | | `model.md` |
+| Zero-check, per term at 2²⁶ | 45 to 66 ns | 7.1 ns | `sumcheck.md`, Tables 1 and 4 |
+| Restriction of a product operand, per entry at 2²⁶ | 0.61 ns | 0.27 ns | `sumcheck.md`, Tables 2 and 4 |
+| Product sumcheck step, per term at 2²⁶ | 12 ns | 3.1 ns | `sumcheck.md`, Tables 3 and 4 |
+| Verifier of one driver | 0.1 ms | | `sumcheck.md` |
+| v2 lookups, phase A at N = 1024 and F = 30 | 1.26 · 10⁹, of which 1.12 · 10⁹ exponential and 1.4 · 10⁸ GELU | | `qtab.cost`, `deferred-64` on `zktfm-v2` |
+| v2 range-check limbs of 12 bits, phase A / phase B at N = 1024 | 6.1 · 10⁹ / 5.9 · 10⁶ | | `qtab.cost`, `deferred-64` on `zktfm-v2` |
+
+*Working rules.* Several agents work in the same checkout, one per module. Before
+editing, run `git status` and leave alone every file modified by someone else; do
+not touch `Cargo.toml`, `Cargo.lock` or another module to make a test pass. A
+milestone is its code, its tests, its note in `docs/` in the format of the existing
+notes and the README lines for its commands; M0, M1 and M2 were each one commit
+after their note. Run only the tests you own while others work, and the whole suite
+before the note. The Rust model never computes in floating point; the tables and the
+parameters are inputs. The acceptance oracle of anything which touches the model is
+the exported trace, v2 in `exports/v2` and v1 in `exports`, and both must keep
+passing. Every number in a note is measured or marked as an estimate; the per-pair
+counts of Section 3.8 and the widths of `semantics.md` are what the measurements
+are compared to.
 
 ## 1. What we start from
 
@@ -40,12 +142,13 @@ the attention pairs.
 *The deferral study.* The range checks of the rescales and clamps are 64% of the
 one-time phase under the sumcheck cost model at N = 1024 and F = 30, and 88% of
 them sit on the attention pairs (`field_choice.md`). Deferring every rescale which
-a lookup or a LayerNorm can absorb divides the one-time phase by 2.5 and a query by
-1.6, keeps every integer below 63 bits, and costs about 0.2 point of agreement on
-the quick subset of 6 runs, the 216-run figure being in progress. A 254-bit field,
+a lookup or a LayerNorm can absorb divides the one-time phase by 2.3 and a query by
+1.6, keeps every integer below 63 bits, and agrees with float on 99.96% of the test
+rows over the 216 runs, as `big-field` does. A 254-bit field,
 which would defer the remaining rescales, saves a further 2% and loses as soon as
 its multiplication costs 3 to 7% more than a 64-bit one. Section 3.8 states the
-design and Section 4 the resulting semantics, v2.
+design, Section 4 the resulting semantics, v2, and Section 3.9 the decisions which
+are left to measurement.
 
 *The code.* `qtab/reference.py` is the forward pass written against an `ops` object
 with one method per primitive and a site name per call. `qtab/quant.py` and
@@ -162,8 +265,8 @@ pairs of one (block, column) instance number 6 · N² = 6.3 · 10⁶, and each p
 about five committed values (the rescale remainder of its score, the score, the
 exponential, the probability and the division remainder). This is of 250 MB in the
 base field per instance, and of about 1 GB with the extension-field working tables
-of the sumchecks. Under v2 (Section 3.8) a pair has one committed value, the
-exponential, and the instance is of about 50 MB (estimate). We therefore cut the
+of the sumchecks. Under v2 (Section 3.8) a pair has two committed values, the
+exponential and a 7-bit remainder, and the instance is of about 100 MB (estimate). We therefore cut the
 one-time phase into chunks by default, see
 Section 3.6.
 
@@ -221,9 +324,9 @@ values of every block are the cache, which is what com_KV commits to in every ca
 The cut costs little. The usual argument for GKR, that intermediate layers are never
 committed, is already spent here: every rescale needs one committed advice value per
 output (Section 3.3), i.e. about 5 · 10⁹ elements for the phase at N = 1024 and
-F = 30 under v1, and of the order of 10⁹ under v2 (estimates). The residual stream
-at the 11 boundaries is 3.4 · 10⁷ elements, 0.6% of that under v1 and 3% under v2,
-and the queries, keys and values of a block are of the same order. What the
+F = 30 under v1, and of the order of 2 · 10⁹ under v2 (estimates). The residual
+stream at the 11 boundaries is 3.4 · 10⁷ elements, 0.6% of that under v1 and 2%
+under v2, and the queries, keys and values of a block are of the same order. What the
 cut buys is independence: the chunks run on separate nodes with no coordination, a
 failed chunk is redone alone, and one block proof fits in about 1 GB on a laptop.
 What it loses is proof size and verifier work: each chunk opens the parameters and
@@ -297,15 +400,17 @@ We apply this in four places:
    ⌊O / S⌋ by the row sum is done once per output, i.e. 32 times per query row
    instead of once per pair. The 2¹⁶ of the exponentials cancels against S, so the
    quotient is directly in the format of the attention output. The rounding happens
-   once instead of N times, and the fidelity is unchanged, to 2 · 10⁻⁷ in KL
-   divergence on the quick subset;
+   once instead of N times, and the fidelity is unchanged: 99.965% agreement on
+   the 216 runs, against 99.949% for `big-field`;
 2. The queries and keys leave their linear layer with k fractional bits instead of
    12. The scores Q · Kᵀ then carry 2k fractional bits and index the exponential
    table directly, with no rescale per pair. This moves a rescale from the N² pairs
    to the 2 · T · E outputs of two linear layers, and it shrinks the keys of the
    cache. The price is in fidelity, since the rounding errors of Q and K multiply.
-   With k = 4 and a table of 2¹⁵ entries, the agreement on the quick subset is of
-   99.67%. The per-pair rescale of v1 gives 99.90% and k = 2 gives 98.3%;
+   On the 216 runs, k = 4 with a table of 2¹⁵ entries gives 99.52%. With k = 8 the
+   table has 2¹⁶ entries indexed by the high bits of the difference, the 7 low bits
+   being a remainder checked per pair, and the agreement is of 99.96%, that of the
+   per-pair rescale. We take k = 8, which costs 8% more than k = 4;
 3. A rescale which a lookup follows is checked by its remainder only, since the
    lookup bounds the quotient. A residual addition is not range-checked: the
    LayerNorm which consumes it checks its input;
@@ -323,18 +428,22 @@ row), item attention, N = 1024 (`results/field_choice_per_pair.csv`).**
 | Arithmetisation | Per pair: lookups | products | range checks | 12-bit limbs | Per output: products | range checks | limbs |
 |---|---|---|---|---|---|---|---|
 | `cost_model.md` | 2 | 5 | 8 | 17 | 0 | 2 | 4 |
-| deferred, 64-bit field | 1 | 3 | 1 | 2 | 1 | 3 | 8 |
-| deferred, 254-bit field | 1 | 3 | 1 | 2 | 1 | 3 | 10 |
+| deferred, 64-bit field, k = 4 | 1 | 3 | 1 | 2 | 1 | 3 | 8 |
+| deferred, 64-bit field, k = 8 (v2) | 1 | 3 | 2 | 3 | 1 | 3 | 8 |
+| deferred, 254-bit field, k = 4 | 1 | 3 | 1 | 2 | 1 | 3 | 10 |
 
 We observe that the deferred arithmetisation leaves one lookup, three products and
 one range check per pair, the check being that a difference beyond the table gives
-0, and moves the division to the outputs, where it is N / 32 times cheaper. In the
+0, plus the 7-bit remainder check of k = 8, and moves the division to the outputs,
+where it is N / 32 times cheaper. In the
 sumcheck model this divides the one-time phase by 2.47 at N = 1024 (1.45 at
-N = 128) and a query by 1.64 (1.21 at N = 128). The range-check limbs fall from 64%
-to 36% of the cost. The constraint model gains 11%, since the 10¹¹ weight
+N = 128) and a query by 1.64 (1.21 at N = 128); with the remainder check of k = 8
+the factors are 2.26 and 1.58. The range-check limbs fall from 64% to 36% of the
+cost. The constraint model gains 11%, since the 10¹¹ weight
 multiplications are untouched. The widest integer remains the 63-bit reciprocal
-square root check. The committed values per pair fall from five to one, the
-exponential, which divides the memory of Section 3.3 by about five (estimate).
+square root check. The committed values per pair fall from five to two, the
+exponential and the 7-bit remainder, which divides the memory of Section 3.3 by
+about two and a half (estimate).
 
 *The 254-bit field.* The fourth deferral is the only one a larger field buys, and
 it is worth 1.8% of the one-time phase and 0.3% of a query at equal field cost. We
@@ -343,8 +452,46 @@ relative to Goldilocks. BN254 loses from k = 1.03 to 1.07 in every model and pha
 and at k = 10 the one-time proof costs 6 times more and a query 8 times more
 (`field_choice.md`, Table 3). A Montgomery multiplication at 254 bits is of the order
 of 10 to 20 64-bit ones on a CPU (approximate). As such, we stay in Goldilocks and
-defer everything which Goldilocks holds. The cache then holds the keys at 4
+defer everything which Goldilocks holds. The cache then holds the keys at 8
 fractional bits and the values at 12, as before.
+
+### 3.9 Open design decisions
+
+Several choices of this plan cannot be made before a proof of the model has been
+profiled, since each one trades a cost against another and the constants are not
+known. We do not make them now. Instead, the code exposes each one as a parameter
+and the milestones measure it, so that the choice is read off a table rather than
+argued. Table 1c lists them with their default, which is what the milestones build
+first.
+
+**Table 1c: decisions deferred to measurement.**
+
+| Decision | Parameter | Default until measured | Measured at | Decided at |
+|---|---|---|---|---|
+| Which tensors are committed and which are reduced through: block boundaries, Q/K/V per column, the quotients of the rescales | the commit policy of the graph prover | per-block cut, every quotient committed | M6 (cuts), M7 (commitment cost) | M8 |
+| How the lookups are grouped into LogUp instances: per site, per table, per chunk | the grouping policy of `logup` | one instance per table per proof | M3, M5 | M8 |
+| Where the one-time phase is cut and how large a chunk is | the cut set and the chunk size | one block | M6 | M8 |
+| The limb width of the range checks | `limb_bits` | 20 | M3 | M8 |
+| k = 4 or k = 8 for the queries and keys (Section 4) | `qk_frac_bits` | 8 | M5 | M8 |
+| The exponential output format | the output bits of the table | 16 | M5, with a fidelity run | M8 |
+| The split of E = 192 and of the instance counts into powers of two (Section 3.4) | the padding policy of `poly` | pad to 256 | M5 | M8 |
+
+Three provisions make this possible. First, the cut set of Section 3.6 is
+generalised to a commit policy: any tensor of the graph, including the quotient of a
+rescale, is either committed or reduced through, and the policy chooses per tensor
+class. Decision 4 of Section 10 is then the default of this policy and not a
+property of the prover, and "commit the quotients or derive them" is one more
+setting of it. This is a contained change in the `gkr` module, cheap to build at M4
+and expensive to retrofit. Second, the `logup` module batches lookup columns into
+instances by a grouping policy rather than always into one instance per table; the
+batching code is the same, the grouping is exposed. Third, the graph prover
+attributes its cost to its nodes: wall-clock time, sumcheck terms, committed
+elements and lookups are counted per node type and per site and written in the CSV
+shape of `qtab/cost.py` (`results/p2_cost.csv`). The constants c_mm, c_lookup,
+c_range and c_mul of `qtab.cost.CostParams` are then fitted per operation from the
+model's own proofs at M5, not from microbenchmarks alone, and the bottleneck is
+read off the same table. The decisions are taken at M8, after M7 has made the
+commitment cost real and before the one-time phase is run at scale.
 
 ## 4. The integer semantics to prove
 
@@ -385,23 +532,44 @@ repository with the same tables as `sanity.md`. We expect about 99.9% agreement
 Rust model reads it and refuses any other.
 
 The deferred arithmetisation of Section 3.8 is v2: v1 with the softmax division
-deferred to the attention output and the queries and keys rescaled per token to 4
-fractional bits, so that the exponential table is indexed by max − score at 8
-fractional bits and has 2¹⁵ entries, with 0 beyond. Both changes are implemented in
+deferred to the attention output and the queries and keys rescaled per token to 8
+fractional bits. The scores then carry 16 fractional bits, and the exponential
+table has 2¹⁶ entries indexed by the 16 high bits of max − score, with 0 beyond; the
+7 low bits are a remainder, range-checked per pair. Both changes are implemented in
 `QuantOps` and in the strict path (`deferred_division` and `qk_frac_bits` of
-`QConfig`, `deferred_config(qk_frac_bits=4, table_bits=15)`), which agree bit for
-bit on the 970 traced operations of the small case. The measured variants are built
-on `big-field`; v2 proper adds the two changes to v1, whose GELU and head tables do
-not interact with them, and is run on the 216 runs with the same harness, about 20
-minutes per configuration. On the quick subset of `fixed_point.md` (6 runs at
-N = 256), the deferred `big-field` agrees with float on 99.67% of the rows, against
-99.90% with the per-pair rescale; the 216-run evaluation is `configs/field_choice.yaml`,
-summarised by `scripts/analyze_field_choice.py`, and its note amends `semantics.md`.
-We adopt v2 for the proofs provided its 216-run agreement is of at least 99.5%.
-Otherwise the fallback is k = 6 with a table of 2¹⁶ entries which drops 3 input
-bits, i.e. one 3-bit remainder check per pair at 8% more cost (99.84% on the
-subset), and after that v1. A cheaper exponential output format remains open and is
-milestone M8.
+`QConfig`, `deferred_config(qk_frac_bits=8, table_bits=16)`), which agree bit for
+bit on the 970 traced operations of the small case. Table 1d gives the fidelity of
+each piece on the 216 runs, added one at a time to `big-field`
+(`results/field_choice_fidelity_full.csv` of the quantization repository).
+
+**Table 1d: argmax agreement with float over the 216 runs, deferred pieces added to
+`big-field`.**
+
+| Variant | Agreement | Worst run | Mean KL | Per pair |
+|---|---|---|---|---|
+| `big-field` (`sanity.md`) | 99.949% | | 1.0 · 10⁻⁴ | 2 lookups, 1 rescale, 1 division |
+| + deferred division | 99.965% | 99.56% | 0.9 · 10⁻⁴ | 2 lookups, 1 rescale |
+| + single 2¹² table on 4-bit scores, per-pair rescale | 99.962% | 99.33% | 0.9 · 10⁻⁴ | 1 lookup, 1 rescale |
+| + Q, K at 4 fractional bits, 2¹⁵ table | 99.523% | 97.66% | 4.1 · 10⁻⁴ | 1 lookup, 1 range check |
+| + Q, K at 6 fractional bits, 2¹⁶ table | 99.862% | 98.63% | 1.1 · 10⁻⁴ | 1 lookup, 2 range checks |
+| + Q, K at 8 fractional bits, 2¹⁶ table | 99.960% | 99.61% | 0.9 · 10⁻⁴ | 1 lookup, 2 range checks |
+| v2 proper: v1 with both changes (`zktfm_v2`) | 99.959% | 99.41% | 0.6 · 10⁻⁴ | 1 lookup, 2 range checks |
+
+We observe that the deferred division and the single table cost nothing: both are
+at 99.96%, above `big-field`, since they round fewer times. The per-token rescale
+of the queries and keys is the one piece with a price, and it falls with k: 0.44
+point at k = 4, 0.10 at k = 6 and none at k = 8. At k = 8 the remainder check of
+the dropped bits is the 20-bit remainder check of the per-pair rescale of v1, made
+13 bits narrower. We take k = 8. It costs 8% more than k = 4 in the one-time phase
+(1.52 · 10¹⁰ against 1.41 · 10¹⁰ at N = 1024 in the sumcheck model) and 4% more per
+query, and it keeps the fidelity of v1. The last row is v2 proper, i.e. v1 with
+both changes, run on the 216 runs (`configs/zktfm_v2.yaml`,
+`results/zktfm_v2.csv`): 99.959% agreement against 99.922% for v1, a worst dataset
+at 99.84% (steel-plates-fault), 45 changed rows all with a float margin below 0.05,
+and no metric detectably worse than float (p ≥ 0.59). The widest integers are the
+attention accumulator at 41 bits and the LayerNorm product at 40, as in
+`semantics.md`. A cheaper exponential output
+format remains open and is milestone M8.
 
 ## 5. Arithmetisation
 
@@ -423,11 +591,14 @@ wider. Table 2 summarises and the paragraphs give the details.
 | Softmax, per row | | maximum m, sum S | |
 | Weighted sum | 1 batched product (Sq × Sk)(Sk × 32) | quotient, remainder | 2 range checks |
 | Scores (v2) | 1 batched product (Sq × 32)(32 × Sk) | none | none |
-| Softmax, per pair (v2) | 1 sum tree, 1 product tree | e | 1 pair lookup (exp table), 1 range check (beyond the table) |
+| Softmax, per pair (v2) | 1 sum tree, 1 product tree | e, ρ | 1 pair lookup (exp table), 2 range checks (ρ of 7 bits, beyond the table) |
 | Weighted sum and division, per output (v2) | 1 batched product (Sq × Sk)(Sk × 32) | y, ρ | 3 range checks (ρ, S − 1 − ρ, y) |
 | GELU | none | output | 1 pair lookup (GELU table) |
 | LayerNorm, per token | 1 sum tree, 1 square-sum sumcheck, 5 products | μ, r_μ, V, r_V, m, s, ρ, r | 2 small-table lookups, 3 powers of two, range checks on μ, m (2), ρ and r, 2 comparisons of 46 bits |
 | LayerNorm, per value | | output, remainder | 2 range checks |
+
+Under v2, the three rows marked (v2) replace the rows Scores, Softmax per pair and
+Weighted sum; the other rows are unchanged.
 
 *Linear layer.* The accumulator is acc = X · Wᵀ + B, with X the input tokens
 (T × n), W the pre-shifted integer weights (m × n) and B the bias at the accumulator
@@ -475,23 +646,25 @@ row holds its maximum and T_exp[0] = 2¹⁶.
 to f fractional bits, i.e. a shift of 16.
 
 *Deferred attention (v2).* Under v2 the scores are not rescaled. The queries and
-keys are the quotients of their linear layers at 4 fractional bits, the product
-Q · Kᵀ carries 8, and the masked difference d_i = mask_i · (m − s_i) indexes the
-exponential table directly, so that a claim on s_i reduces through the product
-sumcheck to Q and K with no advice. The table has 2¹⁵ entries, which cover every
-exponent above −16 at 8 fractional bits with the factor 1/√32 folded in, and a
-difference beyond it must give 0. This is one range check per pair, on d_i − 2¹⁵
-under a select on e_i, or none with a table over the whole clamped range of the
-scores, 2²⁵ entries, whose table-side cost is affordable in the single sweep but not
-per chunk. The row sum S = Σ_i e'_i is a sum tree as before. The weighted sum is
+keys are the quotients of their linear layers at 8 fractional bits, the product
+Q · Kᵀ carries 16, and the masked difference d_i = mask_i · (m − s_i) is an
+expression in m, Q and K, so that a claim on s_i reduces through the product
+sumcheck to Q and K with no advice. The exponential table has 2¹⁶ entries, indexed
+by the high bits h_i of d_i = h_i · 2⁷ + ρ_i, which cover every exponent above −16
+at 16 fractional bits with the factor 1/√32 folded in. The remainder ρ_i is
+committed and range-checked to 7 bits, h_i is linear in d_i and ρ_i and needs no
+advice, and the lookup bounds it. A difference beyond the table must give 0, which
+is one range check per pair, on h_i − 2¹⁶ under a select on e_i. The row sum
+S = Σ_i e'_i is a sum tree as before. The weighted sum is
 O = Σ_i e'_i · V_i, a batched product (Sq × Sk)(Sk × 32) on the masked exponentials,
 with no probabilities; it is of 46 bits at N = 1024. The division is then per
 output: O_j = y_j · S + ρ_j with 0 ≤ ρ_j < S, a zero-check with two range checks of
 27 bits on ρ_j and on S − 1 − ρ_j, and y_j is range-checked to the clamp of the
-attention output. Per pair this leaves one committed value, e_i, one pair lookup,
-the leaf of the product tree, the mask product and one range check; per output it
-adds one product and three range checks. The quotients and remainders of the score
-rescale, the probabilities and the per-pair division remainders are gone.
+attention output. Per pair this leaves two committed values, e_i and ρ_i, one pair
+lookup, the leaf of the product tree, the mask product and two range checks; per
+output it adds one product and three range checks. The quotient and the 20-bit
+remainder of the score rescale, the probabilities and the per-pair division
+remainders are gone.
 
 *GELU.* y = T_gelu[x] is one pair lookup of (x + 2¹⁹, y) in a table of 2²⁰ entries,
 where the offset makes the index non-negative. The input x is a committed quotient
@@ -563,11 +736,12 @@ The project is one crate, `zktfm`, with one module per part, in dependency order
    degree-three layer of a fraction tree; the sum and product trees. Each has a
    prover, a verifier and a transcript shape;
 3. `logup`: LogUp-GKR, with multi-column lookups, multiplicities, the range table,
-   the small tables and the batching of every lookup of a proof into one argument
-   per table;
+   the small tables and the grouping of the lookups of a proof into instances, one
+   per table by default (Section 3.9);
 4. `pcs`: the commitment trait, the trivial commitment and the WHIR adapter;
 5. `gkr`: the tensor-operation graph, its node and edge types, the claim manager,
-   the Fiat-Shamir transcript, the prover and the verifier;
+   the commit policy, the per-node cost attribution, the Fiat-Shamir transcript,
+   the prover and the verifier;
 6. `model`: the integer TabPFN v2: the v1 configuration, the parameter file, the
    tables, phase A, phase B, the one-shot pass and the trace keyed by site name,
    written on `i64` with overflow checks and no floating point anywhere;
@@ -595,7 +769,7 @@ rejection, and a benchmark at 2²⁰ to 2²⁶ entries. Every milestone ends wit
 Each milestone states what it delivers, how it is accepted and how long we expect it
 to take. The durations are estimates for one person and add up to about 30 weeks.
 
-**M0. Freeze and skeleton (2 weeks).** The v1 configuration of Section 4 is written as
+**M0. Freeze and skeleton (2 weeks). Done, `semantics.md`.** The v1 configuration of Section 4 is written as
 a `QConfig`, run on the 216 runs and reported, with the integer widths and clip rates
 measured as in `experiments.md`. The export script is written and run on the small
 case of `tests/test_twophase.py` (40 training rows, 8 test rows) and on six
@@ -604,39 +778,71 @@ created with the modules of Section 6 as empty shells, Plonky3 pinned, continuou
 integration, benchmarks and this plan. Accepted when the fidelity note is written and
 the exports load.
 
-**M1. Integer model (2 weeks).** `model` runs phase A, phase B and the one-shot
+**M1. Integer model (2 weeks). Done for v1 and v2, `model.md`.** `model` runs phase A, phase B and the one-shot
 pass of v1 and of v2. Accepted when its trace is bit-identical to the Python trace on every
 site of the small case and of the six runs, when phase A followed by phase B equals
 the one-shot pass, when each test row alone equals its batch, and when the cache
 sizes match `two_phase.md`, Table 2. The i64 overflow checks are on in tests and the
 widest value observed is recorded per site.
 
-**M2. Polynomials and sumchecks (2 weeks).** `poly` and `sumcheck`.
+**M2. Polynomials and sumchecks (2 weeks). Done, `sumcheck.md`.** `poly` and `sumcheck`.
 Accepted when every driver has its completeness and soundness tests against a naive
 evaluation. The benchmarks give the time per term of a batched matrix product and
 of a zero-check at 2²⁰, 2²³ and 2²⁶ terms, in the base field with extension
 challenges, on the M3 and on one cluster node.
 
-**M3. LogUp-GKR (3 weeks).** `logup`. Accepted when a lookup of 2²⁶ values into
-the range table, into a pair table of 2²⁰ entries and into a small table passes,
-and when a wrong value, a wrong multiplicity and a value outside the table are
-rejected. The benchmark gives the time per lookup and per table entry. The time per
-lookup is the constant which the cost model of `cost_model.md` calls c_lookup, and
-this is where we first calibrate it.
+**M3. LogUp-GKR (3 weeks). Next.** `logup`, on the fraction tree layer of M2 and the
+claim it returns on the looked-up column. It provides multi-column lookups,
+multiplicities, the range table [0, 2²⁰) with the limb split of wider values, the
+small tables, and the grouping of the lookup columns of a proof into instances by a
+policy (Section 3.9): one instance per table per proof by default, per site and per
+chunk as the alternatives. The tables of v2 are the attention exponential (2¹⁶
+entries plus the trailing 0, indexed by the 16 high bits of max − score), the head
+exponential (2¹⁶), GELU (2²⁰), the powers of two of the LayerNorm (64) and [0, 192)
+for its remainders. One proof makes 1.1 · 10⁹ exponential lookups, 1.4 · 10⁸ GELU
+lookups and 6.1 · 10⁹ range-check limbs in the one-time phase at N = 1024 and
+F = 30, and 1.1 · 10⁶, 1.4 · 10⁵ and 5.9 · 10⁶ for a query (`qtab.cost`,
+`deferred-64` on `zktfm-v2`). Accepted when a lookup of 2²⁶ values into the range
+table, into a pair table of 2²⁰ entries and into a small table passes, when the
+7-bit remainder check of a pair is one lookup of ρ · 2¹³, and when a wrong value, a
+wrong multiplicity and a value outside the table are rejected. The benchmark gives
+the time per lookup and per table entry, for one instance per table and for the
+other groupings. The time per lookup is the constant which the cost model of
+`cost_model.md` calls c_lookup, and this is where we first calibrate it.
 
-**M4. Graph prover (3 weeks).** `gkr` and `pcs` with the trivial
-commitment. Accepted on a toy model: a two-layer MLP with rescales, a GELU table, a
-residual addition and a LayerNorm, on 2¹² tokens, proven and verified, and rejected
-under a mutation of any advice tensor. The claim manager is tested on a tensor with
-three consumers.
+**M4. Graph prover (3 weeks).** `gkr` and `pcs` with the trivial commitment. The
+graph takes a commit policy (Section 3.9): every tensor, including the quotient of a
+rescale, is either committed or reduced through, chosen per tensor class, with the
+per-block cut and every quotient committed as the default. The prover observes the
+commitments to the tensors of a relation before it calls the zero-check, which
+samples its own challenge (`sumcheck.md`); it groups instance counts by powers of
+two; its claim manager batches the claims on a tensor with several consumers
+through the `batch` driver. The prover attributes its cost per node type and per
+site: wall-clock time, sumcheck terms, restricted entries, committed elements,
+lookups and range-check limbs, written as a CSV in the columns of
+`results/p2_cost.csv` (`category`, `name`, `mults_wa`, `mults_aa`,
+`matmul_sumcheck`, `mults_elementwise`, `lookups`, `range_checks`, `range_limbs`),
+plus `committed` and `seconds`. Accepted on a toy model: a two-layer MLP with
+rescales, a GELU table, a residual addition, a LayerNorm and one deferred attention
+of Section 5 (scores without rescale, the exponential lookup with its 7-bit
+remainder, the row sums, the weighted sum on the raw exponentials and the
+per-output division), on 2¹² tokens, proven and verified, and rejected under a
+mutation of any advice tensor. The claim manager is tested on a tensor with three
+consumers, and the commit policy on the same toy model with its quotients committed
+and reduced through.
 
 **M5. Online phase (3 weeks).** `tabpfn` builds the graph of a query against a
-committed cache, with every operation of Section 5 under v2. Accepted when the proof of a
-query verifies for the six exported runs, with the logits of the statement equal to
-the exported logits. The prover time, the peak memory and the proof size are
-measured at N in {128, 256, 512, 1024} and F in {10, 30}. This milestone is the
-first next step of `report.md`, Section 7. The note compares the measured time per
-pair with the unit costs of `cost_model.md`.
+committed cache, with every operation of Section 5 under v2, and its advice from
+`model::ops`: the 7-bit remainders of the exponential indices, the division
+remainders, the LayerNorm witnesses, the rescale remainders. Accepted when the proof
+of a query verifies for the six runs of `exports/v2`, with the logits of the
+statement equal to the exported logits, and when a mutated advice value is
+rejected. The prover time, the peak memory and the proof size are measured at N in
+{128, 256, 512, 1024} and F in {10, 30}, with the per-node attribution of M4. This
+milestone is the first next step of `report.md`, Section 7. The note compares the
+measured time per pair with the unit costs of `cost_model.md` and
+`field_choice.md`, and its per-node table is the first cost table of the model,
+from which the constants of Section 8 are fitted.
 
 **M6. Offline phase (4 weeks).** The cut set of Section 3.6, the boundary
 commitments, the cache commitment and the verifier of a cut proof, with the single
@@ -655,13 +861,14 @@ Accepted when M5 and M6 pass with it, and when the proof sizes, the verifier tim
 and the commitment share of the prover time are measured, including the cost of
 opening the cache for one query and for a batch of 16 queries.
 
-**M8. Cost tuning (2 weeks).** The deferred normalisation and the per-token rescale
-of the queries and keys are settled in Python (Section 3.8) and proven from M5 on.
-What remains is the exponential output format, whose 16 bits set the 0.05% floor of
-`big-field` and the 27-bit row sums, the limb width, the chunk size and the thread
-count. The note re-estimates the cost model with the measured constants, under the
-deferred arithmetisation, and gives the crossover N of `cost_model.md`, Table 4,
-with those constants.
+**M8. Design review and cost tuning (2 weeks).** The decisions of Table 1c are
+taken from the measurements of M5 to M7: the commit policy, the lookup grouping, the
+cut set and the chunk size, the limb width, k, the exponential output format and the
+padding. Each is set by its measured cost, with a fidelity run where the semantics
+changes, and the thread count is tuned. The note re-estimates the cost model with
+the measured constants, under the deferred arithmetisation, gives the crossover N of
+`cost_model.md`, Table 4, with those constants, and records each decision with the
+table that made it.
 
 **M9. Preprocessing (3 weeks).** The fixed-point version of the float preprocessing of
 `sanity.md`, Table 5, is specified and simulated in Python first, with its own
@@ -682,8 +889,8 @@ caveats of `zkllm.md` and `zkgpt_report.md`.
 
 Every milestone reports the same quantities, so that the notes compose. For the
 prover: wall-clock time, split between sumchecks, lookups and commitments, peak
-memory and the number of committed field elements. For the verifier: time and proof
-size. For the statement: the agreement with float is that of v1 by construction,
+memory and the number of committed field elements, each attributed per node type
+and per site (Section 3.9). For the verifier: time and proof size. For the statement: the agreement with float is that of v1 by construction,
 since the prover's integers are the model's integers, and it is reported once at
 M0; the Rust model's bit-exactness with Python is re-checked at every milestone which
 touches the model. The constants c_mm, c_lookup, c_range and c_mul of
@@ -705,16 +912,16 @@ heads if needed.
 *The cost of the attention pairs.* Nothing in this plan reduces the number of pairs,
 which is the term that dominates beyond N = 131 in the sumcheck model. The per-pair
 cost in v1 is of about 5 committed values, 1 pair lookup, 7 range checks and 6
-sumcheck terms. v2 brings it to 1 committed value, 1 pair lookup, 3 products and 1
-range check (Section 3.8), below the 1 exponential lookup and 2 range lookups per
-pair of zkGPT (`zkgpt_report.md`), and that is the point where this project's
-numbers will be compared to its.
+sumcheck terms. v2 brings it to 2 committed values, 1 pair lookup, 3 products and 2
+range checks (Section 3.8), which is zkGPT's count of 1 exponential lookup and 2
+range lookups per pair (`zkgpt_report.md`), and that is the point where this
+project's numbers will be compared to its.
 
 *The fidelity of v2.* The per-token rescale of the queries and keys is the one
-deferral with a price, about 0.2 point of agreement on the quick subset. The
-216-run evaluation decides. The fallbacks are 6 fractional bits with a 2¹⁶ table,
-i.e. one 3-bit remainder check per pair at 8% more cost, and the per-pair rescale
-of v1; the graph supports both, since they differ from v2 by one rescale node.
+deferral with a price, and k = 8 removes it on the 216 runs (Table 1d). If the
+one-time phase turns out to be bound by its range checks, k = 4 saves 8% of it for
+0.44 point of agreement; the graph supports both, since they differ by the width of
+one remainder.
 
 *Goldilocks margins.* The LayerNorm relations are the only ones near 2⁶⁰. If the M1
 measurements show wider products than estimated, t is reduced from 31 to 28, which
@@ -738,15 +945,16 @@ We recommend the following, which the milestones above assume:
 2. Tensor-level GKR with sumcheck reductions and LogUp-GKR lookups, written in this
    repository on Plonky3 primitives, not a circuit compiler;
 3. The v1 semantics of Section 4 at M0 and M1, and the deferred semantics v2 of
-   Section 3.8 for the proofs from M5 on, provided its 216-run agreement is of at
-   least 99.5%;
-4. The quotient of every rescale committed, remainders committed, the rest derived;
-   no rescale on the attention pairs and no range check on the residual additions
-   (Section 3.8);
+   Section 3.8, at 99.96% agreement on the 216 runs, for the proofs from M5 on;
+4. By default, the quotient of every rescale committed, remainders committed, the
+   rest derived, as the commit policy of Section 3.9; no rescale on the attention
+   pairs and no range check on the residual additions (Section 3.8);
 5. The cut set of the one-time phase as a parameter, with the per-block cut as the
    development default and the single sweep measured on a cluster node;
 6. A trivial commitment until M7, WHIR after, zero-knowledge at M10;
-7. The float preprocessing outside the statement until M9.
+7. The float preprocessing outside the statement until M9;
+8. The decisions of Table 1c are not taken now: each is a parameter with the default
+   of the table, measured at M5 to M7 and decided at M8.
 
 In the next note, `docs/semantics.md`, we fix the v1 configuration, give its
 fidelity on the 216 runs and define the export format.

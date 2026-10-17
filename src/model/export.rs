@@ -12,8 +12,12 @@ use thiserror::Error;
 use super::tensor::IntTensor;
 
 pub const FORMAT: &str = "zktfm-export-1";
-/// The only configuration this crate implements; `Params::load` refuses any other.
-pub const CONFIG_NAME: &str = "zktfm-v1";
+/// The configurations this crate implements; `Params::load` refuses any other. v2 is
+/// v1 with the deferred arithmetisation of the plan, Section 3.8: the queries and
+/// keys at `qk_frac_bits` fractional bits, no score rescale, an exponential table
+/// indexed by the input shifted right by `tables.exp_body.shift`, and the softmax
+/// division deferred to the attention output.
+pub const CONFIG_NAMES: [&str; 2] = ["zktfm-v1", "zktfm-v2"];
 
 #[derive(Debug, Error)]
 pub enum ExportError {
@@ -31,7 +35,7 @@ pub enum ExportError {
     NotInt64(String),
     #[error("unexpected format {0}")]
     Format(String),
-    #[error("configuration {0} is not {CONFIG_NAME}")]
+    #[error("configuration {0} is not one of zktfm-v1, zktfm-v2")]
     Config(String),
     #[error("{0}")]
     Invalid(String),
@@ -120,6 +124,14 @@ pub struct Formats {
     pub score_shift: u32,
     pub attend_shift: u32,
     pub rounding: String,
+    /// v2: fractional bits of the queries and keys as they leave their linear layer.
+    /// Absent in the v1 files, where it is the stream's.
+    #[serde(default)]
+    pub qk_frac_bits: Option<u32>,
+    /// v2: the attention output is `floor(Σ e·v / Σ e)` per output, from the
+    /// unnormalised exponentials, instead of a division per (query, key) pair.
+    #[serde(default)]
+    pub deferred_division: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -136,6 +148,10 @@ pub struct TableMeta {
     pub size: usize,
     #[serde(default)]
     pub bound: Option<i64>,
+    /// The table is indexed by the input shifted right by this many bits (7 for the
+    /// v2 attention exponential, 0 elsewhere); the dropped bits are a remainder.
+    #[serde(default)]
+    pub shift: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -154,6 +170,9 @@ struct LayerMeta {
     weight_bits: u32,
     clamp_bits: u32,
     bias: bool,
+    /// Fractional bits of the output; absent in the v1 files, where it is the stream's.
+    #[serde(default)]
+    out_frac_bits: Option<u32>,
 }
 
 /// One linear layer: pre-shifted integer weights `(out, in)`, bias at the accumulator
@@ -167,9 +186,12 @@ pub struct Layer {
     pub shift: u32,
     pub weight_bits: u32,
     pub clamp_bits: u32,
+    /// Fractional bits of the output: the stream's, or `qk_frac_bits` for the
+    /// queries and keys of v2.
+    pub out_frac_bits: u32,
 }
 
-/// The public parameters of the v1 semantics.
+/// The public parameters of the v1 or v2 semantics.
 #[derive(Clone, Debug)]
 pub struct Params {
     pub config_name: String,
@@ -197,9 +219,11 @@ impl Params {
     pub fn load(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
         let config_name = file.string("config_name")?;
-        if config_name != CONFIG_NAME {
+        if !CONFIG_NAMES.contains(&config_name) {
             return Err(ExportError::Config(config_name.to_string()));
         }
+        let formats: Formats = file.json("formats")?;
+        let qk_frac_bits = formats.qk_frac_bits.unwrap_or(formats.stream_frac_bits);
         let mut tensors = file.tensors()?;
         let clamp_bits: BTreeMap<String, u32> = file.json("clamp_bits")?;
         let layer_meta: BTreeMap<String, LayerMeta> = file.json("layers")?;
@@ -231,6 +255,18 @@ impl Params {
                     b.shape
                 )));
             }
+            let out_frac_bits = m.out_frac_bits.unwrap_or(formats.stream_frac_bits);
+            let query_or_key = site.ends_with(".q") || site.ends_with(".k");
+            let expected = if query_or_key {
+                qk_frac_bits
+            } else {
+                formats.stream_frac_bits
+            };
+            if out_frac_bits != expected {
+                return Err(ExportError::Invalid(format!(
+                    "{site}: output format of {out_frac_bits} fractional bits, expected {expected}"
+                )));
+            }
             layers.insert(
                 site,
                 Layer {
@@ -239,6 +275,7 @@ impl Params {
                     shift: m.shift,
                     weight_bits: m.weight_bits,
                     clamp_bits: m.clamp_bits,
+                    out_frac_bits,
                 },
             );
         }
@@ -255,6 +292,17 @@ impl Params {
         if tables.gelu.bound.map(|b| 2 * b as usize) != Some(gelu.len()) {
             return Err(ExportError::Invalid(
                 "GELU table is not 2 * bound entries".into(),
+            ));
+        }
+        if formats.score_shift != 2 * qk_frac_bits - formats.score_frac_bits {
+            return Err(ExportError::Invalid(format!(
+                "score shift {} is not 2 · {qk_frac_bits} − {}",
+                formats.score_shift, formats.score_frac_bits
+            )));
+        }
+        if tables.exp_head.shift != 0 || tables.gelu.shift != 0 {
+            return Err(ExportError::Invalid(
+                "the head exponential and GELU tables drop no input bit".into(),
             ));
         }
         let arch: Arch = file.json("arch")?;
@@ -275,7 +323,7 @@ impl Params {
             checkpoint: file.string("checkpoint")?.to_string(),
             checkpoint_sha256: file.string("checkpoint_sha256")?.to_string(),
             arch,
-            formats: file.json("formats")?,
+            formats,
             layernorm: file.json("layernorm")?,
             tables,
             layers,
@@ -484,6 +532,15 @@ pub fn default_export_dir() -> PathBuf {
         return dir.into();
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../quantization_experiments/exports")
+}
+
+/// The directory of the v2 exports: `$ZKTFM_EXPORT_DIR_V2`, else the `v2`
+/// subdirectory of the default export directory.
+pub fn export_dir_v2() -> PathBuf {
+    if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR_V2") {
+        return dir.into();
+    }
+    default_export_dir().join("v2")
 }
 
 /// The run files of an export directory, `run_<name>.safetensors`, as `(name, path)`

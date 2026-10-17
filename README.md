@@ -6,6 +6,9 @@ Section 6); the proven integer semantics and the export format are in
 `docs/semantics.md`. The parameters and witnesses come from
 `../quantization_experiments/scripts/export_zktfm.py`; the tests and the binary look
 for them in `$ZKTFM_EXPORT_DIR`, by default `../quantization_experiments/exports`.
+The v2 exports (`export_zktfm.py --config zktfm-v2 --out exports/v2`, the deferred
+semantics of `docs/plan.md`, Section 3.8) are looked for in `$ZKTFM_EXPORT_DIR_V2`,
+by default the `v2` subdirectory of the above; the tests run on both when present.
 
     cargo test                               # unit tests and the small case against its trace
     cargo test --release -- --ignored        # the six evaluation runs against their traces
@@ -13,6 +16,7 @@ for them in `$ZKTFM_EXPORT_DIR`, by default `../quantization_experiments/exports
     cargo run --release -- check-model       # runs the integer model on every run, checks
                                              # it against the traces and prints the widths
     cargo run --release -- check-model --run small_segment_N40 --widths widths.csv
+    cargo run --release -- check-model --dir ../quantization_experiments/exports/v2   # the same on v2
     cargo run --release -- bench             # the sumcheck drivers at 2^20, 2^23, 2^26 terms
     cargo run --release -- bench --sizes 20,23 --only zerocheck,matmul --csv bench.csv
     sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node

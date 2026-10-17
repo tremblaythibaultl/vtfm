@@ -1,5 +1,8 @@
-//! The integer primitives of the v1 semantics: one method per operation of the
-//! Python `ops` object, under the same site keys. Every method computes on `i64`
+//! The integer primitives of the v1 and v2 semantics: one method per operation of
+//! the Python `ops` object, under the same site keys. Which of the two runs is read
+//! from the parameter file: v2 differs by the shift and clamp of the query and key
+//! layers, a score shift of 0, an exponential table indexed by the input shifted
+//! right, and the softmax division deferred to the attention output. Every method computes on `i64`
 //! with checked arithmetic, which panics naming the site on overflow, clamps its
 //! output to the calibrated width of the site where the Python does, records the
 //! widest value seen and hands the result to the trace sink.
@@ -278,14 +281,18 @@ impl<'a> Ops<'a> {
         self.finish(&key, shape, acc, true)
     }
 
-    /// Softmax over the last axis by table: `e_i = T[max − s_i]`, `p_i = floor(2^16 e_i / Σ e)`.
+    /// Softmax over the last axis by table: `e_i = T[(max − s_i) >> shift]`, then
+    /// `p_i = floor(2^16 e_i / Σ e)`. Under the deferred division of v2 the result is
+    /// the exponentials `e_i` themselves (the output softmax of the head still
+    /// divides), and `attend` divides by their sum.
     pub fn softmax(&mut self, site: &str, s: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:softmax");
-        let table: &[i64] = if site == "output" {
-            &self.params.exp_head
+        let (table, table_shift): (&[i64], u32) = if site == "output" {
+            (&self.params.exp_head, self.params.tables.exp_head.shift)
         } else {
-            &self.params.exp_body
+            (&self.params.exp_body, self.params.tables.exp_body.shift)
         };
+        let deferred = self.params.formats.deferred_division && site != "output";
         let size = table.len() - 1;
         let prob_bits = self.params.formats.prob_frac_bits;
         let n = s.last_dim();
@@ -304,17 +311,19 @@ impl<'a> Ops<'a> {
                 for (e, &v) in p_row.iter_mut().zip(s_row) {
                     let neg = max.checked_sub(v).unwrap_or_else(|| overflow(&key));
                     neg_max = neg_max.max(neg);
-                    *e = table[(neg as usize).min(size)];
+                    *e = table[((neg >> table_shift) as usize).min(size)];
                     sum = sum.checked_add(*e).unwrap_or_else(|| overflow(&key));
                 }
                 if sum == 0 {
                     overflow(&key);
                 }
-                for e in p_row.iter_mut() {
-                    *e = e
-                        .checked_mul(1i64 << prob_bits)
-                        .unwrap_or_else(|| overflow(&key))
-                        / sum;
+                if !deferred {
+                    for e in p_row.iter_mut() {
+                        *e = e
+                            .checked_mul(1i64 << prob_bits)
+                            .unwrap_or_else(|| overflow(&key))
+                            / sum;
+                    }
                 }
                 (neg_max, sum)
             })
@@ -326,12 +335,44 @@ impl<'a> Ops<'a> {
     }
 
     /// `floor(p · v / 2^attend_shift)`, batched over the leading axes; `v` may have
-    /// one batch for all of `p`'s.
+    /// one batch for all of `p`'s. Under the deferred division of v2, `p` holds the
+    /// unnormalised exponentials and each output is `floor(Σ_j e_j v_j / Σ_j e_j)`,
+    /// brought from the stream format to the attention-output format by shifting the
+    /// numerator or the divisor first, as `qtab.quant.QuantOps._attend_deferred`.
     pub fn attend(&mut self, site: &str, p: &IntTensor, v: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:attend");
         let (mut acc, shape, acc_max) = matmul_nn(&key, p, v)?;
-        let shift = self.params.formats.attend_shift;
-        acc.par_iter_mut().for_each(|x| *x >>= shift);
+        let formats = &self.params.formats;
+        if formats.deferred_division {
+            let (f, a) = (formats.stream_frac_bits as i32, formats.attn_out_frac_bits as i32);
+            // A shift of −b is an exact left shift by b: the divisor moves when the
+            // stream is finer than the attention output, the numerator otherwise.
+            let (num_shift, den_shift) = if f >= a { (0, a - f) } else { (f - a, 0) };
+            let (keys, d) = (p.last_dim(), v.last_dim());
+            let sums: Vec<i64> = p
+                .data
+                .par_chunks(keys)
+                .map(|row| {
+                    row.iter()
+                        .try_fold(0i64, |s, &e| s.checked_add(e))
+                        .unwrap_or_else(|| overflow(&key))
+                })
+                .collect();
+            acc.par_chunks_mut(d)
+                .zip(sums.par_iter())
+                .for_each(|(out_row, &sum)| {
+                    if sum <= 0 {
+                        overflow(&key);
+                    }
+                    let den = shift(&key, sum, den_shift);
+                    for o in out_row.iter_mut() {
+                        *o = floor_div(shift(&key, *o, num_shift), den);
+                    }
+                });
+        } else {
+            let attend_shift = formats.attend_shift;
+            acc.par_iter_mut().for_each(|x| *x >>= attend_shift);
+        }
         self.stat(&key).update_max("acc", acc_max);
         self.finish(&key, shape, acc, true)
     }
@@ -613,6 +654,7 @@ mod tests {
                 shift: 1,
                 weight_bits: 3,
                 clamp_bits: 4,
+                out_frac_bits: 12,
             },
         );
         let clamp_bits: BTreeMap<String, u32> = [
@@ -651,6 +693,8 @@ mod tests {
                 score_shift: 20,
                 attend_shift: 16,
                 rounding: "floor".into(),
+                qk_frac_bits: None,
+                deferred_division: false,
             },
             layernorm: LayerNorm {
                 width: 4,
@@ -663,14 +707,17 @@ mod tests {
                 exp_body: TableMeta {
                     size: 4,
                     bound: None,
+                    shift: 0,
                 },
                 exp_head: TableMeta {
                     size: 4,
                     bound: None,
+                    shift: 0,
                 },
                 gelu: TableMeta {
                     size: 8,
                     bound: Some(4),
+                    shift: 0,
                 },
             },
             layers,
@@ -786,6 +833,46 @@ mod tests {
             vec![(65536 << 16) / sum, (1 << 16) / sum, (5 << 16) / sum, 0]
         );
         assert_eq!(ops.stats["output:softmax"].extra["sum"], sum);
+    }
+
+    /// The toy parameters under the v2 arithmetisation: the body table indexed by
+    /// `(max − s) >> 1`, no per-pair division, queries and keys at 8 fractional bits.
+    fn params_v2() -> Params {
+        let mut params = params();
+        params.formats.deferred_division = true;
+        params.formats.qk_frac_bits = Some(8);
+        params.tables.exp_body.shift = 1;
+        params
+    }
+
+    #[test]
+    fn deferred_softmax_and_attend_match_the_hand_case() {
+        let params = params_v2();
+        let mut sink = NullSink;
+        let mut ops = Ops::new(&params, &mut sink).unwrap();
+        // max − s = [0, 3, 2, 13] → indices [0, 1, 1, 6 → 4] → e = [65536, 1000, 1000, 0],
+        // returned as they are: no division per pair.
+        let s = IntTensor::new(vec![1, 1, 4], vec![3, 0, 1, -10]);
+        let e = ops.softmax("sc", &s).unwrap();
+        assert_eq!(e.data, vec![65536, 1000, 1000, 0]);
+        let stat = &ops.stats["sc:softmax"];
+        assert_eq!((stat.extra["neg"], stat.extra["sum"]), (13, 67536));
+        // Σ e·v = [279144, 558288], divided once per output by Σ e = 67536 → [4, 8].
+        let v = IntTensor::new(vec![1, 4, 2], vec![4, 8, 16, 32, 1, 2, 100, 200]);
+        let o = ops.attend("at", &e, &v).unwrap();
+        assert_eq!(o.shape, vec![1, 1, 2]);
+        assert_eq!(o.data, vec![4, 8]);
+        assert_eq!(ops.stats["at:attend"].extra["acc"], 558288);
+        // The output softmax of the head still divides, from the head table.
+        let p = ops.softmax("output", &s).unwrap();
+        let sum = 65536 + 1 + 5;
+        assert_eq!(
+            p.data,
+            vec![(65536 << 16) / sum, (1 << 16) / sum, (5 << 16) / sum, 0]
+        );
+        // Negative sums of values divide as Python's floor division: −279144 / 67536 = −5.
+        let neg_v = IntTensor::new(vec![1, 4, 2], vec![-4, -8, -16, -32, -1, -2, -100, -200]);
+        assert_eq!(ops.attend("at", &e, &neg_v).unwrap().data, vec![-5, -9]);
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub mod logup {}
 pub mod pcs {}
 /// Tensor-operation graph, claim manager, transcript, prover and verifier (M4).
 pub mod gkr {}
-/// Integer TabPFN v2: the v1 semantics, the parameter and witness files, phases A and B, trace.
+/// Integer TabPFN v2: the v1 and v2 semantics, the parameter and witness files, phases A and B, trace.
 pub mod model;
 /// The model mapped to the graph: statements, advice, offline and online proofs (M5, M6).
 pub mod tabpfn {}
