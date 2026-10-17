@@ -344,7 +344,10 @@ impl<'a> Ops<'a> {
         let (mut acc, shape, acc_max) = matmul_nn(&key, p, v)?;
         let formats = &self.params.formats;
         if formats.deferred_division {
-            let (f, a) = (formats.stream_frac_bits as i32, formats.attn_out_frac_bits as i32);
+            let (f, a) = (
+                formats.stream_frac_bits as i32,
+                formats.attn_out_frac_bits as i32,
+            );
             // A shift of −b is an exact left shift by b: the divisor moves when the
             // stream is finer than the attention output, the numerator otherwise.
             let (num_shift, den_shift) = if f >= a { (0, a - f) } else { (f - a, 0) };

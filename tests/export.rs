@@ -96,7 +96,11 @@ fn params_and_small_run_load_v2() {
     assert_eq!(*params.exp_body.last().unwrap(), 0);
     for (site, layer) in &params.layers {
         let query_or_key = site.ends_with(".q") || site.ends_with(".k");
-        assert_eq!(layer.out_frac_bits, if query_or_key { 8 } else { 12 }, "{site}");
+        assert_eq!(
+            layer.out_frac_bits,
+            if query_or_key { 8 } else { 12 },
+            "{site}"
+        );
     }
     // Against v1, where both exports are present: the same integer weights, the
     // query and key layers shifted 4 more and clamped 4 narrower, the rest equal.
@@ -107,7 +111,11 @@ fn params_and_small_run_load_v2() {
         for (site, layer) in &params.layers {
             let other = &v1.layers[site];
             assert_eq!(layer.weight, other.weight, "{site}");
-            let delta = if site.ends_with(".q") || site.ends_with(".k") { 4 } else { 0 };
+            let delta = if site.ends_with(".q") || site.ends_with(".k") {
+                4
+            } else {
+                0
+            };
             assert_eq!(layer.shift, other.shift + delta, "{site}");
             assert_eq!(layer.clamp_bits + delta, other.clamp_bits, "{site}");
         }

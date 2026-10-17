@@ -15,7 +15,7 @@ This section is for an agent which starts a milestone with nothing but this plan
 the two repositories. It says what is done, where everything is, how it is run and
 which rules the work follows.
 
-*Status.* Table 0 gives the state of each milestone on 2026-10-16. The semantics to
+*Status.* Table 0 gives the state of each milestone on 2026-10-17. The semantics to
 prove is v2 (Section 4). v1 stays supported by the model and the loader, and its
 tests keep passing.
 
@@ -25,16 +25,12 @@ tests keep passing.
 |---|---|---|---|---|
 | Simulation study | done | `../quantization_experiments`, no git | `report.md`, `summary.md` and the notes they cite | integer-only TabPFN v2 at 99.95% agreement, the two-phase split, the cost model |
 | M0 | done | `d1b09d7` | `semantics.md` | the v1 semantics at 99.92% on 216 runs, the export format, the crate skeleton |
-| M1 | done for v1 and v2 | `5e3ca48`, v2 in the working tree | `model.md` | `model::ops` and `model::forward`, bit-exact with the Python traces of both semantics on 7 runs |
+| M1 | done for v1 and v2 | `5e3ca48`, v2 in `d69f821` | `model.md` | `model::ops` and `model::forward`, bit-exact with the Python traces of both semantics on 7 runs |
 | M2 | done | `bd414cd` | `sumcheck.md` | `poly` and `sumcheck`: layouts, masks, restriction, Thaler product, zero-check, fraction, sum and product trees, claim batching, 45 tests, benchmarks |
-| v2 adoption | done | working tree | `field_choice.md`, addendum of `semantics.md` | the deferred arithmetisation, v2 at 99.96% on 216 runs, exports in `exports/v2` |
-| M3 | next | | | |
-| M4 to M10 | not started | | | |
-
-The uncommitted changes of 2026-10-16 are the v2 semantics on both sides
-(`qtab/qconfig.py`, `scripts/export_zktfm.py` and their tests; `src/model/export.rs`,
-`src/model/ops.rs`, `tests/export.rs`, `tests/model.rs`, `docs/model.md`, `README.md`,
-`src/lib.rs`), this plan and the notes. They are the commit which closes M1 for v2.
+| v2 adoption | done | `d69f821` | `field_choice.md`, addendum of `semantics.md` | the deferred arithmetisation, v2 at 99.96% on 216 runs, exports in `exports/v2` |
+| M3 | done | the M3 commit | `logup.md` | `logup`: tables with a closed-form index, tuple lookups, multiplicities, range tables and limbs, small and pair tables, three groupings, signed range checks, 14 tests, benchmarks |
+| M4 | next | | | |
+| M5 to M10 | not started | | | |
 
 *Repositories.* Two sibling directories. `../quantization_experiments` is the Python
 simulation: the package `qtab` (reference forward pass, fake quantization, strict
@@ -63,7 +59,7 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 
 *Reading list.* Before a milestone, read this plan, then the note of every milestone
-before it (`semantics.md`, `model.md`, `sumcheck.md`), then the quantization notes it
+before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`), then the quantization notes it
 cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
 the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
 for the deferred arithmetisation and the field. Each note ends with a paragraph on
@@ -78,6 +74,19 @@ must observe the commitments to the tensors of a relation before it calls the
 driver. The fraction tree keeps its numerators in the extension field, and M3 may
 keep the multiplicities in the base field for the first layer. There is no grinding
 and no zero-knowledge mask.
+
+*What M3 leaves to M4*, restated from `logup.md`. The lookup prover samples its
+challenges α and β itself, after the shape of the instance, so M4 observes the
+commitments to the looked-up columns and to the multiplicities before it calls it.
+The claims on the looked-up columns enter the graph like any other claim, and a
+looked-up column which is an expression, e.g. the exponential index
+h = (d − ρ) / 2⁷, is a tensor of the graph whose claim reduces by linearity. The
+multiplicities are committed advice; the value columns of the tables are committed
+with the parameters, padded by repeating the last row, and the index column is never
+committed. The recomposition of the limbs of a range check is a zero-check of the
+caller. A narrow value or a narrow top limb is looked up in a table of its own width
+(Section 3.2), and the scaled lookup is chosen only where another relation bounds the
+value. On the M3 a site holds at most 2²³ lookups, since a tree of 2²⁶ leaves pages.
 
 *Measured so far.* Table 0c gives the constants which exist, for the cost model of
 Section 8 and for sizing the next milestones.
@@ -96,6 +105,10 @@ Rorqual CPU node with 192 threads.**
 | Verifier of one driver | 0.1 ms | | `sumcheck.md` |
 | v2 lookups, phase A at N = 1024 and F = 30 | 1.26 · 10⁹, of which 1.12 · 10⁹ exponential and 1.4 · 10⁸ GELU | | `qtab.cost`, `deferred-64` on `zktfm-v2` |
 | v2 range-check limbs of 12 bits, phase A / phase B at N = 1024 | 6.1 · 10⁹ / 5.9 · 10⁶ | | `qtab.cost`, `deferred-64` on `zktfm-v2` |
+| v2 range-check limbs of 20 bits, phase A at N = 1024 | 4.16 · 10⁹ | | `qtab.cost` with `limb_bits = 20`, `logup.md` |
+| LogUp, per lookup, sites of 2²² to 2²³ | 30 to 47 ns, 33 to 37 ns repeated in one process | | `logup.md`, Tables 1 and 3 |
+| LogUp, per table row | 31 to 39 ns | | `logup.md`, Table 2 |
+| Multiplicities, per lookup | 5 to 16 ns | | `logup.md`, Table 1 |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
 editing, run `git status` and leave alone every file modified by someone else; do
@@ -242,9 +255,16 @@ a layered circuit of depth log n whose output claim reduces, one sumcheck of deg
 three per layer, to claims on s, t and μ. The claim on s then enters the graph like
 any other claim, so a looked-up tensor need not be committed. Pairs (input, output)
 are looked up as s_i = in_i + β · out_i against t_j = j + β · T[j] for a second
-challenge β. Range checks are lookups into the table [0, 2²⁰): a value v of b ≤ 20
-bits is checked by looking up v · 2^(20−b), and a wider value is split in limbs of 20
-bits, each limb being advice. The table-side cost of LogUp-GKR is linear in the size
+challenge β. Range checks are lookups into the table [0, 2²⁰). A value of 20 bits is
+looked up directly, and a wider value is split in limbs of 20 bits, each limb being
+advice. A value v of b < 20 bits, and the top limb of a wider value, is looked up in
+the table [0, 2^b) of its own width, whose table side costs 2^b per proof
+(`Narrow::OwnTable` of `logup`, the default). Looking up v · 2^(20−b) in [0, 2²⁰)
+instead is sound only when another relation shows v to be an integer of magnitude
+below p / 2²⁰, which suffices for every b: on its own, the lookup proves that v · 2^(20−b) mod p lies in
+[0, 2²⁰), which v = 2^(−(20−b)) mod p satisfies (`logup.md`). This scaled lookup
+(`Narrow::Scaled`) is used for the 7-bit remainder of the v2 exponential, where the
+bound holds, and nowhere else by default. The table-side cost of LogUp-GKR is linear in the size
 of the table and is paid once per proof, so tables of 2²⁰ entries are affordable
 against 10⁷ lookups, and most of our range checks need a single lookup.
 
@@ -591,10 +611,10 @@ wider. Table 2 summarises and the paragraphs give the details.
 | Softmax, per row | | maximum m, sum S | |
 | Weighted sum | 1 batched product (Sq × Sk)(Sk × 32) | quotient, remainder | 2 range checks |
 | Scores (v2) | 1 batched product (Sq × 32)(32 × Sk) | none | none |
-| Softmax, per pair (v2) | 1 sum tree, 1 product tree | e, ρ | 1 pair lookup (exp table), 2 range checks (ρ of 7 bits, beyond the table) |
+| Softmax, per pair (v2) | 1 sum tree, 1 product tree | e, ρ, σ | 1 pair lookup (exp table), 2 range checks (ρ of 7 bits, beyond the table) |
 | Weighted sum and division, per output (v2) | 1 batched product (Sq × Sk)(Sk × 32) | y, ρ | 3 range checks (ρ, S − 1 − ρ, y) |
 | GELU | none | output | 1 pair lookup (GELU table) |
-| LayerNorm, per token | 1 sum tree, 1 square-sum sumcheck, 5 products | μ, r_μ, V, r_V, m, s, ρ, r | 2 small-table lookups, 3 powers of two, range checks on μ, m (2), ρ and r, 2 comparisons of 46 bits |
+| LayerNorm, per token | 1 sum tree, 1 square-sum sumcheck, 5 products | μ, r_μ, V, r_V, m, s, ρ, r | 2 small-table lookups, 3 powers of two, range checks on μ, V (2), m (2), ρ (2) and r, 2 comparisons of 46 bits |
 | LayerNorm, per value | | output, remainder | 2 range checks |
 
 Under v2, the three rows marked (v2) replace the rows Scores, Softmax per pair and
@@ -651,16 +671,32 @@ Q · Kᵀ carries 16, and the masked difference d_i = mask_i · (m − s_i) is a
 expression in m, Q and K, so that a claim on s_i reduces through the product
 sumcheck to Q and K with no advice. The exponential table has 2¹⁶ entries, indexed
 by the high bits h_i of d_i = h_i · 2⁷ + ρ_i, which cover every exponent above −16
-at 16 fractional bits with the factor 1/√32 folded in. The remainder ρ_i is
-committed and range-checked to 7 bits, h_i is linear in d_i and ρ_i and needs no
-advice, and the lookup bounds it. A difference beyond the table must give 0, which
-is one range check per pair, on h_i − 2¹⁶ under a select on e_i. The row sum
+at 16 fractional bits with the factor 1/√32 folded in, and a trailing entry 0 at
+index 2¹⁶ for every difference beyond. The model looks up index min(h_i, 2¹⁶)
+(`model::ops`), and honest differences reach 28 bits (`model.md`, Table 4), so h_i
+itself is the index only on the pairs within the table. The remainder ρ_i, the 7 low
+bits of d_i on every pair, is committed, and h_i = (d_i − ρ_i) / 2⁷ is linear in d_i
+and ρ_i and needs no advice. A committed bit σ_i, Boolean by a zero-check, selects
+the pairs beyond the table: the looked-up index is ι_i = h_i + σ_i · (2¹⁶ − h_i), and
+σ_i · (h_i − 2¹⁶) is range-checked to the width of the scores less 7 bits, which is
+the check that a difference beyond the table gives 0. A σ_i of 0 on a pair beyond
+the table looks up an index past the table and is rejected, and a σ_i of 1 on a pair
+within it makes h_i − 2¹⁶ negative. ι_i is of degree two, and whether it is
+committed or reduced through a product sumcheck is M5's choice. ρ_i is range-checked
+to 7 bits by one lookup of ρ_i · 2¹³ into [0, 2²⁰). The scaled lookup is sound here
+(Section 3.2), and the bound does not come from the check itself: once the product
+tree has shown m to be a real score, d_i is a difference of two scores, of at most
+40 bits with queries and keys of at most 18 bits; h_i is an integer of at most 34
+bits, through the lookup when σ_i = 0 and through the range check when σ_i = 1; and
+ρ_i = d_i − 2⁷ h_i is an integer of magnitude below 2⁴², under p / 2²⁰, so that
+ρ_i · 2¹³ does not wrap past p. The row sum
 S = Σ_i e'_i is a sum tree as before. The weighted sum is
 O = Σ_i e'_i · V_i, a batched product (Sq × Sk)(Sk × 32) on the masked exponentials,
 with no probabilities; it is of 46 bits at N = 1024. The division is then per
 output: O_j = y_j · S + ρ_j with 0 ≤ ρ_j < S, a zero-check with two range checks of
 27 bits on ρ_j and on S − 1 − ρ_j, and y_j is range-checked to the clamp of the
-attention output. Per pair this leaves two committed values, e_i and ρ_i, one pair
+attention output. Per pair this leaves three committed values, e_i, ρ_i and the bit
+σ_i, the bit being one more than Section 3.8 and Table 1b count, one pair
 lookup, the leaf of the product tree, the mask product and two range checks; per
 output it adds one product and three range checks. The quotient and the 20-bit
 remainder of the score rescale, the probabilities and the per-pair division
@@ -671,21 +707,37 @@ where the offset makes the index non-negative. The input x is a committed quotie
 whose range the previous linear layer has checked. A variant which keeps the
 per-channel shifts, at the price of one degree-two sumcheck per linear layer, is to
 look up r · 2^(20 − s_c) with 2^(20 − s_c) a public tensor over the channel axis; we
-keep it in reserve.
+keep it in reserve. It is subject to the condition of Section 3.2: r = acc − 2^s q is
+an integer there, but before the check it is bounded only by the accumulator, of up
+to about 54 bits from the widths of the inputs and of the pre-shifted weights over
+768 inputs (estimate), so the scaled lookup could wrap past p and needs a second
+check.
 
 *LayerNorm.* On one token of E values with mask over the padded lanes, the prover
 commits to the mean μ, range-checked to the clamp width of the stream, and shows
 Σ_i x_i = μ · E + r_μ with r_μ in [0, E), the remainder being looked up in the small
 table [0, E). The centred values c_i = (x_i − μ) · mask_i are linear. The sum of
 squares is a degree-two sumcheck, Q = Σ_i c_i², and the variance is V = ⌊Q / E⌋ + ε
-with Q = (V − ε) · E + r_V, r_V in [0, E). The kernel writes V as m · 2^s with s
+with Q = (V − ε) · E + r_V, r_V in [0, E), and V is range-checked to the 36 bits of
+its calibrated width, two limbs. The kernel writes V as m · 2^s with s
 even and 2²² ≤ m < 2²⁴, dropping the low s bits of V when s > 0 and shifting V left
 when s < 0. With a = max(−s, 0) and c = max(s, 0), the relation is
 V · 2^a = m · 2^c + ρ with 0 ≤ ρ < 2^c, and ρ = 0 when c = 0. The powers 2^a and 2^c
-are read from a public table indexed by the committed exponent s, two small-table
-lookups. Two range checks of 24 bits on m − 2²² and on 2²⁴ − 1 − m bound m to
-[2²², 2²⁴), which makes (m, s) unique, and ρ is bounded by one product and one range
-check, ρ · 2^(20 − c) < 2²⁰, the factor being a third entry of the same table. The
+are read from a public table indexed by the committed exponent s, whose rows are
+the even s from −16 to s_max = 12 only, two small-table lookups. The table is indexed
+by s/2, i.e. the site looks up s with the public scale ½, so that an odd s, whose
+half is no integer index, is rejected by the lookup itself. Two range checks of 24 bits on m − 2²² and on 2²⁴ − 1 − m bound m to
+[2²², 2²⁴), which makes (m, s) unique since s is even, and ρ is bounded by two range checks of 20
+bits, on ρ and on 2^c − 1 − ρ, the latter linear in the looked-up 2^c since
+c ≤ s_max = 12. Both the check on V and the direct checks on ρ are needed. Without
+the check on V, the relation on Q holds modulo p only and leaves V one of E field
+elements, one per r_V. An r_V three above the honest one gives V − 1/64; on a token
+with V = 5000 and s = −10, V · 2^a = m · 2^c + ρ then holds with ρ = 0 and the
+mantissa m − 16, which every check of this paragraph accepts. With V an integer
+below 2³⁶, ρ = V · 2^a − m · 2^c is an integer, but of up to 52 bits, so a scaled
+check ρ · 2^(20 − c) < 2²⁰, which an earlier version of this plan used, could wrap
+past p (Section 3.2); the direct checks cannot. The relation then holds over the
+integers, since V · 2^a < 2⁵² and m · 2^c + ρ < 2³⁷. The
 reciprocal square root r = ⌊2^t / √m⌋ with t = 31 satisfies r² m ≤ 4^t < (r + 1)² m.
 The prover commits to r and range-checks it to [0, 2²⁰], its range since m ≥ 2²².
 This check is not optional: without it, an r' of about √5 · r makes r'² m wrap past
@@ -696,7 +748,7 @@ difference, we check two differences: A = 4^t − r² m lies in [0, 2⁴⁶), an
 m < 2²⁴. The outputs are y_i = ⌊c_i · r / 2^(t + s/2 − f)⌋, whose shift depends on
 s. We normalise it. With s_max the largest even exponent allowed by the clamp of the
 variance, the relation is c_i · r · 2^((s_max − s)/2) = y_i · 2^(t + s_max/2 − f) + r_i.
-The factor 2^((s_max − s)/2) is a fourth lookup in the powers-of-two table, the
+The factor 2^((s_max − s)/2) is a third lookup in the powers-of-two table, the
 shift t + s_max/2 − f is fixed, r_i is range-checked to that many bits (two limbs)
 and y_i to the clamp width of the LayerNorm output. With the calibrated variance
 width of 36 bits, s_max = 12 and the shift is of 25 bits; the smallest variance is
@@ -791,14 +843,14 @@ evaluation. The benchmarks give the time per term of a batched matrix product an
 of a zero-check at 2²⁰, 2²³ and 2²⁶ terms, in the base field with extension
 challenges, on the M3 and on one cluster node.
 
-**M3. LogUp-GKR (3 weeks). Next.** `logup`, on the fraction tree layer of M2 and the
+**M3. LogUp-GKR (3 weeks). Done, `logup.md`.** `logup`, on the fraction tree layer of M2 and the
 claim it returns on the looked-up column. It provides multi-column lookups,
 multiplicities, the range table [0, 2²⁰) with the limb split of wider values, the
 small tables, and the grouping of the lookup columns of a proof into instances by a
 policy (Section 3.9): one instance per table per proof by default, per site and per
 chunk as the alternatives. The tables of v2 are the attention exponential (2¹⁶
 entries plus the trailing 0, indexed by the 16 high bits of max − score), the head
-exponential (2¹⁶), GELU (2²⁰), the powers of two of the LayerNorm (64) and [0, 192)
+exponential (2¹⁶), GELU (2²⁰), the powers of two of the LayerNorm (one row per even exponent in [−16, 12]) and [0, 192)
 for its remainders. One proof makes 1.1 · 10⁹ exponential lookups, 1.4 · 10⁸ GELU
 lookups and 6.1 · 10⁹ range-check limbs in the one-time phase at N = 1024 and
 F = 30, and 1.1 · 10⁶, 1.4 · 10⁵ and 5.9 · 10⁶ for a query (`qtab.cost`,
@@ -810,7 +862,7 @@ the time per lookup and per table entry, for one instance per table and for the
 other groupings. The time per lookup is the constant which the cost model of
 `cost_model.md` calls c_lookup, and this is where we first calibrate it.
 
-**M4. Graph prover (3 weeks).** `gkr` and `pcs` with the trivial commitment. The
+**M4. Graph prover (3 weeks). Next.** `gkr` and `pcs` with the trivial commitment. The
 graph takes a commit policy (Section 3.9): every tensor, including the quotient of a
 rescale, is either committed or reduced through, chosen per tensor class, with the
 per-block cut and every quotient committed as the default. The prover observes the

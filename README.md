@@ -19,6 +19,9 @@ by default the `v2` subdirectory of the above; the tests run on both when presen
     cargo run --release -- check-model --dir ../quantization_experiments/exports/v2   # the same on v2
     cargo run --release -- bench             # the sumcheck drivers at 2^20, 2^23, 2^26 terms
     cargo run --release -- bench --sizes 20,23 --only zerocheck,matmul --csv bench.csv
+    cargo run --release -- bench --only logup-range,logup-pair,logup-small,logup-table
+    cargo run --release -- bench --only logup-per-table,logup-per-chunk,logup-per-site
+    cargo test --release --test logup -- --ignored   # lookups of 2^26 values, about 9 GB
     sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node
     cargo bench                              # Goldilocks throughput
 
@@ -33,3 +36,9 @@ product batched over instances, the zero-check of a linear relation, the fractio
 tree layer, the sum and product trees and the batching of claims, each with a prover,
 a verifier, a completeness test and soundness tests. `cargo test` runs them on small
 sizes; the 2^20 case is `#[ignore]` and runs with `cargo test --release -- --ignored`.
+
+The lookups (milestone M3, `docs/logup.md`) are `logup`: LogUp-GKR on the fraction
+trees of `sumcheck`, with tables of an index column and value columns, tuple lookups
+compressed by a challenge, multiplicities, the range tables and the limb split of wider
+values, small tables, and the grouping of the sites of a proof into instances, one per
+table by default, per site or per chunk as the alternatives.

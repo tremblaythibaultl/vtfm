@@ -1,4 +1,4 @@
-//! Command-line tools of zktfm. At M2: `check-export`, `check-model` and `bench`.
+//! Command-line tools of zktfm. At M3: `check-export`, `check-model` and `bench`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
+use zktfm::logup::{self, Grouping, LogupShape, LookupShape, Table};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
 use zktfm::model::{Params, Run, SiteStats, check_one_shot, check_rows, check_run};
@@ -47,12 +48,16 @@ enum Command {
     },
     /// Time the sumcheck drivers at 2^n terms: the zero-check of a rescale, the
     /// batched matrix product (its restriction and its sumcheck) and the sumcheck
-    /// step alone, in the base field with extension challenges.
+    /// step alone, in the base field with extension challenges; and LogUp-GKR on
+    /// 2^n lookups into the range, a pair and a small table, on a table of 2^n rows
+    /// alone, and on 16 sites under the three groupings.
     Bench {
         /// log2 of the sizes, comma-separated.
         #[arg(long, value_delimiter = ',', default_values_t = vec![20u32, 23, 26])]
         sizes: Vec<u32>,
-        /// Benchmarks to run among zerocheck, matmul, matmul-sumcheck; default all.
+        /// Benchmarks to run among zerocheck, matmul, matmul-sumcheck, logup-range,
+        /// logup-pair, logup-small, logup-table, logup-per-table, logup-per-chunk,
+        /// logup-per-site; default all.
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         /// Write the table as CSV.
@@ -343,9 +348,13 @@ struct BenchRow {
     /// Terms of the sumcheck: hypercube points of the zero-check, (instance, k)
     /// pairs of the matrix product.
     terms: usize,
-    /// Entries of A and B the restriction touches, for the matrix product.
+    /// Entries of A and B the restriction touches, for the matrix product; padded
+    /// table rows over the instances, for a lookup.
     entries: usize,
-    restrict_s: f64,
+    /// The restriction of the matrix product, the multiplicities of a lookup.
+    prep_s: f64,
+    /// The time charged per entry: the restriction, or the prover of a table alone.
+    entry_s: f64,
     prove_s: f64,
     verify_s: f64,
     /// Extension elements of the proof.
@@ -353,12 +362,13 @@ struct BenchRow {
 }
 
 impl BenchRow {
-    fn ns_per_term(&self) -> f64 {
-        self.prove_s * 1e9 / self.terms as f64
+    /// None for the table alone, whose 16 lookups are not what it times.
+    fn ns_per_term(&self) -> Option<f64> {
+        (self.bench != "logup-table").then(|| self.prove_s * 1e9 / self.terms as f64)
     }
 
     fn ns_per_entry(&self) -> Option<f64> {
-        (self.entries > 0).then(|| self.restrict_s * 1e9 / self.entries as f64)
+        (self.entry_s > 0.0).then(|| self.entry_s * 1e9 / self.entries as f64)
     }
 }
 
@@ -418,7 +428,8 @@ fn bench_zerocheck(rng: &mut SmallRng, n: u32) -> anyhow::Result<BenchRow> {
         log_size: n,
         terms: len,
         entries: 0,
-        restrict_s: 0.0,
+        prep_s: 0.0,
+        entry_s: 0.0,
         prove_s,
         verify_s,
         proof_len: proof.len(),
@@ -469,7 +480,8 @@ fn bench_matmul(rng: &mut SmallRng, n: u32) -> anyhow::Result<BenchRow> {
         log_size: n,
         terms,
         entries: 2 * a.evals().len(),
-        restrict_s,
+        prep_s: restrict_s,
+        entry_s: restrict_s,
         prove_s,
         verify_s,
         proof_len: proof.len(),
@@ -517,11 +529,86 @@ fn bench_matmul_sumcheck(rng: &mut SmallRng, n: u32) -> anyhow::Result<BenchRow>
         log_size: n,
         terms: 8 * k,
         entries: 0,
-        restrict_s: 0.0,
+        prep_s: 0.0,
+        entry_s: 0.0,
         prove_s,
         verify_s,
         proof_len: proof.len(),
     })
+}
+
+/// `sites` sites of 2^n / sites lookups each into `table`, in four chunks, grouped
+/// by `grouping`: random rows of the table, their index and value columns.
+fn bench_logup(
+    rng: &mut SmallRng,
+    bench: &'static str,
+    n: u32,
+    table: &Table<F>,
+    sites: usize,
+    grouping: Grouping,
+) -> anyhow::Result<BenchRow> {
+    let per_site = (1usize << n) / sites;
+    let layout = Layout::new(&[("x", per_site)])?;
+    let shape = table.shape();
+    let index = shape.index_table::<F>();
+    let mut lookups = Vec::with_capacity(sites);
+    let mut data = Vec::with_capacity(sites);
+    for s in 0..sites {
+        let rows: Vec<usize> = (0..per_site)
+            .map(|_| rng.random_range(0..shape.size()))
+            .collect();
+        let mut columns = vec![Tensor::new(
+            layout.clone(),
+            rows.iter().map(|&j| index[j]).collect(),
+        )?];
+        for c in 0..shape.width() - 1 {
+            let col = table.column(c);
+            columns.push(Tensor::new(
+                layout.clone(),
+                rows.iter().map(|&j| col[j]).collect(),
+            )?);
+        }
+        let names: Vec<String> = (0..shape.width()).map(|c| format!("s{s}.c{c}")).collect();
+        let cols: Vec<(&str, F)> = names.iter().map(|n| (n.as_str(), F::ONE)).collect();
+        lookups.push(
+            LookupShape::new(&format!("s{s}"), shape.name(), &layout, &cols)
+                .in_chunk(s * 4 / sites),
+        );
+        data.push(columns);
+    }
+    let columns: Vec<Vec<&Tensor<F>>> = data.iter().map(|d| d.iter().collect()).collect();
+    let logup_shape = LogupShape::new(&[shape], &lookups, grouping)?;
+    let start = Instant::now();
+    let mult = logup::multiplicities(&logup_shape, &[table], &columns)?;
+    let prep_s = start.elapsed().as_secs_f64();
+    let mut tp = new_transcript(b"bench");
+    let start = Instant::now();
+    let (proof, claims) =
+        logup::prove::<F, EF, _>(&logup_shape, &[table], &columns, &mult, &mut tp)?;
+    let prove_s = start.elapsed().as_secs_f64();
+    let mut tv = new_transcript(b"bench");
+    let start = Instant::now();
+    let verified = logup::verify(&logup_shape, &proof, &mut tv)?;
+    let verify_s = start.elapsed().as_secs_f64();
+    anyhow::ensure!(verified == claims, "the verifier returned other claims");
+    let entries = logup_shape.num_table_rows();
+    Ok(BenchRow {
+        bench,
+        log_size: n,
+        terms: logup_shape.num_lookups(),
+        entries,
+        prep_s,
+        entry_s: if bench == "logup-table" { prove_s } else { 0.0 },
+        prove_s,
+        verify_s,
+        proof_len: proof.len(),
+    })
+}
+
+/// A pair table of 2^20 random 16-bit values.
+fn pair_table(rng: &mut SmallRng) -> anyhow::Result<Table<F>> {
+    let values: Vec<i64> = (0..1 << 20).map(|_| rng.random_range(0..1 << 16)).collect();
+    Ok(Table::new("pair", 1 << 20, 0, &[("out", &values)])?)
 }
 
 fn bench(sizes: &[u32], only: &[String], csv: Option<PathBuf>) -> anyhow::Result<()> {
@@ -536,7 +623,7 @@ fn bench(sizes: &[u32], only: &[String], csv: Option<PathBuf>) -> anyhow::Result
         "log",
         "terms",
         "entries",
-        "restrict s",
+        "prep s",
         "prove s",
         "verify s",
         "ns/term",
@@ -546,26 +633,62 @@ fn bench(sizes: &[u32], only: &[String], csv: Option<PathBuf>) -> anyhow::Result
     );
     for &n in sizes {
         anyhow::ensure!((4..=40).contains(&n), "size 2^{n}");
-        for name in ["zerocheck", "matmul", "matmul-sumcheck"] {
+        for name in [
+            "zerocheck",
+            "matmul",
+            "matmul-sumcheck",
+            "logup-range",
+            "logup-pair",
+            "logup-small",
+            "logup-table",
+            "logup-per-table",
+            "logup-per-chunk",
+            "logup-per-site",
+        ] {
             if !wanted(name) {
                 continue;
             }
+            let range = || Table::range(logup::DEFAULT_LIMB_BITS);
             let row = match name {
                 "zerocheck" => bench_zerocheck(&mut rng, n)?,
                 "matmul" => bench_matmul(&mut rng, n)?,
-                _ => bench_matmul_sumcheck(&mut rng, n)?,
+                "matmul-sumcheck" => bench_matmul_sumcheck(&mut rng, n)?,
+                "logup-range" => bench_logup(&mut rng, name, n, &range(), 1, Grouping::PerTable)?,
+                "logup-pair" => {
+                    let pair = pair_table(&mut rng)?;
+                    bench_logup(&mut rng, name, n, &pair, 1, Grouping::PerTable)?
+                }
+                "logup-small" => {
+                    let small = Table::interval("small", 192);
+                    bench_logup(&mut rng, name, n, &small, 1, Grouping::PerTable)?
+                }
+                "logup-table" => {
+                    // 16 lookups into a range table of 2^n rows: the table side alone.
+                    let table = Table::range(n);
+                    let mut row = bench_logup(&mut rng, name, 4, &table, 1, Grouping::PerTable)?;
+                    row.log_size = n;
+                    row
+                }
+                "logup-per-table" => {
+                    bench_logup(&mut rng, name, n, &range(), 16, Grouping::PerTable)?
+                }
+                "logup-per-chunk" => {
+                    bench_logup(&mut rng, name, n, &range(), 16, Grouping::PerChunk)?
+                }
+                _ => bench_logup(&mut rng, name, n, &range(), 16, Grouping::PerSite)?,
             };
             let peak = peak_rss_mb().map_or("-".to_string(), |m| format!("{m:.0}"));
             println!(
-                "{:<16} {:>4} {:>12} {:>12} {:>10.4} {:>10.4} {:>10.5} {:>10.2} {:>12} {:>8} {:>8}",
+                "{:<16} {:>4} {:>12} {:>12} {:>10.4} {:>10.4} {:>10.5} {:>10} {:>12} {:>8} {:>8}",
                 row.bench,
                 row.log_size,
                 row.terms,
                 row.entries,
-                row.restrict_s,
+                row.prep_s,
                 row.prove_s,
                 row.verify_s,
-                row.ns_per_term(),
+                row.ns_per_term()
+                    .map_or("-".to_string(), |v| format!("{v:.2}")),
                 row.ns_per_entry()
                     .map_or("-".to_string(), |v| format!("{v:.2}")),
                 row.proof_len,
@@ -576,19 +699,20 @@ fn bench(sizes: &[u32], only: &[String], csv: Option<PathBuf>) -> anyhow::Result
     }
     if let Some(path) = csv {
         let mut out = String::from(
-            "bench,log_size,terms,entries,restrict_s,prove_s,verify_s,ns_per_term,ns_per_entry,proof_len,threads,peak_mb\n",
+            "bench,log_size,terms,entries,prep_s,prove_s,verify_s,ns_per_term,ns_per_entry,proof_len,threads,peak_mb\n",
         );
         for (row, peak) in &rows {
             out.push_str(&format!(
-                "{},{},{},{},{:.4},{:.4},{:.5},{:.2},{},{},{},{}\n",
+                "{},{},{},{},{:.4},{:.4},{:.5},{},{},{},{},{}\n",
                 row.bench,
                 row.log_size,
                 row.terms,
                 row.entries,
-                row.restrict_s,
+                row.prep_s,
                 row.prove_s,
                 row.verify_s,
-                row.ns_per_term(),
+                row.ns_per_term()
+                    .map_or(String::new(), |v| format!("{v:.2}")),
                 row.ns_per_entry()
                     .map_or(String::new(), |v| format!("{v:.2}")),
                 row.proof_len,

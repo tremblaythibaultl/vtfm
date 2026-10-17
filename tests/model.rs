@@ -71,7 +71,7 @@ fn small_case_v2_is_bit_identical() {
 fn check_evaluation_runs(dir: &Path, config_name: &str) {
     let params = Params::load(&dir.join("params.safetensors")).unwrap();
     assert_eq!(params.config_name, config_name);
-    let runs: Vec<(String, PathBuf)> = run_files(&dir)
+    let runs: Vec<(String, PathBuf)> = run_files(dir)
         .unwrap()
         .into_iter()
         .filter(|(name, _)| name != SMALL_CASE)

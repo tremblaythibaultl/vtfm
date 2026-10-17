@@ -1,0 +1,821 @@
+//! One LogUp instance (plan, Section 3.2): the lookups of several sites into one
+//! table, proven by the logarithmic-derivative identity
+//! `Σ_l Σ_x mask_l(x) / (α − s_l(x)) = Σ_j μ_j / (α − t_j)` at a challenge `α`.
+//! A looked-up tuple `(v_0, …, v_k)` of public scales `c_i` and tensors `v_i` is
+//! compressed as `s = Σ_i β^i c_i v_i` and a row of the table as
+//! `t_j = index_j + Σ_{i ≥ 1} β^i T_i[j]` for a second challenge `β`, so that a pair
+//! lookup is `s = in + β · out` against `t = j + β · T[j]`.
+//!
+//! Each side of the identity is a fraction tree of `sumcheck::fraction`, one tree
+//! per site over the variables of its layout and one over the rows of the table,
+//! so that no site is padded to another's size. The numerators of a site are its
+//! mask, which is 0 on the padded positions and which the verifier evaluates in
+//! closed form; the numerators of the table are the multiplicities. The trees are
+//! proven one after the other: the prover sends the root of a tree and reduces it
+//! from the root to the leaves before it builds the next, and the verifier checks
+//! the identity on the roots at the end. A root sent after the challenges of an
+//! earlier tree is no freer for it, since its own reduction, whose challenges
+//! follow it, binds it to its leaves. At the leaves the verifier
+//! checks the numerator of a site against the mask and each denominator against the
+//! values of the tuple columns at the leaf point, which the proof carries. The
+//! reduction returns a claim on every tuple column, one on the multiplicities and
+//! one on every value column of the table; the index column is evaluated by the
+//! verifier.
+//!
+//! The challenges `α` and `β` are sampled from the transcript after the shape of
+//! the instance, so the caller must observe the commitments to the looked-up
+//! columns and to the multiplicities before it calls the prover or the verifier.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use p3_challenger::fs::TranscriptField;
+use p3_field::{ExtensionField, Field, PrimeField64};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use super::table::{MULT, Table, TableShape};
+use super::{LogupError, Reduced, Result};
+use crate::poly::{Layout, Tensor};
+use crate::sumcheck::fraction::{self, FractionProof, FractionShape, FractionTree};
+use crate::sumcheck::{Claim, Transcript};
+
+/// The lookups of one site: the table, the layout of the looked-up tensors and the
+/// tuple columns, each a named tensor with a public scale. The first column is
+/// looked up against the index of the table, the others against its value columns
+/// in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookupShape<F> {
+    site: String,
+    chunk: usize,
+    table: String,
+    layout: Layout,
+    columns: Vec<(String, F)>,
+}
+
+impl<F: Field> LookupShape<F> {
+    pub fn new(site: &str, table: &str, layout: &Layout, columns: &[(&str, F)]) -> Self {
+        Self {
+            site: site.to_string(),
+            chunk: 0,
+            table: table.to_string(),
+            layout: layout.clone(),
+            columns: columns.iter().map(|&(n, c)| (n.to_string(), c)).collect(),
+        }
+    }
+
+    /// The same lookups in chunk `chunk` of the proof (plan, Section 3.6).
+    pub fn in_chunk(mut self, chunk: usize) -> Self {
+        self.chunk = chunk;
+        self
+    }
+
+    pub fn site(&self) -> &str {
+        &self.site
+    }
+
+    pub fn chunk(&self) -> usize {
+        self.chunk
+    }
+
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn columns(&self) -> &[(String, F)] {
+        &self.columns
+    }
+
+    /// The real positions, i.e. the lookups made.
+    pub fn len(&self) -> usize {
+        self.layout.real_sizes().iter().product()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn fraction_shape(&self) -> FractionShape {
+        FractionShape::new(
+            self.layout.num_variables(),
+            &format!("{}/logup.mask", self.site),
+            &format!("{}/logup.q", self.site),
+        )
+    }
+
+    fn describe(&self) -> String {
+        let cols: Vec<String> = self
+            .columns
+            .iter()
+            .map(|(n, c)| format!("{c}*{n}"))
+            .collect();
+        format!(
+            "{}#{}:{}({})",
+            self.site,
+            self.chunk,
+            self.layout.describe(),
+            cols.join(",")
+        )
+    }
+}
+
+/// The sites of one instance and their table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceShape<F> {
+    name: String,
+    table: TableShape,
+    lookups: Vec<LookupShape<F>>,
+}
+
+impl<F: Field> InstanceShape<F> {
+    pub fn new(name: &str, table: &TableShape, lookups: Vec<LookupShape<F>>) -> Result<Self> {
+        for l in &lookups {
+            if l.table != table.name() {
+                return Err(LogupError::Shape(format!(
+                    "{} looks up {} in an instance of {}",
+                    l.site,
+                    l.table,
+                    table.name()
+                )));
+            }
+            if l.columns.len() != table.width() {
+                return Err(LogupError::Shape(format!(
+                    "{} has {} columns for rows of {} entries in {}",
+                    l.site,
+                    l.columns.len(),
+                    table.width(),
+                    table.name()
+                )));
+            }
+        }
+        Ok(Self {
+            name: name.to_string(),
+            table: table.clone(),
+            lookups,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn table(&self) -> &TableShape {
+        &self.table
+    }
+
+    pub fn lookups(&self) -> &[LookupShape<F>] {
+        &self.lookups
+    }
+
+    /// The name of the multiplicity tensor, over one axis `row` of the padded table.
+    pub fn multiplicity_name(&self) -> String {
+        format!("{}/{MULT}", self.name)
+    }
+
+    /// Lookups made, summed over the sites.
+    pub fn num_lookups(&self) -> usize {
+        self.lookups.iter().map(LookupShape::len).sum()
+    }
+
+    fn fraction_shape(&self) -> FractionShape {
+        FractionShape::new(
+            self.table.num_variables(),
+            &self.multiplicity_name(),
+            &format!("{}/logup.q", self.name),
+        )
+    }
+
+    /// One line which binds the instance in a transcript.
+    pub fn describe(&self) -> String {
+        let sites: Vec<String> = self.lookups.iter().map(|l| l.describe()).collect();
+        format!(
+            "logup {} on {}: {}",
+            self.name,
+            self.table.describe(),
+            sites.join("; ")
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InstanceProof<F, EF> {
+    /// The roots `(p, q)` of the trees of the sites, then of the table.
+    roots: Vec<[EF; 2]>,
+    trees: Vec<FractionProof<F, EF>>,
+    /// The tuple columns of each site at its leaf point, then the value columns of
+    /// the table at its leaf point.
+    values: Vec<Vec<EF>>,
+}
+
+impl<F, EF> InstanceProof<F, EF> {
+    /// Extension elements the proof carries.
+    pub fn len(&self) -> usize {
+        2 * self.roots.len()
+            + self.trees.iter().map(FractionProof::len).sum::<usize>()
+            + self.values.iter().map(Vec::len).sum::<usize>()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+}
+
+/// The claims an instance reduces to: on the tuple columns of each site, on the
+/// multiplicities and on the value columns of the table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceClaims<EF> {
+    pub lookups: Vec<Vec<Claim<EF>>>,
+    pub multiplicity: Claim<EF>,
+    pub table: Vec<Claim<EF>>,
+}
+
+/// The tensors of a site against its shape.
+fn check_columns<F: Field>(shape: &LookupShape<F>, columns: &[&Tensor<F>]) -> Result<()> {
+    if columns.len() != shape.columns.len() {
+        return Err(LogupError::Shape(format!(
+            "{} tensors for the {} columns of {}",
+            columns.len(),
+            shape.columns.len(),
+            shape.site
+        )));
+    }
+    for (t, (name, _)) in columns.iter().zip(&shape.columns) {
+        if t.layout() != &shape.layout {
+            return Err(LogupError::Shape(format!(
+                "{name} has layout {}, the site {} {}",
+                t.layout().describe(),
+                shape.site,
+                shape.layout.describe()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_witness<F: Field>(
+    shape: &InstanceShape<F>,
+    table: &Table<F>,
+    columns: &[Vec<&Tensor<F>>],
+) -> Result<()> {
+    if table.shape() != &shape.table {
+        return Err(LogupError::Shape(format!(
+            "table {} for an instance of {}",
+            table.shape().describe(),
+            shape.table.describe()
+        )));
+    }
+    if columns.len() != shape.lookups.len() {
+        return Err(LogupError::Shape(format!(
+            "{} sites of tensors for {} sites",
+            columns.len(),
+            shape.lookups.len()
+        )));
+    }
+    for (l, cols) in shape.lookups.iter().zip(columns) {
+        check_columns(l, cols)?;
+    }
+    Ok(())
+}
+
+/// The multiplicity of every padded row of the table: how many real positions of
+/// the sites look it up. A tuple which is not a row of the table has no honest
+/// multiplicity and is an error.
+pub fn multiplicities<F: PrimeField64>(
+    shape: &InstanceShape<F>,
+    table: &Table<F>,
+    columns: &[Vec<&Tensor<F>>],
+) -> Result<Vec<F>> {
+    check_witness(shape, table, columns)?;
+    let counts: Vec<AtomicU64> = (0..shape.table.padded_size())
+        .map(|_| AtomicU64::new(0))
+        .collect();
+    for (l, cols) in shape.lookups.iter().zip(columns) {
+        let mask = l.layout.mask_table::<F>();
+        mask.par_iter()
+            .enumerate()
+            .with_min_len(1 << 12)
+            .try_for_each_init(
+                || vec![F::ZERO; l.columns.len()],
+                |tuple, (x, &real)| {
+                    if real.is_zero() {
+                        return Ok(());
+                    }
+                    for ((v, t), &(_, c)) in tuple.iter_mut().zip(cols).zip(&l.columns) {
+                        *v = t.evals()[x] * c;
+                    }
+                    match table.row_of(tuple) {
+                        Some(j) => {
+                            counts[j].fetch_add(1, Ordering::Relaxed);
+                            Ok(())
+                        }
+                        None => Err(LogupError::Outside(format!(
+                            "{} at position {x}: {tuple:?} is not a row of {}",
+                            l.site,
+                            shape.table.name()
+                        ))),
+                    }
+                },
+            )?;
+    }
+    Ok(counts
+        .into_iter()
+        .map(|c| F::from_u64(c.into_inner()))
+        .collect())
+}
+
+/// `[c_0, β c_1, β² c_2, …]`: the coefficients of a compressed tuple.
+fn coefficients<F: Field, EF: ExtensionField<F>>(scales: &[F], beta: EF) -> Vec<EF> {
+    let mut power = EF::ONE;
+    scales
+        .iter()
+        .map(|&c| {
+            let out = power * c;
+            power *= beta;
+            out
+        })
+        .collect()
+}
+
+/// The leaves of a site: the mask over `α − s`.
+fn site_leaves<F: Field, EF: ExtensionField<F>>(
+    shape: &LookupShape<F>,
+    columns: &[&Tensor<F>],
+    alpha: EF,
+    beta: EF,
+) -> (Vec<EF>, Vec<EF>) {
+    let scales: Vec<F> = shape.columns.iter().map(|&(_, c)| c).collect();
+    let coeffs = coefficients(&scales, beta);
+    let p = shape
+        .layout
+        .mask_table::<F>()
+        .into_par_iter()
+        .map(EF::from)
+        .collect();
+    let q = (0..shape.layout.len())
+        .into_par_iter()
+        .map(|x| {
+            let s: EF = columns
+                .iter()
+                .zip(&coeffs)
+                .map(|(t, &c)| c * t.evals()[x])
+                .sum();
+            alpha - s
+        })
+        .collect();
+    (p, q)
+}
+
+/// The leaves of the table: the multiplicities over `α − t`.
+fn table_leaves<F: PrimeField64, EF: ExtensionField<F>>(
+    table: &Table<F>,
+    multiplicities: &[F],
+    alpha: EF,
+    beta: EF,
+) -> (Vec<EF>, Vec<EF>) {
+    let shape = table.shape();
+    let index = shape.index_table::<F>();
+    let coeffs = coefficients(&vec![F::ONE; shape.width()], beta);
+    let p = multiplicities.par_iter().map(|&m| EF::from(m)).collect();
+    let q = (0..shape.padded_size())
+        .into_par_iter()
+        .map(|j| {
+            let t: EF = (1..shape.width())
+                .map(|c| coeffs[c] * table.column(c - 1)[j])
+                .sum::<EF>()
+                + index[j];
+            alpha - t
+        })
+        .collect();
+    (p, q)
+}
+
+fn sample_challenges<F, EF, T>(shape: &InstanceShape<F>, t: &mut T) -> (EF, EF)
+where
+    F: TranscriptField,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
+    t.observe_label(shape.describe().as_bytes());
+    let alpha = t.sample_ext();
+    let beta = t.sample_ext();
+    (alpha, beta)
+}
+
+/// `Σ_l p_l / q_l = p_T / q_T` on the roots, with every denominator nonzero.
+fn check_roots<EF: Field>(roots: &[[EF; 2]]) -> Result<()> {
+    let (table, sites) = roots.split_last().expect("the table's root at least");
+    if roots.iter().any(|&[_, q]| q.is_zero()) {
+        return Err(LogupError::Rejected(
+            "a root with a zero denominator".into(),
+        ));
+    }
+    let lhs: EF = sites.iter().map(|&[p, q]| p * q.inverse()).sum();
+    if lhs * table[1] != table[0] {
+        return Err(LogupError::Rejected(
+            "the looked-up fractions do not sum to the table's".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn prove<F, EF, T>(
+    shape: &InstanceShape<F>,
+    table: &Table<F>,
+    columns: &[Vec<&Tensor<F>>],
+    multiplicities: &[F],
+    t: &mut T,
+) -> Reduced<InstanceProof<F, EF>, InstanceClaims<EF>>
+where
+    F: TranscriptField + PrimeField64,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
+    check_witness(shape, table, columns)?;
+    if multiplicities.len() != shape.table.padded_size() {
+        return Err(LogupError::Shape(format!(
+            "{} multiplicities for a table of {} padded rows",
+            multiplicities.len(),
+            shape.table.padded_size()
+        )));
+    }
+    let (alpha, beta) = sample_challenges(shape, t);
+    // One tree at a time: built, its root observed, reduced and dropped, so that the
+    // prover holds the largest tree of the instance and not their sum.
+    let mut roots = Vec::with_capacity(shape.lookups.len() + 1);
+    let mut proofs = Vec::with_capacity(shape.lookups.len() + 1);
+    let mut values = Vec::with_capacity(shape.lookups.len() + 1);
+    let mut lookups = Vec::with_capacity(shape.lookups.len());
+    for (l, cols) in shape.lookups.iter().zip(columns) {
+        let (p, q) = site_leaves(l, cols, alpha, beta);
+        let tree = FractionTree::new(p, q);
+        let (p, q) = tree.root();
+        t.observe_exts(&[p, q]);
+        let fs = l.fraction_shape();
+        let (proof, leaves) = fraction::prove(&fs, &tree, &fs.root_claims(p, q), t)?;
+        drop(tree);
+        let point = &leaves[1].point;
+        let v: Vec<EF> = cols.iter().map(|c| c.eval(point)).collect();
+        t.observe_exts(&v);
+        lookups.push(
+            l.columns
+                .iter()
+                .zip(&v)
+                .map(|((name, _), &v)| Claim::new(name, point.clone(), v))
+                .collect(),
+        );
+        roots.push([p, q]);
+        proofs.push(proof);
+        values.push(v);
+    }
+    let (p, q) = table_leaves(table, multiplicities, alpha, beta);
+    let tree = FractionTree::new(p, q);
+    let (p, q) = tree.root();
+    t.observe_exts(&[p, q]);
+    let fs = shape.fraction_shape();
+    let (proof, [mult, leaf_q]) = fraction::prove(&fs, &tree, &fs.root_claims(p, q), t)?;
+    drop(tree);
+    roots.push([p, q]);
+    let v: Vec<EF> = (0..shape.table.width() - 1)
+        .map(|c| table.column_eval(c, &leaf_q.point))
+        .collect();
+    t.observe_exts(&v);
+    let table_claims = shape
+        .table
+        .column_names()
+        .iter()
+        .zip(&v)
+        .map(|(name, &v)| Claim::new(name, leaf_q.point.clone(), v))
+        .collect();
+    proofs.push(proof);
+    values.push(v);
+    Ok((
+        InstanceProof {
+            roots,
+            trees: proofs,
+            values,
+        },
+        InstanceClaims {
+            lookups,
+            multiplicity: mult,
+            table: table_claims,
+        },
+    ))
+}
+
+pub fn verify<F, EF, T>(
+    shape: &InstanceShape<F>,
+    proof: &InstanceProof<F, EF>,
+    t: &mut T,
+) -> Result<InstanceClaims<EF>>
+where
+    F: TranscriptField + PrimeField64,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
+    let trees = shape.lookups.len() + 1;
+    if proof.roots.len() != trees || proof.trees.len() != trees || proof.values.len() != trees {
+        return Err(LogupError::Rejected(format!(
+            "a proof of {} roots, {} trees and {} value sets for {trees} trees",
+            proof.roots.len(),
+            proof.trees.len(),
+            proof.values.len()
+        )));
+    }
+    let (alpha, beta) = sample_challenges(shape, t);
+    let mut lookups = Vec::with_capacity(shape.lookups.len());
+    for (i, l) in shape.lookups.iter().enumerate() {
+        let fs = l.fraction_shape();
+        let root = proof.roots[i];
+        t.observe_exts(&root);
+        let [p, q] = fraction::verify(&fs, &fs.root_claims(root[0], root[1]), &proof.trees[i], t)?;
+        let v = &proof.values[i];
+        if v.len() != l.columns.len() {
+            return Err(LogupError::Rejected(format!(
+                "{} values for the {} columns of {}",
+                v.len(),
+                l.columns.len(),
+                l.site
+            )));
+        }
+        if p.value != l.layout.mask_eval(&p.point) {
+            return Err(LogupError::Rejected(format!(
+                "{}: the numerators are not the mask",
+                l.site
+            )));
+        }
+        let scales: Vec<F> = l.columns.iter().map(|&(_, c)| c).collect();
+        let s: EF = coefficients(&scales, beta)
+            .iter()
+            .zip(v)
+            .map(|(&c, &v)| c * v)
+            .sum();
+        if q.value != alpha - s {
+            return Err(LogupError::Rejected(format!(
+                "{}: the denominators are not α minus the compressed tuple",
+                l.site
+            )));
+        }
+        t.observe_exts(v);
+        lookups.push(
+            l.columns
+                .iter()
+                .zip(v)
+                .map(|((name, _), &v)| Claim::new(name, q.point.clone(), v))
+                .collect(),
+        );
+    }
+    let fs = shape.fraction_shape();
+    let root = proof.roots[trees - 1];
+    t.observe_exts(&root);
+    let [mult, q] = fraction::verify(
+        &fs,
+        &fs.root_claims(root[0], root[1]),
+        &proof.trees[trees - 1],
+        t,
+    )?;
+    let v = &proof.values[trees - 1];
+    if v.len() != shape.table.width() - 1 {
+        return Err(LogupError::Rejected(format!(
+            "{} values for the {} value columns of {}",
+            v.len(),
+            shape.table.width() - 1,
+            shape.table.name()
+        )));
+    }
+    let coeffs = coefficients(&vec![F::ONE; shape.table.width()], beta);
+    let row: EF = shape.table.index_eval(&q.point)
+        + coeffs[1..].iter().zip(v).map(|(&c, &v)| c * v).sum::<EF>();
+    if q.value != alpha - row {
+        return Err(LogupError::Rejected(format!(
+            "{}: the denominators are not α minus the compressed row",
+            shape.table.name()
+        )));
+    }
+    t.observe_exts(v);
+    // Each root is bound to its leaves by its own reduction, whose challenges follow
+    // it, so the identity is checked once every tree is reduced.
+    check_roots(&proof.roots)?;
+    let table = shape
+        .table
+        .column_names()
+        .iter()
+        .zip(v)
+        .map(|(name, &v)| Claim::new(name, q.point.clone(), v))
+        .collect();
+    Ok(InstanceClaims {
+        lookups,
+        multiplicity: mult,
+        table,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use p3_field::PrimeCharacteristicRing;
+    use rand::rngs::SmallRng;
+    use rand::{RngExt, SeedableRng};
+
+    use super::*;
+    use crate::poly::{EF, F, embed};
+    use crate::sumcheck::new_transcript;
+
+    /// A pair table of 13 rows at offset −3, and the pair columns of two sites, of
+    /// layouts (5, 3) and (7), with random rows.
+    struct Case {
+        table: Table<F>,
+        shape: InstanceShape<F>,
+        sites: Vec<[Tensor<F>; 2]>,
+    }
+
+    fn case(seed: u64) -> Case {
+        let mut rng = SmallRng::seed_from_u64(seed);
+        let values: Vec<i64> = (0..13).map(|_| rng.random_range(-1000..1000)).collect();
+        let table = Table::new("pair", 13, -3, &[("out", &values)]).unwrap();
+        let layouts = [
+            Layout::new(&[("token", 5), ("lane", 3)]).unwrap(),
+            Layout::new(&[("x", 7)]).unwrap(),
+        ];
+        let mut sites = Vec::new();
+        let mut lookups = Vec::new();
+        for (i, layout) in layouts.iter().enumerate() {
+            let n: usize = layout.real_sizes().iter().product();
+            let rows: Vec<usize> = (0..n).map(|_| rng.random_range(0..13)).collect();
+            let ins: Vec<F> = rows.iter().map(|&j| embed(j as i64 - 3)).collect();
+            let outs: Vec<F> = rows.iter().map(|&j| embed(values[j])).collect();
+            let (a, b) = (format!("in{i}"), format!("out{i}"));
+            lookups.push(LookupShape::new(
+                &format!("site{i}"),
+                "pair",
+                layout,
+                &[(&a, F::ONE), (&b, F::ONE)],
+            ));
+            sites.push([
+                Tensor::from_values(layout.clone(), &ins).unwrap(),
+                Tensor::from_values(layout.clone(), &outs).unwrap(),
+            ]);
+        }
+        let shape = InstanceShape::new("pair", table.shape(), lookups).unwrap();
+        Case {
+            table,
+            shape,
+            sites,
+        }
+    }
+
+    fn columns(sites: &[[Tensor<F>; 2]]) -> Vec<Vec<&Tensor<F>>> {
+        sites.iter().map(|s| s.iter().collect()).collect()
+    }
+
+    fn run(
+        c: &Case,
+        sites: &[[Tensor<F>; 2]],
+        mult: &[F],
+    ) -> (
+        InstanceProof<F, EF>,
+        InstanceClaims<EF>,
+        Result<InstanceClaims<EF>>,
+    ) {
+        let mut tp = new_transcript(b"logup");
+        let (proof, claims) =
+            prove::<F, EF, _>(&c.shape, &c.table, &columns(sites), mult, &mut tp).unwrap();
+        let mut tv = new_transcript(b"logup");
+        let verified = verify(&c.shape, &proof, &mut tv);
+        (proof, claims, verified)
+    }
+
+    /// Completeness, the naive check of every claim, and the rejection of a wrong
+    /// output, a wrong multiplicity, an input outside the table and a tampered root
+    /// and value of the proof.
+    #[test]
+    fn pair_lookups() {
+        let c = case(7);
+        let mult = multiplicities(&c.shape, &c.table, &columns(&c.sites)).unwrap();
+        let total: u64 = mult.iter().map(|m| m.as_canonical_u64()).sum();
+        assert_eq!(total, 5 * 3 + 7);
+        let mut tp = new_transcript(b"logup");
+        let (proof, claims) =
+            prove::<F, EF, _>(&c.shape, &c.table, &columns(&c.sites), &mult, &mut tp).unwrap();
+        let mut tv = new_transcript(b"logup");
+        assert_eq!(verify(&c.shape, &proof, &mut tv).unwrap(), claims);
+        assert_eq!(
+            Transcript::<F, EF>::sample_ext(&mut tp),
+            Transcript::<F, EF>::sample_ext(&mut tv)
+        );
+        for (site, cl) in c.sites.iter().zip(&claims.lookups) {
+            for (t, claim) in site.iter().zip(cl) {
+                assert_eq!(claim.value, t.eval_naive(&claim.point), "{}", claim.tensor);
+            }
+        }
+        assert_eq!(claims.lookups[1][1].tensor, "out1");
+        let rows = Layout::new(&[("row", 16)]).unwrap();
+        let m = Tensor::new(rows, mult.clone()).unwrap();
+        assert_eq!(claims.multiplicity.tensor, "pair/mult");
+        assert_eq!(
+            claims.multiplicity.value,
+            m.eval_naive(&claims.multiplicity.point)
+        );
+        assert_eq!(claims.table[0].tensor, "pair/out");
+        assert_eq!(
+            claims.table[0].value,
+            c.table.column_tensor(0).eval_naive(&claims.table[0].point)
+        );
+
+        // An output which is not the table's at its index.
+        let mut bad = c.sites.clone();
+        bad[0][1].evals_mut()[4] += F::ONE;
+        assert!(multiplicities(&c.shape, &c.table, &columns(&bad)).is_err());
+        assert!(matches!(
+            run(&c, &bad, &mult).2,
+            Err(LogupError::Rejected(_))
+        ));
+        // One multiplicity off by one.
+        let mut m = mult.clone();
+        m[2] += F::ONE;
+        assert!(run(&c, &c.sites, &m).2.is_err());
+        // An index past the last row with the last row's output: neither a row nor
+        // a padded row, which repeat the last index too. The prover keeps the honest
+        // multiplicities, its best choice, since no multiplicity fits the identity.
+        let mut bad = c.sites.clone();
+        bad[1][0].evals_mut()[3] = embed(13 - 3);
+        bad[1][1].evals_mut()[3] = c.table.column(0)[12];
+        assert!(matches!(
+            multiplicities(&c.shape, &c.table, &columns(&bad)),
+            Err(LogupError::Outside(_))
+        ));
+        assert!(run(&c, &bad, &mult).2.is_err());
+        // A tampered root and a tampered value.
+        let (mut proof, _, _) = run(&c, &c.sites, &mult);
+        proof.roots[1][0] += EF::ONE;
+        assert!(verify(&c.shape, &proof, &mut new_transcript(b"logup")).is_err());
+        let (mut proof, _, _) = run(&c, &c.sites, &mult);
+        proof.values[0][1] += EF::ONE;
+        assert!(verify(&c.shape, &proof, &mut new_transcript(b"logup")).is_err());
+        let (mut proof, _, _) = run(&c, &c.sites, &mult);
+        proof.values[2][0] += EF::ONE;
+        assert!(verify(&c.shape, &proof, &mut new_transcript(b"logup")).is_err());
+    }
+
+    /// The padding of both sides: a padded position of a site is not looked up,
+    /// whatever it holds, and a multiplicity moved from the last row to a padded
+    /// row, which repeats it, looks up the same tuples.
+    #[test]
+    fn padding_is_inert() {
+        let c = case(8);
+        let mult = multiplicities(&c.shape, &c.table, &columns(&c.sites)).unwrap();
+        let mut sites = c.sites.clone();
+        // Position (0, 3) of the (5, 3) layout padded to (8, 4).
+        sites[0][0].evals_mut()[3] = F::from_u64(123_456);
+        assert!(multiplicities(&c.shape, &c.table, &columns(&sites)).is_ok());
+        assert!(run(&c, &sites, &mult).2.is_ok());
+        // Look the last row up at least once.
+        let mut sites = c.sites.clone();
+        sites[1][0].evals_mut()[0] = embed(12 - 3);
+        sites[1][1].evals_mut()[0] = c.table.column(0)[12];
+        let mut m = multiplicities(&c.shape, &c.table, &columns(&sites)).unwrap();
+        m[12] -= F::ONE;
+        m[15] += F::ONE;
+        assert!(run(&c, &sites, &m).2.is_ok());
+    }
+
+    /// The attack repeat-padding prevents: a prover which looks up `(size + offset, 0)`,
+    /// the row a zero-padded table would hold at its first padded row, and puts the
+    /// multiplicity of that lookup on the padded row 13. The padded rows are
+    /// `(9, T[12])`, and the verifier rejects.
+    #[test]
+    fn zero_row_is_not_in_the_padding() {
+        let c = case(10);
+        let mut m = multiplicities(&c.shape, &c.table, &columns(&c.sites)).unwrap();
+        let j = (crate::poly::unembed(c.sites[1][0].evals()[0]).unwrap() + 3) as usize;
+        let mut sites = c.sites.clone();
+        sites[1][0].evals_mut()[0] = embed(13 - 3);
+        sites[1][1].evals_mut()[0] = F::ZERO;
+        assert!(matches!(
+            multiplicities(&c.shape, &c.table, &columns(&sites)),
+            Err(LogupError::Outside(_))
+        ));
+        m[j] -= F::ONE;
+        m[13] += F::ONE;
+        assert!(matches!(
+            run(&c, &sites, &m).2,
+            Err(LogupError::Rejected(_))
+        ));
+    }
+
+    /// A tuple of the wrong width, a site on another table and tensors of another
+    /// layout are refused before any round.
+    #[test]
+    fn shapes() {
+        let c = case(9);
+        let layout = Layout::new(&[("x", 4)]).unwrap();
+        let one = LookupShape::new("s", "pair", &layout, &[("a", F::ONE)]);
+        assert!(InstanceShape::new("pair", c.table.shape(), vec![one]).is_err());
+        let other = LookupShape::new("s", "gelu", &layout, &[("a", F::ONE), ("b", F::ONE)]);
+        assert!(InstanceShape::new("pair", c.table.shape(), vec![other]).is_err());
+        let mut sites = c.sites.clone();
+        sites.swap(0, 1);
+        assert!(multiplicities(&c.shape, &c.table, &columns(&sites)).is_err());
+    }
+}
