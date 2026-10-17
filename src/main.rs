@@ -1,13 +1,21 @@
-//! Command-line tools of zktfm. At M1: `check-export` and `check-model`.
+//! Command-line tools of zktfm. At M2: `check-export`, `check-model` and `bench`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
+use rand::rngs::SmallRng;
+use rand::{RngExt, SeedableRng};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
 use zktfm::model::{Params, Run, SiteStats, check_one_shot, check_rows, check_run};
+use zktfm::poly::{EF, F, Layout, Tensor, embed};
+use zktfm::sumcheck::matmul::{self, MatmulShape, Operand, Restricted};
+use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
+use zktfm::sumcheck::{Claim, new_transcript};
 
 #[derive(Parser)]
 #[command(name = "zktfm", about = "Proofs of integer TabPFN v2 inference")]
@@ -37,6 +45,20 @@ enum Command {
         #[arg(long)]
         widths: Option<PathBuf>,
     },
+    /// Time the sumcheck drivers at 2^n terms: the zero-check of a rescale, the
+    /// batched matrix product (its restriction and its sumcheck) and the sumcheck
+    /// step alone, in the base field with extension challenges.
+    Bench {
+        /// log2 of the sizes, comma-separated.
+        #[arg(long, value_delimiter = ',', default_values_t = vec![20u32, 23, 26])]
+        sizes: Vec<u32>,
+        /// Benchmarks to run among zerocheck, matmul, matmul-sumcheck; default all.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Write the table as CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -46,6 +68,7 @@ fn main() -> anyhow::Result<()> {
         Command::CheckModel { dir, run, widths } => {
             check_model(dir.unwrap_or_else(default_export_dir), run, widths)
         }
+        Command::Bench { sizes, only, csv } => bench(&sizes, &only, csv),
     }
 }
 
@@ -310,5 +333,275 @@ fn write_csv(path: &Path, table: &[ClassRow]) -> anyhow::Result<()> {
         out.push('\n');
     }
     std::fs::write(path, out)?;
+    Ok(())
+}
+
+/// One benchmark run.
+struct BenchRow {
+    bench: &'static str,
+    log_size: u32,
+    /// Terms of the sumcheck: hypercube points of the zero-check, (instance, k)
+    /// pairs of the matrix product.
+    terms: usize,
+    /// Entries of A and B the restriction touches, for the matrix product.
+    entries: usize,
+    restrict_s: f64,
+    prove_s: f64,
+    verify_s: f64,
+    /// Extension elements of the proof.
+    proof_len: usize,
+}
+
+impl BenchRow {
+    fn ns_per_term(&self) -> f64 {
+        self.prove_s * 1e9 / self.terms as f64
+    }
+
+    fn ns_per_entry(&self) -> Option<f64> {
+        (self.entries > 0).then(|| self.restrict_s * 1e9 / self.entries as f64)
+    }
+}
+
+fn ext(rng: &mut SmallRng) -> EF {
+    EF::from_basis_coefficients_fn(|_| rng.random::<F>())
+}
+
+fn point(rng: &mut SmallRng, n: usize) -> Vec<EF> {
+    (0..n).map(|_| ext(rng)).collect()
+}
+
+/// Peak resident set size in MB, from `/proc` where there is one.
+fn peak_rss_mb() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let kb: f64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024.0)
+}
+
+/// The zero-check of `acc − 2^12 q − r` on 2^n values.
+fn bench_zerocheck(rng: &mut SmallRng, n: u32) -> anyhow::Result<BenchRow> {
+    let len = 1usize << n;
+    let layout = Layout::new(&[("x", len)])?;
+    let q: Vec<F> = (0..len)
+        .map(|_| embed(rng.random_range(-(1i64 << 20)..1 << 20)))
+        .collect();
+    let r: Vec<F> = (0..len)
+        .map(|_| embed(rng.random_range(0..1i64 << 12)))
+        .collect();
+    let acc: Vec<F> = q
+        .iter()
+        .zip(&r)
+        .map(|(&q, &r)| q * F::from_u64(1 << 12) + r)
+        .collect();
+    let acc = Tensor::new(layout.clone(), acc)?;
+    let q = Tensor::new(layout.clone(), q)?;
+    let r = Tensor::new(layout.clone(), r)?;
+    let shape = ZeroCheckShape::new(
+        &layout,
+        &[
+            ("acc", F::ONE),
+            ("q", -F::from_u64(1 << 12)),
+            ("r", F::NEG_ONE),
+        ],
+    )?;
+    let mut tp = new_transcript(b"bench");
+    let start = Instant::now();
+    let (proof, claims) = zerocheck::prove::<F, EF, _>(&shape, &[&acc, &q, &r], &mut tp)?;
+    let prove_s = start.elapsed().as_secs_f64();
+    let mut tv = new_transcript(b"bench");
+    let start = Instant::now();
+    let verified = zerocheck::verify(&shape, &proof, &mut tv)?;
+    let verify_s = start.elapsed().as_secs_f64();
+    anyhow::ensure!(verified == claims, "the verifier returned other claims");
+    Ok(BenchRow {
+        bench: "zerocheck",
+        log_size: n,
+        terms: len,
+        entries: 0,
+        restrict_s: 0.0,
+        prove_s,
+        verify_s,
+        proof_len: proof.len(),
+    })
+}
+
+/// The batched product `A · Bᵀ` of 8 instances with `|A| + |B| = 2^n`: `A` and `B`
+/// are `(8, t, k)` with `t · k = 2^(n − 4)`, `k ≥ t`.
+fn bench_matmul(rng: &mut SmallRng, n: u32) -> anyhow::Result<BenchRow> {
+    let log_t = (n - 4) / 2;
+    let log_k = n - 4 - log_t;
+    let (t, k) = (1usize << log_t, 1usize << log_k);
+    let layout = Layout::new(&[("head", 8), ("t", t), ("k", k)])?;
+    let random = |rng: &mut SmallRng| -> Vec<F> {
+        (0..8 * t * k)
+            .map(|_| embed(rng.random_range(-(1i64 << 20)..1 << 20)))
+            .collect()
+    };
+    let a = Tensor::new(layout.clone(), random(rng))?;
+    let b = Tensor::new(layout.rename_axis("t", "m")?, random(rng))?;
+    let out = Layout::new(&[("head", 8), ("t", t), ("m", t)])?;
+    let shape = MatmulShape::new(
+        a.layout(),
+        Operand::new("A", Some("head"), "t", "k"),
+        b.layout(),
+        Operand::new("B", Some("head"), "m", "k"),
+        &out,
+    )?;
+    let p = point(rng, out.num_variables());
+    let placeholder = Claim::new("C", p.clone(), EF::ZERO);
+    let start = Instant::now();
+    let restricted = matmul::restrict(&shape, &a, &b, &placeholder)?;
+    let restrict_s = start.elapsed().as_secs_f64();
+    let claim = Claim::new("C", p, restricted.sum());
+    let terms = restricted.a.len();
+    let mut tp = new_transcript(b"bench");
+    let start = Instant::now();
+    let (proof, claims) =
+        matmul::prove_restricted::<F, EF, _>(&shape, restricted, &claim, &mut tp)?;
+    let prove_s = start.elapsed().as_secs_f64();
+    let mut tv = new_transcript(b"bench");
+    let start = Instant::now();
+    let verified = matmul::verify(&shape, &claim, &proof, &mut tv)?;
+    let verify_s = start.elapsed().as_secs_f64();
+    anyhow::ensure!(verified == claims, "the verifier returned other claims");
+    Ok(BenchRow {
+        bench: "matmul",
+        log_size: n,
+        terms,
+        entries: 2 * a.evals().len(),
+        restrict_s,
+        prove_s,
+        verify_s,
+        proof_len: proof.len(),
+    })
+}
+
+/// The sumcheck step of the batched product alone, on restricted tables of
+/// 8 instances and 2^(n − 3) contraction entries: 2^n terms.
+fn bench_matmul_sumcheck(rng: &mut SmallRng, n: u32) -> anyhow::Result<BenchRow> {
+    let k = 1usize << (n - 3);
+    let a_layout = Layout::new(&[("head", 8), ("t", 2), ("k", k)])?;
+    let b_layout = Layout::new(&[("head", 8), ("m", 2), ("k", k)])?;
+    let out = Layout::new(&[("head", 8), ("t", 2), ("m", 2)])?;
+    let shape = MatmulShape::new(
+        &a_layout,
+        Operand::new("A", Some("head"), "t", "k"),
+        &b_layout,
+        Operand::new("B", Some("head"), "m", "k"),
+        &out,
+    )?;
+    let random = |rng: &mut SmallRng| -> Vec<EF> { (0..8 * k).map(|_| ext(rng)).collect() };
+    let restricted = Restricted {
+        a: random(rng),
+        b: random(rng),
+        r_i: point(rng, 3),
+        r_t: point(rng, 1),
+        r_m: point(rng, 1),
+    };
+    let mut p = restricted.r_i.clone();
+    p.extend(&restricted.r_t);
+    p.extend(&restricted.r_m);
+    let claim = Claim::new("C", p, restricted.sum());
+    let mut tp = new_transcript(b"bench");
+    let start = Instant::now();
+    let (proof, claims) =
+        matmul::prove_restricted::<F, EF, _>(&shape, restricted, &claim, &mut tp)?;
+    let prove_s = start.elapsed().as_secs_f64();
+    let mut tv = new_transcript(b"bench");
+    let start = Instant::now();
+    let verified = matmul::verify(&shape, &claim, &proof, &mut tv)?;
+    let verify_s = start.elapsed().as_secs_f64();
+    anyhow::ensure!(verified == claims, "the verifier returned other claims");
+    Ok(BenchRow {
+        bench: "matmul-sumcheck",
+        log_size: n,
+        terms: 8 * k,
+        entries: 0,
+        restrict_s: 0.0,
+        prove_s,
+        verify_s,
+        proof_len: proof.len(),
+    })
+}
+
+fn bench(sizes: &[u32], only: &[String], csv: Option<PathBuf>) -> anyhow::Result<()> {
+    let threads = rayon::current_num_threads();
+    let wanted = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
+    let mut rng = SmallRng::seed_from_u64(2);
+    let mut rows = Vec::new();
+    println!("threads {threads}");
+    println!(
+        "{:<16} {:>4} {:>12} {:>12} {:>10} {:>10} {:>10} {:>10} {:>12} {:>8} {:>8}",
+        "bench",
+        "log",
+        "terms",
+        "entries",
+        "restrict s",
+        "prove s",
+        "verify s",
+        "ns/term",
+        "ns/entry",
+        "proof",
+        "peak MB"
+    );
+    for &n in sizes {
+        anyhow::ensure!((4..=40).contains(&n), "size 2^{n}");
+        for name in ["zerocheck", "matmul", "matmul-sumcheck"] {
+            if !wanted(name) {
+                continue;
+            }
+            let row = match name {
+                "zerocheck" => bench_zerocheck(&mut rng, n)?,
+                "matmul" => bench_matmul(&mut rng, n)?,
+                _ => bench_matmul_sumcheck(&mut rng, n)?,
+            };
+            let peak = peak_rss_mb().map_or("-".to_string(), |m| format!("{m:.0}"));
+            println!(
+                "{:<16} {:>4} {:>12} {:>12} {:>10.4} {:>10.4} {:>10.5} {:>10.2} {:>12} {:>8} {:>8}",
+                row.bench,
+                row.log_size,
+                row.terms,
+                row.entries,
+                row.restrict_s,
+                row.prove_s,
+                row.verify_s,
+                row.ns_per_term(),
+                row.ns_per_entry()
+                    .map_or("-".to_string(), |v| format!("{v:.2}")),
+                row.proof_len,
+                peak
+            );
+            rows.push((row, peak));
+        }
+    }
+    if let Some(path) = csv {
+        let mut out = String::from(
+            "bench,log_size,terms,entries,restrict_s,prove_s,verify_s,ns_per_term,ns_per_entry,proof_len,threads,peak_mb\n",
+        );
+        for (row, peak) in &rows {
+            out.push_str(&format!(
+                "{},{},{},{},{:.4},{:.4},{:.5},{:.2},{},{},{},{}\n",
+                row.bench,
+                row.log_size,
+                row.terms,
+                row.entries,
+                row.restrict_s,
+                row.prove_s,
+                row.verify_s,
+                row.ns_per_term(),
+                row.ns_per_entry()
+                    .map_or(String::new(), |v| format!("{v:.2}")),
+                row.proof_len,
+                threads,
+                if peak == "-" {
+                    String::new()
+                } else {
+                    peak.clone()
+                }
+            ));
+        }
+        std::fs::write(&path, out)?;
+        println!("benchmarks written to {}", path.display());
+    }
     Ok(())
 }

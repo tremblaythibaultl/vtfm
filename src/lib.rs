@@ -2,15 +2,17 @@
 //! LogUp-GKR over Goldilocks. The plan is `docs/plan.md`, the proven semantics and
 //! the export format are `docs/semantics.md`.
 //!
-//! The modules follow Section 6 of the plan, in dependency order. At milestone M1
-//! only `model` has code: it reads the parameters and witnesses exported by the
-//! Python simulation and runs the integer forward pass against them. The others are
-//! placeholders for the milestones which fill them.
+//! The modules follow Section 6 of the plan, in dependency order. At milestone M2,
+//! `model` reads the parameters and witnesses exported by the Python simulation and
+//! runs the integer forward pass against them (`docs/model.md`); `poly` holds tensors
+//! as multilinear polynomials and `sumcheck` the drivers which reduce a claim on the
+//! output of an operation to claims on its inputs (`docs/sumcheck.md`). The others
+//! are placeholders for the milestones which fill them.
 
-/// Tensors as multilinear polynomials: named axes, padding, masks, restriction (M2).
-pub mod poly {}
-/// Sumcheck drivers: Thaler matrix products, zero-checks, fraction, sum and product trees (M2).
-pub mod sumcheck {}
+/// Tensors as multilinear polynomials: named axes, padding, masks, restriction, relabelings.
+pub mod poly;
+/// Sumcheck drivers: the transcript, Thaler matrix products, zero-checks, fraction, sum and product trees, claim batching.
+pub mod sumcheck;
 /// LogUp-GKR lookups: fraction trees, multi-column lookups, multiplicities, range tables (M3).
 pub mod logup {}
 /// Multilinear polynomial commitment trait, trivial commitment and WHIR adapter (M4, M7).

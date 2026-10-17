@@ -1,0 +1,403 @@
+//! The degree-three round provers of the generic-degree driver of `p3-sumcheck`:
+//! the triple product `eq · a · b` with the equality table over a prefix of the
+//! variables, and the fraction layer `eq · (p0 q1 + p1 q0 + λ q0 q1)`. Both bind the
+//! first variable at each round and send `h(0), h(2), h(3)`, the verifier
+//! recovering `h(1)` from the running sum. The tables start in the base field where
+//! the witness allows and move to the extension at the first fold.
+
+use p3_field::{Algebra, ExtensionField, Field};
+use p3_sumcheck::generic_degree::RoundProver;
+use rayon::prelude::*;
+
+use super::log2;
+
+/// Per-variable degree of these round polynomials.
+pub const DEGREE: usize = 3;
+
+/// Entries below which a parallel loop is not split further.
+const MIN_LEN: usize = 1 << 10;
+
+/// `out(x') = (1 − r) · t(0, x') + r · t(1, x')`, the table with its first variable bound.
+pub fn fold_first_var<A, EF>(table: &[A], r: EF) -> Vec<EF>
+where
+    A: Field,
+    EF: Field + Algebra<A>,
+{
+    let half = table.len() / 2;
+    let (lo, hi) = table.split_at(half);
+    lo.par_iter()
+        .zip(hi.par_iter())
+        .with_min_len(MIN_LEN)
+        .map(|(&a0, &a1)| r * (a1 - a0) + a0)
+        .collect()
+}
+
+/// `fold_first_var` in place, keeping the first half of the allocation.
+pub fn fold_first_var_in_place<EF: Field>(table: &mut Vec<EF>, r: EF) {
+    let half = table.len() / 2;
+    let (lo, hi) = table.split_at_mut(half);
+    lo.par_iter_mut()
+        .zip(hi.par_iter())
+        .with_min_len(MIN_LEN)
+        .for_each(|(a0, &a1)| *a0 += r * (a1 - *a0));
+    table.truncate(half);
+}
+
+/// The table over `n − 1` variables with variable `var` fixed to `bit`.
+pub fn fix_var_bit<A: Copy + Send + Sync>(table: &[A], n: usize, var: usize, bit: usize) -> Vec<A> {
+    assert_eq!(table.len(), 1 << n);
+    assert!(var < n && bit < 2);
+    let lo_bits = n - 1 - var;
+    let lo = 1usize << lo_bits;
+    let mut out = vec![table[0]; table.len() / 2];
+    out.par_chunks_mut(lo).enumerate().for_each(|(hi, chunk)| {
+        let src = (hi << (lo_bits + 1)) | (bit << lo_bits);
+        chunk.copy_from_slice(&table[src..src + lo]);
+    });
+    out
+}
+
+/// The point with `value` inserted at position `var`.
+pub fn insert_at<EF: Copy>(point: &[EF], var: usize, value: EF) -> Vec<EF> {
+    let mut out = Vec::with_capacity(point.len() + 1);
+    out.extend_from_slice(&point[..var]);
+    out.push(value);
+    out.extend_from_slice(&point[var..]);
+    out
+}
+
+/// The three values `t(0), t(2), t(3)` of the line through `t(0) = a0`, `t(1) = a1`.
+#[inline]
+fn line<A: Field>(a0: A, a1: A) -> [A; 3] {
+    let d = a1 - a0;
+    let a2 = a1 + d;
+    [a0, a2, a2 + d]
+}
+
+#[inline]
+fn add3<EF: Field>(x: [EF; 3], y: [EF; 3]) -> [EF; 3] {
+    [x[0] + y[0], x[1] + y[1], x[2] + y[2]]
+}
+
+/// `h(X) = Σ_{x'} eq(X, x'_top) · a(X, x') · b(X, x')` at `X = 0, 2, 3`, with `eq`
+/// over the first `eq_vars` variables of the tables, or a scalar when `eq_vars = 0`.
+fn triple_round<A, EF>(eq: &[EF], eq_vars: usize, a: &[A], b: &[A]) -> [EF; 3]
+where
+    A: Field,
+    EF: Field + Algebra<A>,
+{
+    let n = log2(a.len());
+    let half = a.len() / 2;
+    let shift = n - eq_vars;
+    let eq_half = eq.len() / 2;
+    (0..half)
+        .into_par_iter()
+        .with_min_len(MIN_LEN)
+        .fold(
+            || [EF::ZERO; 3],
+            |acc, i| {
+                let av = line(a[i], a[i + half]);
+                let bv = line(b[i], b[i + half]);
+                let ev = if eq_vars == 0 {
+                    [eq[0]; 3]
+                } else {
+                    let j = i >> shift;
+                    line(eq[j], eq[j + eq_half])
+                };
+                add3(
+                    acc,
+                    [
+                        ev[0] * (av[0] * bv[0]),
+                        ev[1] * (av[1] * bv[1]),
+                        ev[2] * (av[2] * bv[2]),
+                    ],
+                )
+            },
+        )
+        .reduce(|| [EF::ZERO; 3], add3)
+}
+
+/// Two tables of the same size, in the base field until the first fold.
+pub enum Pair<F, EF> {
+    Base(Vec<F>, Vec<F>),
+    Ext(Vec<EF>, Vec<EF>),
+}
+
+/// Prover of `Σ_x eq(r, x_top) · a(x) · b(x)`, degree three in the variables of
+/// `eq` and two in the others.
+pub struct TripleProver<F, EF> {
+    n: usize,
+    eq_vars: usize,
+    eq: Vec<EF>,
+    pair: Pair<F, EF>,
+}
+
+impl<F: Field, EF: ExtensionField<F>> TripleProver<F, EF> {
+    /// `eq` has `2^eq_vars` entries, the tables `2^n` with `eq_vars ≤ n`.
+    pub fn new(eq: Vec<EF>, pair: Pair<F, EF>) -> Self {
+        let n = match &pair {
+            Pair::Base(a, b) => {
+                assert_eq!(a.len(), b.len());
+                log2(a.len())
+            }
+            Pair::Ext(a, b) => {
+                assert_eq!(a.len(), b.len());
+                log2(a.len())
+            }
+        };
+        let eq_vars = log2(eq.len());
+        assert!(eq_vars <= n);
+        Self {
+            n,
+            eq_vars,
+            eq,
+            pair,
+        }
+    }
+
+    pub fn num_variables(&self) -> usize {
+        self.n
+    }
+
+    /// The sum over the hypercube, what an honest claim equals.
+    pub fn sum(&self) -> EF {
+        let shift = self.n - self.eq_vars;
+        let eq = &self.eq;
+        match &self.pair {
+            Pair::Base(a, b) => a
+                .par_iter()
+                .zip(b.par_iter())
+                .enumerate()
+                .map(|(i, (&x, &y))| eq[i >> shift] * (x * y))
+                .sum(),
+            Pair::Ext(a, b) => a
+                .par_iter()
+                .zip(b.par_iter())
+                .enumerate()
+                .map(|(i, (&x, &y))| eq[i >> shift] * (x * y))
+                .sum(),
+        }
+    }
+
+    /// After the rounds over the variables of `eq`: its value at the challenges,
+    /// and the two tables over the remaining variables.
+    pub fn finish(self) -> (EF, Vec<EF>, Vec<EF>) {
+        assert_eq!(self.eq_vars, 0, "rounds over the equality variables remain");
+        let (a, b) = match self.pair {
+            Pair::Ext(a, b) => (a, b),
+            Pair::Base(a, b) => (
+                a.into_iter().map(EF::from).collect(),
+                b.into_iter().map(EF::from).collect(),
+            ),
+        };
+        (self.eq[0], a, b)
+    }
+}
+
+impl<F: Field, EF: ExtensionField<F>> RoundProver<EF> for TripleProver<F, EF> {
+    fn fold(&mut self, r: EF) {
+        assert!(self.n > 0);
+        self.pair = match std::mem::replace(&mut self.pair, Pair::Ext(vec![], vec![])) {
+            Pair::Base(a, b) => Pair::Ext(fold_first_var(&a, r), fold_first_var(&b, r)),
+            Pair::Ext(mut a, mut b) => {
+                fold_first_var_in_place(&mut a, r);
+                fold_first_var_in_place(&mut b, r);
+                Pair::Ext(a, b)
+            }
+        };
+        if self.eq_vars > 0 {
+            fold_first_var_in_place(&mut self.eq, r);
+            self.eq_vars -= 1;
+        }
+        self.n -= 1;
+    }
+
+    fn round_poly(&self) -> Vec<EF> {
+        let h = match &self.pair {
+            Pair::Base(a, b) => triple_round(&self.eq, self.eq_vars, a, b),
+            Pair::Ext(a, b) => triple_round(&self.eq, self.eq_vars, a, b),
+        };
+        h.to_vec()
+    }
+}
+
+/// Prover of `Σ_x eq(r, x) · (p0 q1 + p1 q0 + λ q0 q1)(x)` for the halves of a
+/// fraction-tree layer, degree three.
+pub struct FractionProver<EF> {
+    n: usize,
+    eq: Vec<EF>,
+    p0: Vec<EF>,
+    p1: Vec<EF>,
+    q0: Vec<EF>,
+    q1: Vec<EF>,
+    lambda: EF,
+}
+
+impl<EF: Field> FractionProver<EF> {
+    /// `p` and `q` have `n + 1` variables; `var` is the one the layer sums out.
+    pub fn new(eq: Vec<EF>, p: &[EF], q: &[EF], var: usize, lambda: EF) -> Self {
+        let n = log2(p.len()) - 1;
+        assert_eq!(eq.len(), 1 << n);
+        assert_eq!(q.len(), p.len());
+        Self {
+            n,
+            eq,
+            p0: fix_var_bit(p, n + 1, var, 0),
+            p1: fix_var_bit(p, n + 1, var, 1),
+            q0: fix_var_bit(q, n + 1, var, 0),
+            q1: fix_var_bit(q, n + 1, var, 1),
+            lambda,
+        }
+    }
+
+    pub fn num_variables(&self) -> usize {
+        self.n
+    }
+
+    /// The sum over the hypercube, what an honest claim equals.
+    pub fn sum(&self) -> EF {
+        let l = self.lambda;
+        (0..self.eq.len())
+            .into_par_iter()
+            .map(|i| {
+                self.eq[i]
+                    * (self.p0[i] * self.q1[i]
+                        + self.p1[i] * self.q0[i]
+                        + l * self.q0[i] * self.q1[i])
+            })
+            .sum()
+    }
+
+    /// After every round: `eq(r, ρ)` and the four values at `ρ`.
+    pub fn finish(self) -> (EF, [EF; 4]) {
+        assert_eq!(self.n, 0);
+        (self.eq[0], [self.p0[0], self.p1[0], self.q0[0], self.q1[0]])
+    }
+}
+
+impl<EF: Field> RoundProver<EF> for FractionProver<EF> {
+    fn fold(&mut self, r: EF) {
+        assert!(self.n > 0);
+        for t in [
+            &mut self.eq,
+            &mut self.p0,
+            &mut self.p1,
+            &mut self.q0,
+            &mut self.q1,
+        ] {
+            fold_first_var_in_place(t, r);
+        }
+        self.n -= 1;
+    }
+
+    fn round_poly(&self) -> Vec<EF> {
+        let half = self.eq.len() / 2;
+        let l = self.lambda;
+        let h = (0..half)
+            .into_par_iter()
+            .with_min_len(MIN_LEN)
+            .fold(
+                || [EF::ZERO; 3],
+                |acc, i| {
+                    let e = line(self.eq[i], self.eq[i + half]);
+                    let p0 = line(self.p0[i], self.p0[i + half]);
+                    let p1 = line(self.p1[i], self.p1[i + half]);
+                    let q0 = line(self.q0[i], self.q0[i + half]);
+                    let q1 = line(self.q1[i], self.q1[i + half]);
+                    let mut v = [EF::ZERO; 3];
+                    for k in 0..3 {
+                        v[k] = e[k] * (p0[k] * q1[k] + p1[k] * q0[k] + l * q0[k] * q1[k]);
+                    }
+                    add3(acc, v)
+                },
+            )
+            .reduce(|| [EF::ZERO; 3], add3);
+        h.to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
+    use p3_sumcheck::generic_degree::RoundPolyInterpolator;
+    use rand::rngs::SmallRng;
+    use rand::{RngExt, SeedableRng};
+
+    use super::*;
+    use crate::poly::{EF, F, eq_table};
+
+    fn ext(rng: &mut SmallRng) -> EF {
+        EF::from_basis_coefficients_fn(|_| rng.random::<F>())
+    }
+
+    #[test]
+    fn fix_and_fold() {
+        let t: Vec<F> = (0..8).map(F::from_u64).collect();
+        assert_eq!(
+            fix_var_bit(&t, 3, 0, 1),
+            (4..8).map(F::from_u64).collect::<Vec<_>>()
+        );
+        assert_eq!(fix_var_bit(&t, 3, 1, 0), [0, 1, 4, 5].map(F::from_u64));
+        assert_eq!(fix_var_bit(&t, 3, 2, 1), [1, 3, 5, 7].map(F::from_u64));
+        let r = EF::from_u64(5);
+        let f = fold_first_var(&t, r);
+        assert_eq!(f[2], r * (t[6] - t[2]) + t[2]);
+        let mut g: Vec<EF> = t.iter().map(|&v| EF::from(v)).collect();
+        fold_first_var_in_place(&mut g, r);
+        assert_eq!(f, g);
+        assert_eq!(insert_at(&[1, 2, 3], 1, 9), vec![1, 9, 2, 3]);
+        assert_eq!(insert_at(&[1, 2, 3], 3, 9), vec![1, 2, 3, 9]);
+    }
+
+    /// Each round polynomial sums to the running claim at 0 and 1, interpolates to
+    /// the next claim, and the last claim is the product of the final values.
+    #[test]
+    fn triple_rounds_are_consistent() {
+        let mut rng = SmallRng::seed_from_u64(1);
+        let n = 5;
+        for eq_vars in [0, 2, 5] {
+            let r: Vec<EF> = (0..eq_vars).map(|_| ext(&mut rng)).collect();
+            let a: Vec<F> = (0..1 << n).map(|_| rng.random()).collect();
+            let b: Vec<F> = (0..1 << n).map(|_| rng.random()).collect();
+            let mut p = TripleProver::<F, EF>::new(eq_table(&r), Pair::Base(a, b));
+            let mut claim = p.sum();
+            let interp = RoundPolyInterpolator::new(DEGREE);
+            let mut rho = vec![];
+            for _ in 0..n {
+                let h = p.round_poly();
+                let r = ext(&mut rng);
+                claim = interp.eval(&h, claim, r);
+                p.fold(r);
+                assert_eq!(p.sum(), claim);
+                rho.push(r);
+            }
+            let (c, a, b) = p.finish();
+            assert_eq!(c, crate::poly::eq_eval(&r, &rho[..eq_vars]));
+            assert_eq!(claim, c * a[0] * b[0]);
+        }
+    }
+
+    #[test]
+    fn fraction_rounds_are_consistent() {
+        let mut rng = SmallRng::seed_from_u64(3);
+        let n = 4;
+        let r: Vec<EF> = (0..n).map(|_| ext(&mut rng)).collect();
+        let p: Vec<EF> = (0..2 << n).map(|_| ext(&mut rng)).collect();
+        let q: Vec<EF> = (0..2 << n).map(|_| ext(&mut rng)).collect();
+        let lambda = ext(&mut rng);
+        let mut prover = FractionProver::new(eq_table(&r), &p, &q, 2, lambda);
+        let mut claim = prover.sum();
+        let interp = RoundPolyInterpolator::new(DEGREE);
+        let mut rho = vec![];
+        for _ in 0..n {
+            let h = prover.round_poly();
+            let x = ext(&mut rng);
+            claim = interp.eval(&h, claim, x);
+            prover.fold(x);
+            assert_eq!(prover.sum(), claim);
+            rho.push(x);
+        }
+        let (c, [p0, p1, q0, q1]) = prover.finish();
+        assert_eq!(claim, c * (p0 * q1 + p1 * q0 + lambda * q0 * q1));
+    }
+}

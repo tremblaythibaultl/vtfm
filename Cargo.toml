@@ -8,6 +8,7 @@ description = "Proofs of correct inference of the integer-only TabPFN v2 with su
 [dependencies]
 # Plonky3 is pinned to one release candidate; every use goes through our own traits.
 # p3-whir, p3-merkle-tree, p3-symmetric and p3-blake3 join at M4 and M7, same version.
+# p3-sumcheck and p3-challenger are used by the `sumcheck` module only.
 p3-field = "=0.9.0-rc.1"
 p3-goldilocks = "=0.9.0-rc.1"
 p3-multilinear-util = "=0.9.0-rc.1"
@@ -24,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+rand = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 criterion = "0.5"

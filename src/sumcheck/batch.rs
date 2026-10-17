@@ -1,0 +1,184 @@
+//! Several claims on one tensor at different points reduced to one claim (plan,
+//! Section 5, claim batching): for challenges `λ_j`, `Σ_j λ_j T(r_j)` is the sum
+//! over the hypercube of `(Σ_j λ_j eq(r_j, x)) · T(x)`, a sumcheck of degree two on
+//! the quadratic engine. The claim manager of M4 owns the bookkeeping of which
+//! claims to batch; this is the reduction it calls.
+
+use p3_challenger::fs::TranscriptField;
+use p3_field::{ExtensionField, Field};
+use p3_sumcheck::SumcheckData;
+use serde::{Deserialize, Serialize};
+
+use super::engine::{self, Table};
+use super::{Claim, Reduced, Result, SumcheckError, Transcript};
+use crate::poly::{Tensor, eq_eval};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BatchProof<F, EF> {
+    rounds: SumcheckData<F, EF>,
+    value: EF,
+}
+
+impl<F, EF> BatchProof<F, EF> {
+    /// Extension elements the proof carries.
+    pub fn len(&self) -> usize {
+        engine::quadratic_proof_len(self.rounds.num_rounds()) + 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+}
+
+fn check<EF>(name: &str, num_variables: usize, claims: &[Claim<EF>]) -> Result<()> {
+    if claims.is_empty() {
+        return Err(SumcheckError::Shape("no claim to batch".into()));
+    }
+    for c in claims {
+        if c.tensor != name {
+            return Err(SumcheckError::Claim(format!(
+                "a claim on {} batched into {name}",
+                c.tensor
+            )));
+        }
+        if c.point.len() != num_variables {
+            return Err(SumcheckError::Claim(format!(
+                "a point of {} coordinates on {name} of {num_variables} variables",
+                c.point.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn sample_lambdas<F: Field, EF: ExtensionField<F>, T: Transcript<F, EF>>(
+    claims: &[Claim<EF>],
+    t: &mut T,
+) -> Vec<EF> {
+    for c in claims {
+        t.observe_claim(c);
+    }
+    t.sample_exts(claims.len())
+}
+
+pub fn prove<F, EF, T>(
+    tensor: &Tensor<F>,
+    name: &str,
+    claims: &[Claim<EF>],
+    t: &mut T,
+) -> Reduced<BatchProof<F, EF>, Claim<EF>>
+where
+    F: TranscriptField,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
+    check(name, tensor.num_variables(), claims)?;
+    let lambdas = sample_lambdas(claims, t);
+    let mut weights = Table::<F, EF>::eq(&claims[0].point, lambdas[0]);
+    for (c, &l) in claims.iter().zip(&lambdas).skip(1) {
+        weights.add_assign(&Table::eq(&c.point, l));
+    }
+    let poly = engine::product(Table::lift(tensor.evals()), weights);
+    let (rounds, r, (value, _)) = engine::prove_rounds(poly, t);
+    Ok((BatchProof { rounds, value }, Claim::new(name, r, value)))
+}
+
+pub fn verify<F, EF, T>(
+    num_variables: usize,
+    name: &str,
+    claims: &[Claim<EF>],
+    proof: &BatchProof<F, EF>,
+    t: &mut T,
+) -> Result<Claim<EF>>
+where
+    F: TranscriptField,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
+    check(name, num_variables, claims)?;
+    let lambdas = sample_lambdas(claims, t);
+    let sum: EF = claims.iter().zip(&lambdas).map(|(c, &l)| l * c.value).sum();
+    let (r, final_sum) = engine::verify_rounds(&proof.rounds, num_variables, sum, t)?;
+    let weight: EF = claims
+        .iter()
+        .zip(&lambdas)
+        .map(|(c, &l)| l * eq_eval(&c.point, &r))
+        .sum();
+    if final_sum != weight * proof.value {
+        return Err(SumcheckError::Rejected(
+            "the final sum is not the batched weight times the value".into(),
+        ));
+    }
+    Ok(Claim::new(name, r, proof.value))
+}
+
+#[cfg(test)]
+mod tests {
+    use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
+    use rand::rngs::SmallRng;
+    use rand::{RngExt, SeedableRng};
+
+    use super::*;
+    use crate::poly::{EF, F, Layout};
+    use crate::sumcheck::new_transcript;
+
+    fn ext(rng: &mut SmallRng) -> EF {
+        EF::from_basis_coefficients_fn(|_| rng.random::<F>())
+    }
+
+    /// Three claims on a (5, 6) tensor batched into one, which the naive evaluation
+    /// confirms; a mutated value, a mutated claim and a wrong name are rejected.
+    #[test]
+    fn three_consumers() {
+        let mut rng = SmallRng::seed_from_u64(51);
+        let layout = Layout::new(&[("t", 5), ("e", 6)]).unwrap();
+        let f: Vec<F> = (0..30).map(|_| rng.random()).collect();
+        let tensor = Tensor::from_values(layout, &f).unwrap();
+        let claims: Vec<Claim<EF>> = (0..3)
+            .map(|_| {
+                let p: Vec<EF> = (0..6).map(|_| ext(&mut rng)).collect();
+                Claim::new("x", p.clone(), tensor.eval_naive(&p))
+            })
+            .collect();
+        let mut tp = new_transcript(b"b");
+        let (proof, claim) = prove(&tensor, "x", &claims, &mut tp).unwrap();
+        let mut tv = new_transcript(b"b");
+        assert_eq!(verify(6, "x", &claims, &proof, &mut tv).unwrap(), claim);
+        assert_eq!(claim.value, tensor.eval_naive(&claim.point));
+        assert_eq!(proof.len(), 2 * 6 + 1);
+
+        let mut bad = tensor.clone();
+        bad.evals_mut()[13] += F::ONE;
+        let mut tp = new_transcript(b"b");
+        let (proof, _) = prove(&bad, "x", &claims, &mut tp).unwrap();
+        let mut tv = new_transcript(b"b");
+        assert!(matches!(
+            verify(6, "x", &claims, &proof, &mut tv),
+            Err(SumcheckError::Rejected(_))
+        ));
+
+        let mut wrong = claims.clone();
+        wrong[1].value += EF::ONE;
+        let mut tp = new_transcript(b"b");
+        let (proof, _) = prove(&tensor, "x", &wrong, &mut tp).unwrap();
+        let mut tv = new_transcript(b"b");
+        assert!(verify(6, "x", &wrong, &proof, &mut tv).is_err());
+        let mut tv = new_transcript(b"b");
+        assert!(matches!(
+            verify(6, "y", &claims, &proof, &mut tv),
+            Err(SumcheckError::Claim(_))
+        ));
+        // One claim alone, on a tensor too small to pack.
+        let small =
+            Tensor::from_values(Layout::new(&[("a", 2)]).unwrap(), &[F::ONE, F::TWO]).unwrap();
+        let c = Claim::new("s", vec![ext(&mut rng)], EF::ZERO);
+        let c = Claim::new("s", c.point.clone(), small.eval_naive(&c.point));
+        let mut tp = new_transcript(b"b");
+        let (proof, out) = prove(&small, "s", std::slice::from_ref(&c), &mut tp).unwrap();
+        let mut tv = new_transcript(b"b");
+        assert_eq!(
+            verify(1, "s", std::slice::from_ref(&c), &proof, &mut tv).unwrap(),
+            out
+        );
+    }
+}

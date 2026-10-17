@@ -1242,6 +1242,7 @@ dependencies = [
  "p3-maybe-rayon",
  "p3-multilinear-util",
  "p3-sumcheck",
+ "rand",
  "rayon",
  "safetensors",
  "serde",
