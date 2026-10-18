@@ -12,7 +12,7 @@ use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete, evaluate};
 use zktfm::logup::Grouping;
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
-use zktfm::pcs::TrivialPcs;
+use zktfm::pcs::{TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::{
@@ -154,14 +154,14 @@ fn small_case_query() {
     // The digest of com_W follows from its commitments and the parameter file's
     // metadata, and moves with a calibrated clamp or a shift, which the graph reads.
     let commitments = s.com_w.commitments();
-    let digest = |p: &Params| com_w_digest(p, &commitments).unwrap();
-    assert_eq!(digest(&params), s.com_w.digest);
+    let digest = |p: &Params| com_w_digest("trivial", p, &commitments).unwrap();
+    assert_eq!(digest(&params), s.com_w.digest());
     let mut other = params.clone();
     *other.clamp_bits.get_mut("block0.item.test:scores").unwrap() += 1;
-    assert_ne!(digest(&other), s.com_w.digest);
+    assert_ne!(digest(&other), s.com_w.digest());
     let mut other = params.clone();
     other.layers.get_mut("block0.mlp.in").unwrap().shift += 1;
-    assert_ne!(digest(&other), s.com_w.digest);
+    assert_ne!(digest(&other), s.com_w.digest());
 }
 
 /// A query of each of the six evaluation runs, the first and the last test row.
@@ -562,7 +562,7 @@ fn statement_binding() {
     changed.layers.get_mut("head.out").unwrap().shift += 1;
     let com_w = commit_params(&pcs, &changed).unwrap();
     assert_eq!(com_w.commitments(), s.com_w.commitments());
-    assert_ne!(com_w.digest, s.com_w.digest);
+    assert_ne!(com_w.digest(), s.com_w.digest());
     let mut forged_run = run.clone();
     let n_out = params.arch.n_out;
     let logits = model_logits(&changed, &run, row);
@@ -599,4 +599,148 @@ fn statement_binding() {
     // A verifier which trusted the other checkpoint would accept: the digest is what
     // tells the two statements apart.
     verdict(&Trusted::of(&com_w, &s.com_kv).unwrap()).unwrap();
+}
+
+/// The queries of the small case and of a run at N = 128 under WHIR: the proof
+/// verifies with the logits of the export, and is rejected when the opening of
+/// `com_W`, the parameters, carries a changed value of a box, when it is replayed
+/// from the proof of another row, and when the verifier holds another `com_KV`.
+#[test]
+#[ignore]
+fn queries_under_whir() {
+    let pcs = WhirPcs::default();
+    for name in [SMALL, "cmc_s0_N128"] {
+        let Some((params, run)) = load(name) else {
+            continue;
+        };
+        let settings = Settings::default();
+        let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
+        let com_w = commit_params(&pcs, &params).unwrap();
+        let com_kv = commit_cache(&pcs, cache).unwrap();
+        let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+        let prove_at = |row: usize| {
+            tabpfn::prove(
+                &pcs,
+                &params,
+                &com_w,
+                &com_kv,
+                &run,
+                row,
+                &settings,
+                &mut new_transcript(b"zktfm-query"),
+            )
+            .unwrap()
+        };
+        let (query, proof, _) = prove_at(0);
+        let n_out = params.arch.n_out;
+        assert_eq!(query.logits.data[..], run.logits.data[..n_out]);
+        let verdict = |p: &zktfm::gkr::ProofOf<WhirPcs>, t: &Trusted<_>| {
+            tabpfn::verify(
+                &pcs,
+                &params,
+                t,
+                &query,
+                &settings,
+                p,
+                &mut new_transcript(b"zktfm-query"),
+            )
+        };
+        verdict(&proof, &trusted).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let size = proof.size(&pcs);
+        eprintln!(
+            "{name}: {} openings, messages {} B, openings {} B",
+            proof.openings.len(),
+            size.messages,
+            size.openings
+        );
+        // The first opening is that of com_W, the parameters: a value of a box is
+        // refused by the sum, a grinding witness of its WHIR proof by WHIR alone.
+        let mut bad = proof.clone();
+        bad.openings[0].0[0].values[0] += EF::ONE;
+        assert!(verdict(&bad, &trusted).is_err());
+        let mut bad = proof.clone();
+        bad.openings[0].0[0].whir.whir.final_pow_witness += F::ONE;
+        assert!(matches!(
+            verdict(&bad, &trusted),
+            Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("WHIR")
+        ));
+        let (_, other, _) = prove_at(1);
+        let mut bad = proof.clone();
+        bad.openings[0] = other.openings[0].clone();
+        assert!(matches!(
+            verdict(&bad, &trusted),
+            Err(TabpfnError::Gkr(GkrError::Pcs(_)))
+        ));
+        // Another cache under the same sizes.
+        let mut shifted = run.clone();
+        shifted.cache_values[0].data[0] += 1;
+        let cache = cache_tensor(&shifted.cache_keys, &shifted.cache_values, run.dims.C).unwrap();
+        let other_kv = commit_cache(&pcs, cache).unwrap();
+        let wrong = Trusted::of(&com_w, &other_kv).unwrap();
+        assert!(verdict(&proof, &wrong).is_err());
+    }
+}
+
+/// The forgery through the padding on the query of the small case: the queries of
+/// the feature attention of block 0 get 2^8 on the first padded lane of column 0,
+/// their remainder −2^(8 + s) there and limbs which recompose, so that every relation
+/// holds. The trivial commitment refuses it at its check of the zeros, and WHIR, which
+/// commits the real positions only, at the sum of the boxes of the queries' claim.
+#[test]
+#[ignore]
+fn padded_lane_under_whir() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let settings = Settings::default();
+    let query = Query::of_run(&params, &run, 0).unwrap();
+    let graph = tabpfn::graph(&params, query.dims, &settings).unwrap();
+    let (given, _) = row_witness(&graph, &params, &run, 0, &settings.policy).unwrap();
+    let site = "block0.feature.q";
+    let layout = graph.node(site).unwrap().layout.clone();
+    let lane = layout.index_of("lane").unwrap();
+    let mut index = vec![0; layout.ndim()];
+    index[lane] = layout.axes()[lane].size;
+    let at = layout.flat_index(&index);
+    let shift = params.layers[site].shift;
+    let bad = given
+        .mutated(site, at, F::from_u64(1 << 8))
+        .unwrap()
+        .mutated(&format!("{site}.rem"), at, -F::from_u64(1 << (8 + shift)))
+        .unwrap();
+    let bad = forge(&graph, &bad);
+    holds(&graph, &bad).unwrap();
+    let s = setup(&params, &run);
+    let result = run_query(&params, &s, &graph, &settings, &query, &bad);
+    assert!(
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("padded position")),
+        "{result:?}"
+    );
+    let pcs = WhirPcs::default();
+    let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
+    let com_w = commit_params(&pcs, &params).unwrap();
+    let com_kv = commit_cache(&pcs, cache).unwrap();
+    let (proof, _) = tabpfn::prove_witness(
+        &pcs,
+        &com_w,
+        &com_kv,
+        &graph,
+        &bad,
+        &mut new_transcript(b"zktfm-query"),
+    )
+    .unwrap();
+    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+    let result = tabpfn::verify(
+        &pcs,
+        &params,
+        &trusted,
+        &query,
+        &settings,
+        &proof,
+        &mut new_transcript(b"zktfm-query"),
+    );
+    assert!(
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("not the committed")),
+        "{result:?}"
+    );
 }

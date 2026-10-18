@@ -29,7 +29,9 @@ itself.
 tensor: the pre-shifted weights `(out, in)` and the biases of the 124 linear layers,
 the column embeddings `(group, lane)`, and the value columns of the attention
 exponential and of GELU over their padded rows. These are 131 tensors of
-14,179,088 padded entries, committed in 0.19 s. A query opens the tensors it reads
+14,179,088 padded entries, committed in 0.19 s. (Since M7, 2026-10-18, `whir.md`:
+`com_W` is two views of these tensors, one commitment to them all and one per part,
+whose digest binds both, and which a verifier trusts with their views proof.) A query opens the tensors it reads
 instead of committing them again, and the verifier no longer evaluates the large
 tables: a claim on a column of a table, which the lookups return, is a claim on a
 parameter, opened like the weights. Two small tables stay public constants of the
@@ -59,7 +61,9 @@ binds it as it does the digest of `com_W`.
 *The public inputs.* The prover and the verifier both build them from the row: the
 features on the `G` feature columns and the targets on the target column, zero
 elsewhere, the one-hot of the target column, and the selection of the first `G` rows
-of the column embeddings. The verifier commits to them itself. The model clamps its
+of the column embeddings. The verifier commits to them itself. (Since M7, 2026-10-18,
+`whir.md`: the verifier holds them as public values, binds their digest and evaluates
+them at their claims, and commits nothing.) The model clamps its
 inputs to their sites, 19 bits for the features and 17 for the targets, and the graph
 does not; the verifier therefore checks each public input against its clamp, and the
 number of targets against the target embedding. An input outside its clamp would be

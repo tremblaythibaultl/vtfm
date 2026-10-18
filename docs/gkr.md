@@ -132,7 +132,9 @@ check of the padding when the graph asks for it. The trivial commitment is a Mer
 tree under Keccak-256 with eight base-field elements per leaf, the leaves and the inner
 nodes hashed under different prefixes. The opening is every value, and the verifier
 rebuilds the root, checks the padded positions when asked and evaluates the polynomial
-at the claim's point itself.
+at the claim's point itself. (Since M7, 2026-10-18, `whir.md`: a commitment is to a
+group of tensors, opened once per proof for every claim on it; the trivial commitment
+is then a root per member, and WHIR commits the real positions only.)
 
 ## The toy
 

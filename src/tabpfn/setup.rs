@@ -9,8 +9,8 @@
 //! the select column of the pairs beyond it (plan, Section 5). The small tables, the
 //! powers of two of the LayerNorm and `[0, E)`, are public constants of the
 //! arithmetisation which the verifier evaluates itself, in time independent of the
-//! model. A commitment depends on the padded values only, so that a graph may read a
-//! committed tensor under other axis names. The digest of `com_W` binds the
+//! model. The tensors are the members of one commitment, opened once per proof, and
+//! a graph may read a member under other axis names of the same real positions. The digest of `com_W` binds the
 //! configuration, the metadata the graphs are built from (the shifts, the calibrated
 //! clamps, the formats and the table sizes) and every name, layout and commitment,
 //! and is what a verifier which trusts the checkpoint holds.
@@ -28,11 +28,12 @@ use p3_keccak::Keccak256Hash;
 use p3_symmetric::CryptographicHasher;
 
 use super::{Result, TabpfnError};
-use crate::gkr::Known;
+use crate::gkr::{Committed, Known};
 use crate::logup::Table;
 use crate::model::{IntTensor, Params};
-use crate::pcs::Pcs;
+use crate::pcs::{Member, Opened, Pcs};
 use crate::poly::{EF, F, Layout, Tensor, log2_ceil};
+use crate::sumcheck::{Claim, Transcript, new_transcript};
 
 /// The smallest and largest even exponents of a LayerNorm variance: `ε = 168` bounds
 /// it below by `2^7`, i.e. `s ≥ −16` with a mantissa of 24 bits, and the range check
@@ -98,76 +99,168 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
     Keccak256Hash.hash_iter_slices([bytes])
 }
 
-/// The digest of commitments under a label: the label, then every name, layout and
-/// commitment, each field prefixed by its length so that no two lists of fields
-/// share an encoding.
-pub fn digest_of<C: serde::Serialize>(
-    label: &str,
-    layouts: &BTreeMap<String, Layout>,
-    commitments: &BTreeMap<String, C>,
-) -> Result<[u8; 32]> {
-    if layouts.len() != commitments.len() || layouts.keys().ne(commitments.keys()) {
-        return Err(TabpfnError::Statement(
-            "the commitments and their layouts name different tensors".into(),
-        ));
-    }
+/// The members of a commitment to tensors of the given layouts, in name order.
+pub fn members(layouts: &BTreeMap<String, Layout>) -> Vec<(String, Member)> {
+    layouts
+        .iter()
+        .map(|(n, l)| (n.clone(), Member::new(l.clone(), true)))
+        .collect()
+}
+
+/// The digest of commitments under a label: the label, then for every commitment its
+/// members, each a name, a layout and whether it is zero-padded, and the commitment,
+/// each field prefixed by its length so that no two lists of fields share an encoding.
+pub fn digest_of<C: serde::Serialize>(label: &str, groups: &[Committed<C>]) -> Result<[u8; 32]> {
     let mut bytes = Vec::new();
     let mut field = |b: &[u8]| {
         bytes.extend_from_slice(&(b.len() as u64).to_le_bytes());
         bytes.extend_from_slice(b);
     };
     field(label.as_bytes());
-    for ((name, layout), c) in layouts.iter().zip(commitments.values()) {
-        field(name.as_bytes());
-        field(layout.describe().as_bytes());
-        field(&serde_json::to_vec(c).map_err(|e| TabpfnError::Statement(e.to_string()))?);
+    field(&(groups.len() as u64).to_le_bytes());
+    for g in groups {
+        field(&(g.members.len() as u64).to_le_bytes());
+        for (name, m) in &g.members {
+            field(name.as_bytes());
+            field(m.layout.describe().as_bytes());
+            field(&[u8::from(m.zero_padded)]);
+        }
+        field(
+            &serde_json::to_vec(&g.commitment)
+                .map_err(|e| TabpfnError::Statement(e.to_string()))?,
+        );
     }
     Ok(digest(&bytes))
 }
 
-/// Commitments made once, by name, with what the prover keeps to open them.
+/// Commitments made once, with what the prover keeps to open them: one commitment
+/// to every tensor, or one per tensor.
 pub struct Commitments<P: Pcs<F, EF>> {
-    pub known: Known<P>,
-    pub layouts: BTreeMap<String, Layout>,
+    pub(crate) groups: Vec<Known<P>>,
     /// The digest of the label, which for `com_W` holds the configuration and the
-    /// metadata the graphs are built from, and of every name, layout and commitment.
-    pub digest: [u8; 32],
+    /// metadata the graphs are built from, and of every commitment and its members.
+    pub(crate) digest: [u8; 32],
 }
 
 impl<P: Pcs<F, EF>> Commitments<P> {
-    fn new(pcs: &P, label: &str, tensors: BTreeMap<String, Tensor<F>>) -> Result<Self> {
-        Self::of(pcs, label, &tensors)
+    /// One commitment to the tensors under a label, the tensors kept by the caller.
+    pub fn of(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
+        let named: Vec<(&str, &Tensor<F>)> = tensors.iter().map(|(n, t)| (n.as_str(), t)).collect();
+        Self::from_groups(label, vec![Known::commit(pcs, &named).map_err(gkr_pcs)?])
     }
 
-    /// The commitments to tensors under a label, the tensors kept by the caller.
-    pub fn of(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
-        let mut known = BTreeMap::new();
-        let mut layouts = BTreeMap::new();
-        for (name, t) in tensors {
-            let (c, d) = pcs.commit(t);
-            layouts.insert(name.clone(), t.layout().clone());
-            known.insert(name.clone(), (c, d));
-        }
-        let commitments = known.iter().map(|(n, (c, _))| (n.clone(), c)).collect();
-        let digest = digest_of(label, &layouts, &commitments)?;
-        Ok(Self {
-            known,
-            layouts,
+    /// No commitment, for a statement which binds a digest alone.
+    pub fn placeholder(digest: [u8; 32]) -> Self {
+        Self {
+            groups: Vec::new(),
             digest,
-        })
+        }
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    pub fn groups(&self) -> &[Known<P>] {
+        &self.groups
+    }
+
+    /// One commitment per group of tensors, the groups in order; crate-private, so
+    /// that a `com_W` of two views is made by `commit_params` alone.
+    pub(crate) fn grouped(
+        pcs: &P,
+        label: &str,
+        groups: &[BTreeMap<String, Tensor<F>>],
+    ) -> Result<Self> {
+        let known = groups
+            .iter()
+            .map(|g| {
+                let named: Vec<(&str, &Tensor<F>)> =
+                    g.iter().map(|(n, t)| (n.as_str(), t)).collect();
+                Known::commit(pcs, &named).map_err(gkr_pcs)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Self::from_groups(label, known)
+    }
+
+    /// One commitment per tensor, for tensors which proofs open apart, e.g. the
+    /// boundaries of a cut, each read by one or two chunks.
+    pub fn apart(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
+        let groups = tensors
+            .iter()
+            .map(|(n, t)| Known::commit(pcs, &[(n.as_str(), t)]).map_err(gkr_pcs))
+            .collect::<Result<Vec<_>>>()?;
+        Self::from_groups(label, groups)
+    }
+
+    fn from_groups(label: &str, groups: Vec<Known<P>>) -> Result<Self> {
+        let committed: Vec<Committed<P::Commitment>> =
+            groups.iter().map(|g| g.committed.clone()).collect();
+        let digest = digest_of(label, &committed)?;
+        Ok(Self { groups, digest })
     }
 
     /// The commitments alone, which a verifier is given.
-    pub fn commitments(&self) -> BTreeMap<String, P::Commitment> {
-        self.known
+    pub fn committed(&self) -> Vec<Committed<P::Commitment>> {
+        self.groups.iter().map(|g| g.committed.clone()).collect()
+    }
+
+    /// The commitment of a single commitment, e.g. `com_KV`.
+    pub fn commitment(&self) -> &P::Commitment {
+        &self.groups[0].committed.commitment
+    }
+
+    /// Every commitment, in order, e.g. those of `com_W`.
+    pub fn commitments(&self) -> Vec<P::Commitment> {
+        self.groups
             .iter()
-            .map(|(n, (c, _))| (n.clone(), c.clone()))
+            .map(|g| g.committed.commitment.clone())
             .collect()
+    }
+
+    /// The commitment of every tensor committed apart, by name.
+    pub fn by_name(&self) -> BTreeMap<String, P::Commitment> {
+        self.groups
+            .iter()
+            .flat_map(|g| {
+                g.committed
+                    .names()
+                    .map(|n| (n.to_string(), g.committed.commitment.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The layout of every committed tensor, by name.
+    pub fn layouts(&self) -> BTreeMap<String, Layout> {
+        self.groups
+            .iter()
+            .flat_map(|g| g.committed.members.iter())
+            .map(|(n, m)| (n.clone(), m.layout.clone()))
+            .collect()
+    }
+
+    /// The layout of every tensor of `com_W`'s whole, its first commitment.
+    pub fn whole_layouts(&self) -> BTreeMap<String, Layout> {
+        self.groups[0]
+            .committed
+            .members
+            .iter()
+            .map(|(n, m)| (n.clone(), m.layout.clone()))
+            .collect()
+    }
+
+    pub fn known(&self) -> Vec<&Known<P>> {
+        self.groups.iter().collect()
     }
 
     pub fn hex_digest(&self) -> String {
         self.digest.iter().map(|b| format!("{b:02x}")).collect()
     }
+}
+
+fn gkr_pcs(e: crate::pcs::PcsError) -> TabpfnError {
+    TabpfnError::Gkr(e.into())
 }
 
 /// What the graph of a query reads from the parameter file besides the committed
@@ -231,9 +324,11 @@ pub fn metadata(params: &Params) -> String {
     out
 }
 
-fn params_label(params: &Params) -> String {
+/// The label of `com_W`: the configuration, the scheme of the commitment with its
+/// parameters, and the metadata.
+fn params_label(params: &Params, scheme: &str) -> String {
     format!(
-        "com_W {} {}\n{}",
+        "com_W {} {}\n{scheme}\n{}",
         params.config_name,
         params.config_hash,
         metadata(params)
@@ -266,13 +361,75 @@ pub fn com_w_layouts(params: &Params) -> Result<BTreeMap<String, Layout>> {
     Ok(out)
 }
 
+/// `com_W` as the verifier holds it: its commitment and the members the metadata
+/// gives.
+pub fn com_w_committed<C: Clone>(params: &Params, commitments: &[C]) -> Result<Vec<Committed<C>>> {
+    let groups = com_w_groups(&com_w_layouts(params)?);
+    if groups.len() != commitments.len() {
+        return Err(TabpfnError::Statement(format!(
+            "{} commitments for the {} of com_W",
+            commitments.len(),
+            groups.len()
+        )));
+    }
+    Ok(groups
+        .iter()
+        .zip(commitments)
+        .map(|(layouts, c)| Committed {
+            commitment: c.clone(),
+            members: members(layouts),
+        })
+        .collect())
+}
+
 /// The digest of `com_W` from its commitments and the parameter file's metadata,
 /// which a verifier compares with the digest it trusts.
-pub fn com_w_digest<C: serde::Serialize>(
+pub fn com_w_digest<C: serde::Serialize + Clone>(
+    scheme: &str,
     params: &Params,
-    commitments: &BTreeMap<String, C>,
+    commitments: &[C],
 ) -> Result<[u8; 32]> {
-    digest_of(&params_label(params), &com_w_layouts(params)?, commitments)
+    digest_of(
+        &params_label(params, scheme),
+        &com_w_committed(params, commitments)?,
+    )
+}
+
+/// The part of `com_W` a tensor is in: its block's, the embedding's, the head's or
+/// the large tables', so that a chunk of phase A opens the parts it reads, those of
+/// its block and of the tables.
+pub fn com_w_group(name: &str) -> String {
+    if name.contains('/') {
+        "tables".into()
+    } else {
+        name.split('.').next().unwrap_or(name).to_string()
+    }
+}
+
+/// The tensors of the commitments of `com_W`, in their order: every tensor, which a
+/// query opens at once, then the parts, which the chunks of phase A open. Both are
+/// commitments to the public parameters, and the digest binds both.
+pub fn com_w_groups<T: Clone>(tensors: &BTreeMap<String, T>) -> Vec<BTreeMap<String, T>> {
+    let mut parts: BTreeMap<String, BTreeMap<String, T>> = BTreeMap::new();
+    for (name, t) in tensors {
+        parts
+            .entry(com_w_group(name))
+            .or_default()
+            .insert(name.clone(), t.clone());
+    }
+    std::iter::once(tensors.clone())
+        .chain(parts.into_values())
+        .collect()
+}
+
+/// The commitment of `com_W` a query opens, the first.
+pub fn com_w_whole<T>(groups: &[T]) -> &[T] {
+    &groups[..1]
+}
+
+/// The commitments of `com_W` which the chunks of phase A open, the parts.
+pub fn com_w_parts<T>(groups: &[T]) -> &[T] {
+    &groups[1..]
 }
 
 /// The layout of the cache of `n` training rows on `columns` columns.
@@ -287,18 +444,29 @@ pub fn cache_layout(params: &Params, n: usize, columns: usize) -> Result<Layout>
     ])?)
 }
 
+/// `com_KV` as the verifier holds it, for `n` training rows on `columns` columns.
+pub fn com_kv_committed<C: Clone>(
+    params: &Params,
+    n: usize,
+    columns: usize,
+    commitment: &C,
+) -> Result<Committed<C>> {
+    Ok(Committed {
+        commitment: commitment.clone(),
+        members: members(&[("cache".to_string(), cache_layout(params, n, columns)?)].into()),
+    })
+}
+
 /// The digest of `com_KV`, which binds the sizes of the cache with its commitment.
-pub fn com_kv_digest<C: serde::Serialize>(
+pub fn com_kv_digest<C: serde::Serialize + Clone>(
     params: &Params,
     n: usize,
     columns: usize,
     commitment: &C,
 ) -> Result<[u8; 32]> {
-    let layouts = [("cache".to_string(), cache_layout(params, n, columns)?)].into();
     digest_of(
         "com_KV",
-        &layouts,
-        &[("cache".to_string(), commitment)].into(),
+        &[com_kv_committed(params, n, columns, commitment)?],
     )
 }
 
@@ -328,10 +496,11 @@ pub fn param_tensors(params: &Params) -> Result<BTreeMap<String, Tensor<F>>> {
 
 /// `com_W`: every parameter and the value columns of the large tables.
 pub fn commit_params<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<Commitments<P>> {
-    let com_w = Commitments::new(pcs, &params_label(params), param_tensors(params)?)?;
+    let groups = com_w_groups(&param_tensors(params)?);
+    let com_w = Commitments::grouped(pcs, &params_label(params, &pcs.describe()), &groups)?;
     // What the verifier recomputes from the metadata alone.
     let layouts = com_w_layouts(params)?;
-    if com_w.layouts != layouts {
+    if com_w.whole_layouts() != layouts {
         return Err(TabpfnError::Statement(
             "the tensors of com_W and the layouts of its metadata differ".into(),
         ));
@@ -379,5 +548,308 @@ pub fn cache_tensor(keys: &[IntTensor], values: &[IntTensor], columns: usize) ->
 
 /// `com_KV`: the cache, under the name the query graph reads it under.
 pub fn commit_cache<P: Pcs<F, EF>>(pcs: &P, cache: Tensor<F>) -> Result<Commitments<P>> {
-    Commitments::new(pcs, "com_KV", [("cache".to_string(), cache)].into())
+    Commitments::of(pcs, "com_KV", &[("cache".to_string(), cache)].into())
+}
+
+/// `com_W` as a verifier trusts it: its commitments and its digest, for one of two
+/// reasons. Either the verifier committed the checkpoint itself (`of`), or it was
+/// given the commitments with the proof that the whole and the parts commit to the
+/// same tensors (`verified`). The two views are separate commitments, which the
+/// digest binds but does not relate: without that proof, a digest could hold the
+/// whole of one checkpoint and the parts of another, so that a query and the
+/// offline phase would prove against different weights.
+#[derive(Clone, Debug)]
+pub struct ComW<C> {
+    commitments: Vec<C>,
+    digest: [u8; 32],
+}
+
+impl<C: Clone + serde::Serialize> ComW<C> {
+    /// `com_W` as `commit_params` made it from the checkpoint: outside this crate
+    /// nothing else makes a `com_W` of several commitments.
+    pub fn of<P: Pcs<F, EF, Commitment = C>>(com_w: &Commitments<P>) -> Self {
+        Self {
+            commitments: com_w.commitments(),
+            digest: com_w.digest,
+        }
+    }
+
+    /// Published commitments of `com_W`, accepted when their digest is `digest` and
+    /// their views proof verifies.
+    pub fn verified<P: Pcs<F, EF, Commitment = C>>(
+        pcs: &P,
+        params: &Params,
+        commitments: Vec<C>,
+        digest: [u8; 32],
+        proof: &ViewsProof<P::Opening>,
+    ) -> Result<Self> {
+        if com_w_digest(&pcs.describe(), params, &commitments)? != digest {
+            return Err(TabpfnError::Statement(
+                "the commitments of com_W are not those of its digest".into(),
+            ));
+        }
+        verify_views_of(pcs, &com_w_committed(params, &commitments)?, &digest, proof)?;
+        Ok(Self {
+            commitments,
+            digest,
+        })
+    }
+
+    /// Commitments the caller vouches for, both views computed from the checkpoint,
+    /// e.g. a statement which a test makes up and no proof reaches.
+    pub fn assume_consistent(commitments: Vec<C>, digest: [u8; 32]) -> Self {
+        Self {
+            commitments,
+            digest,
+        }
+    }
+}
+
+impl<C> ComW<C> {
+    pub fn commitments(&self) -> &[C] {
+        &self.commitments
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+}
+
+/// The proof that the views of `com_W` commit to the same tensors: the value of
+/// every tensor at a point which the digest draws, and one opening of the whole and
+/// one of each part at those points and values. Under unique decoding a commitment
+/// is to one polynomial per tensor, so that two views of different tensors agree at
+/// the point of a tensor with probability at most its variables over 2^128.
+#[derive(Clone, Debug)]
+pub struct ViewsProof<O> {
+    pub values: Vec<EF>,
+    pub openings: Vec<O>,
+}
+
+/// The points of the views proof, one per tensor of the whole, drawn after the
+/// digest and the commitments.
+fn views_points<P: Pcs<F, EF>, T: Transcript<F, EF>>(
+    pcs: &P,
+    groups: &[Committed<P::Commitment>],
+    digest: &[u8; 32],
+    t: &mut T,
+) -> Vec<Vec<EF>> {
+    t.observe_label(digest);
+    t.observe_label(pcs.describe().as_bytes());
+    for g in groups {
+        pcs.observe(&g.commitment, t);
+    }
+    groups[0]
+        .members
+        .iter()
+        .map(|(_, m)| t.sample_exts(m.layout.num_variables()))
+        .collect()
+}
+
+/// The claims of the views proof on one commitment of `com_W`, those on its
+/// members, or nothing when a member is not in the whole.
+fn views_claims<C>(
+    group: &Committed<C>,
+    whole: &[(String, Member)],
+    points: &[Vec<EF>],
+    values: &[EF],
+) -> Result<Vec<(usize, Claim<EF>)>> {
+    group
+        .members
+        .iter()
+        .enumerate()
+        .map(|(j, (name, m))| {
+            let k = whole
+                .iter()
+                .position(|(n, w)| n == name && w == m)
+                .ok_or_else(|| {
+                    TabpfnError::Statement(format!("{name} is in a part and not in the whole"))
+                })?;
+            Ok((j, Claim::new(name, points[k].clone(), values[k])))
+        })
+        .collect()
+}
+
+/// The views proof of a `com_W` of the tensors `tensors`, which its maker publishes
+/// with it.
+pub(crate) fn prove_views_of<P: Pcs<F, EF>>(
+    pcs: &P,
+    com_w: &Commitments<P>,
+    tensors: &BTreeMap<String, Tensor<F>>,
+) -> Result<ViewsProof<P::Opening>> {
+    let groups = com_w.committed();
+    let mut t = new_transcript(b"zktfm com_W views");
+    let points = views_points(pcs, &groups, &com_w.digest, &mut t);
+    let whole = &groups[0].members;
+    let values: Vec<EF> = whole
+        .iter()
+        .zip(&points)
+        .map(|((name, _), p)| tensors[name].eval(p))
+        .collect();
+    t.observe_exts(&values);
+    let mut openings = Vec::with_capacity(groups.len());
+    for (g, known) in groups.iter().zip(&com_w.groups) {
+        let claims = views_claims(g, whole, &points, &values)?;
+        let opened: Vec<Opened<'_, F, EF>> = claims
+            .iter()
+            .map(|(j, c)| Opened {
+                member: *j,
+                claim: c,
+                tensor: &tensors[&g.members[*j].0],
+            })
+            .collect();
+        openings.push(
+            pcs.open(&known.data, &g.member_layouts(), &opened, &mut t)
+                .map_err(|e| TabpfnError::Gkr(e.into()))?,
+        );
+    }
+    Ok(ViewsProof { values, openings })
+}
+
+/// Accept the views proof of the commitments `groups` of `com_W` under `digest`.
+pub(crate) fn verify_views_of<P: Pcs<F, EF>>(
+    pcs: &P,
+    groups: &[Committed<P::Commitment>],
+    digest: &[u8; 32],
+    proof: &ViewsProof<P::Opening>,
+) -> Result<()> {
+    let mut t = new_transcript(b"zktfm com_W views");
+    let points = views_points(pcs, groups, digest, &mut t);
+    let whole = &groups[0].members;
+    if proof.values.len() != whole.len() || proof.openings.len() != groups.len() {
+        return Err(TabpfnError::Statement(
+            "a views proof of another shape than com_W".into(),
+        ));
+    }
+    // Every tensor of a part is a tensor of the whole, and every tensor of the whole
+    // is in one part.
+    let in_parts: usize = groups[1..].iter().map(|g| g.members.len()).sum();
+    if in_parts != whole.len() {
+        return Err(TabpfnError::Statement(
+            "the parts of com_W are not a partition of its whole".into(),
+        ));
+    }
+    t.observe_exts(&proof.values);
+    for (g, opening) in groups.iter().zip(&proof.openings) {
+        let claims = views_claims(g, whole, &points, &proof.values)?;
+        let refs: Vec<(usize, &Claim<EF>)> = claims.iter().map(|(j, c)| (*j, c)).collect();
+        pcs.verify(&g.member_layouts(), &g.commitment, &refs, opening, &mut t)
+            .map_err(|e| TabpfnError::Statement(format!("the views of com_W: {e}")))?;
+    }
+    Ok(())
+}
+
+/// The views proof of `com_W` as `commit_params` made it.
+pub fn prove_views<P: Pcs<F, EF>>(
+    pcs: &P,
+    params: &Params,
+    com_w: &Commitments<P>,
+) -> Result<ViewsProof<P::Opening>> {
+    prove_views_of(pcs, com_w, &param_tensors(params)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use p3_field::PrimeCharacteristicRing;
+
+    use super::*;
+    use crate::pcs::{TrivialPcs, WhirPcs};
+
+    /// A `com_W` of two views of different tensors, the parts of a made-up
+    /// checkpoint with one weight changed: its views proof, made as honestly as the
+    /// views allow, from either checkpoint, is refused; the honest one's is accepted.
+    fn views_under<P: Pcs<F, EF>>(pcs: &P) {
+        let mut tensors = BTreeMap::new();
+        for (name, n) in [
+            ("block0.a.w", 7usize),
+            ("block0.a.b", 3),
+            ("block1.c.w", 5),
+            ("exp/e", 9),
+        ] {
+            let values: Vec<i64> = (0..3 * n as i64).map(|v| v * 7 - 11).collect();
+            tensors.insert(
+                name.to_string(),
+                Tensor::<F>::from_int(&["x", "y"], &IntTensor::new(vec![n, 3], values)).unwrap(),
+            );
+        }
+        let groups = com_w_groups(&tensors);
+        let honest = Commitments::grouped(pcs, "test", &groups).unwrap();
+        let mut changed = tensors.clone();
+        changed.get_mut("block0.a.w").unwrap().evals_mut()[4] += F::from_u64(3);
+        let other = com_w_groups(&changed);
+        let mixed_groups: Vec<_> = std::iter::once(groups[0].clone())
+            .chain(other[1..].iter().cloned())
+            .collect();
+        let mixed = Commitments::grouped(pcs, "test", &mixed_groups).unwrap();
+        let verdict = |c: &Commitments<P>, t: &BTreeMap<String, Tensor<F>>| {
+            let proof = prove_views_of(pcs, c, t)?;
+            verify_views_of(pcs, &c.committed(), &c.digest, &proof)
+        };
+        verdict(&honest, &tensors).unwrap();
+        assert!(verdict(&mixed, &tensors).is_err());
+        assert!(verdict(&mixed, &changed).is_err());
+        // The honest proof under another digest, i.e. of another statement.
+        let proof = prove_views_of(pcs, &honest, &tensors).unwrap();
+        assert!(verify_views_of(pcs, &honest.committed(), &[0; 32], &proof).is_err());
+    }
+
+    #[test]
+    fn views_are_bound() {
+        views_under(&TrivialPcs);
+        views_under(&WhirPcs::default());
+    }
+
+    /// The forgery of the review of M7 at the size of the model: the whole of the
+    /// exported checkpoint W and the parts of W', W with 64 weights of
+    /// `block0.item.k` raised by 3, under one digest. Without the views proof, an
+    /// offline proof under W' and a query under W verified against that digest; the
+    /// trusted `com_W` of the verifier is now refused for it, under both commitments,
+    /// and the honest `com_W` with its views proof is accepted.
+    #[test]
+    #[ignore]
+    fn mixed_views_are_refused() {
+        let dir = crate::model::export::export_dir_v2();
+        let path = dir.join("params.safetensors");
+        if !path.exists() {
+            eprintln!("skipping: no v2 export in {}", dir.display());
+            return;
+        }
+        let params = Params::load(&path).unwrap();
+        let mut changed = params.clone();
+        for x in changed
+            .layers
+            .get_mut("block0.item.k")
+            .unwrap()
+            .weight
+            .data
+            .iter_mut()
+            .take(64)
+        {
+            *x += 3;
+        }
+        fn under<P: Pcs<F, EF>>(pcs: &P, params: &Params, changed: &Params) {
+            let tensors = param_tensors(params).unwrap();
+            let groups = com_w_groups(&tensors);
+            let other = com_w_groups(&param_tensors(changed).unwrap());
+            let mixed: Vec<_> = std::iter::once(groups[0].clone())
+                .chain(other[1..].iter().cloned())
+                .collect();
+            let label = params_label(params, &pcs.describe());
+            let mixed = Commitments::grouped(pcs, &label, &mixed).unwrap();
+            assert_eq!(
+                com_w_digest(&pcs.describe(), params, &mixed.commitments()).unwrap(),
+                mixed.digest
+            );
+            for t in [&tensors, &param_tensors(changed).unwrap()] {
+                let proof = prove_views_of(pcs, &mixed, t).unwrap();
+                let r = ComW::verified(pcs, params, mixed.commitments(), mixed.digest, &proof);
+                assert!(r.is_err(), "{}", pcs.name());
+            }
+            let honest = commit_params(pcs, params).unwrap();
+            let proof = prove_views(pcs, params, &honest).unwrap();
+            ComW::verified(pcs, params, honest.commitments(), honest.digest, &proof).unwrap();
+        }
+        under(&TrivialPcs, &params, &changed);
+        under(&WhirPcs::default(), &params, &changed);
+    }
 }

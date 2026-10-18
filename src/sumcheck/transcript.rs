@@ -4,16 +4,23 @@
 //! only; the Plonky3 sumcheck transcripts borrow the same sponge for their rounds,
 //! so that one sequence of challenges runs through a whole proof.
 
-use p3_challenger::{DuplexChallenger, FieldChallenger, GrindingChallenger};
+use p3_challenger::{
+    CanObserve, CanSampleUniformBits, DuplexChallenger, FieldChallenger, GrindingChallenger,
+};
 use p3_field::{ExtensionField, Field};
 use p3_goldilocks::{Goldilocks, Poseidon2Goldilocks, default_goldilocks_poseidon2_16};
+use p3_symmetric::MerkleCap;
 
 use super::Claim;
 
 /// What a driver asks of the transcript. Any Plonky3 field challenger with
-/// base-field grinding witnesses implements it.
+/// base-field grinding witnesses, uniform bits and the Merkle caps of WHIR's
+/// commitments implements it, so that WHIR runs on the transcript of the proof.
 pub trait Transcript<F: Field, EF: ExtensionField<F>>:
-    FieldChallenger<F> + GrindingChallenger<Witness = F>
+    FieldChallenger<F>
+    + GrindingChallenger<Witness = F>
+    + CanSampleUniformBits<F>
+    + CanObserve<MerkleCap<F, [F; 4]>>
 {
     fn observe_base(&mut self, x: F) {
         self.observe(x);
@@ -59,7 +66,10 @@ impl<F, EF, C> Transcript<F, EF> for C
 where
     F: Field,
     EF: ExtensionField<F>,
-    C: FieldChallenger<F> + GrindingChallenger<Witness = F>,
+    C: FieldChallenger<F>
+        + GrindingChallenger<Witness = F>
+        + CanSampleUniformBits<F>
+        + CanObserve<MerkleCap<F, [F; 4]>>,
 {
 }
 

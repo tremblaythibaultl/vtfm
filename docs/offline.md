@@ -131,7 +131,8 @@ The verifier of a cut builds the chunks of the cut, in order, and requires one p
 per chunk, in that order. It builds the graph of each chunk from the parameter file and
 the sizes, gives it its commitments, the parameters from `com_W`, the inputs from
 `com_X`, the cache, the boundaries from the statement and the public selection of the
-column embeddings, which it commits itself, and verifies it in its transcript. A
+column embeddings, which it commits itself (since M7, 2026-10-18, `whir.md`: which it
+holds and evaluates), and verifies it in its transcript. A
 boundary is a committed input which no edge defines, so that its opening must show
 zeros off its real positions, as for every input (`gkr.md`). The prover of
 `prove-offline` proves the chunks one at a time and verifies each against the

@@ -12,8 +12,8 @@ use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete};
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{NullSink, Ops, Params, Run, phase_a_block};
-use zktfm::pcs::TrivialPcs;
-use zktfm::poly::{F, Tensor};
+use zktfm::pcs::{Digest, TrivialPcs, WhirPcs};
+use zktfm::poly::{EF, F, Tensor};
 use zktfm::sumcheck::new_transcript;
 use zktfm::tabpfn::chunk::{Chunk, Cut, boundary_layouts, com_x_layouts, plan, stream_name};
 use zktfm::tabpfn::chunk_advice::{chunk_witness, train_dims};
@@ -21,8 +21,8 @@ use zktfm::tabpfn::offline::{
     self, Offline, Statement, TrustedTraining, chunk_graph, commit_inputs,
 };
 use zktfm::tabpfn::{
-    self, Commitments, Settings, TabpfnError, Trusted, cache_tensor, com_w_digest, com_w_layouts,
-    commit_params,
+    self, ComW, Commitments, Settings, TabpfnError, Trusted, cache_tensor, com_w_digest,
+    com_w_layouts, commit_params, setup::com_w_groups,
 };
 
 mod common;
@@ -63,7 +63,7 @@ fn setup(name: &str) -> Option<Setup> {
 }
 
 impl Setup {
-    fn trusted(&self) -> TrustedTraining<[u8; 32]> {
+    fn trusted(&self) -> TrustedTraining<Vec<Digest>> {
         TrustedTraining::of(&self.com_w, &self.com_x, train_dims(&self.run))
     }
 
@@ -116,15 +116,16 @@ impl Setup {
 
 fn statement_of<'t>(
     params: &Params,
-    trusted: &'t TrustedTraining<[u8; 32]>,
+    trusted: &'t TrustedTraining<Vec<Digest>>,
     off: &Offline<TrivialPcs>,
-) -> Result<Statement<'t, [u8; 32]>, TabpfnError> {
+) -> Result<Statement<'t, Vec<Digest>>, TabpfnError> {
     Statement::new(
+        &TrivialPcs,
         params,
         trusted,
         off.cut,
-        &off.com_kv.known["cache"].0,
-        &off.boundaries.commitments(),
+        off.com_kv.commitment(),
+        &off.boundaries.by_name(),
     )
 }
 
@@ -145,11 +146,7 @@ fn small_case_last_block_relations() {
     let pcs = TrivialPcs;
     // The digest of com_W, which the statement binds, without committing the
     // parameters: no proof is made.
-    let com_w = Commitments::<TrivialPcs> {
-        known: BTreeMap::new(),
-        layouts: BTreeMap::new(),
-        digest: [7; 32],
-    };
+    let com_w = Commitments::<TrivialPcs>::placeholder([7; 32]);
     let com_x = commit_inputs(&pcs, &run).unwrap();
     let off = Offline::new(&pcs, &params, &com_w, &com_x, &run, Cut::Block).unwrap();
     assert!(off.cache_checked);
@@ -190,15 +187,20 @@ fn cuts_and_statement() {
     let pcs = TrivialPcs;
     let settings = Settings::default();
     let dims = train_dims(&run);
-    let fake = |layouts: BTreeMap<String, zktfm::poly::Layout>| -> BTreeMap<String, [u8; 32]> {
-        layouts.into_keys().map(|n| (n, [3; 32])).collect()
+    let fake = |layouts: BTreeMap<String, zktfm::poly::Layout>| -> BTreeMap<String, Vec<Digest>> {
+        layouts.into_keys().map(|n| (n, vec![[3; 32]])).collect()
     };
-    let com_w = fake(com_w_layouts(&params).unwrap());
-    let com_x = fake(com_x_layouts(&params, dims).unwrap());
+    let com_w: Vec<Vec<Digest>> = com_w_groups(&com_w_layouts(&params).unwrap())
+        .iter()
+        .map(|g| vec![[3; 32]; g.len()])
+        .collect();
+    let com_x: Vec<Digest> = vec![[3; 32]; com_x_layouts(&params, dims).unwrap().len()];
     let trusted = TrustedTraining {
-        com_w_digest: com_w_digest(&params, &com_w).unwrap(),
+        com_w: ComW::assume_consistent(
+            com_w.clone(),
+            com_w_digest("trivial", &params, &com_w).unwrap(),
+        ),
         com_x_digest: offline::com_x_digest(&params, dims, &com_x).unwrap(),
-        com_w,
         com_x,
         dims,
     };
@@ -218,7 +220,8 @@ fn cuts_and_statement() {
             }
         }
         let boundaries = fake(layouts);
-        let statement = Statement::new(&params, &trusted, cut, &[1; 32], &boundaries).unwrap();
+        let statement =
+            Statement::new(&pcs, &params, &trusted, cut, &vec![[1; 32]], &boundaries).unwrap();
         // A chunk of another cut.
         let other = if cut == Cut::Column {
             Chunk::Block(0)
@@ -226,7 +229,7 @@ fn cuts_and_statement() {
             Chunk::Pre(0)
         };
         let empty = || zktfm::gkr::Proof {
-            commitments: vec![],
+            advice: None,
             steps: vec![],
             openings: vec![],
         };
@@ -236,15 +239,17 @@ fn cuts_and_statement() {
                 Err(TabpfnError::Statement(_))
             ));
             let mut extra = boundaries.clone();
-            extra.insert("stream99".into(), [3; 32]);
-            assert!(Statement::new(&params, &trusted, cut, &[1; 32], &extra).is_err());
+            extra.insert("stream99".into(), vec![[3; 32]]);
+            assert!(Statement::new(&pcs, &params, &trusted, cut, &vec![[1; 32]], &extra).is_err());
             let mut missing = boundaries.clone();
             missing.pop_first();
-            assert!(Statement::new(&params, &trusted, cut, &[1; 32], &missing).is_err());
+            assert!(
+                Statement::new(&pcs, &params, &trusted, cut, &vec![[1; 32]], &missing).is_err()
+            );
         }
         let proof = offline::OfflineProof {
             cut,
-            com_kv: [1; 32],
+            com_kv: vec![[1; 32]],
             boundaries: boundaries.clone(),
             chunks: plan.iter().map(|&c| (c, empty())).collect(),
         };
@@ -298,7 +303,7 @@ fn small_case_last_block() {
     let pcs = TrivialPcs;
     let alone = Offline::new(&pcs, &s.params, &s.com_w, &s.com_x, &bare, Cut::Block).unwrap();
     assert!(!alone.cache_checked);
-    assert_eq!(alone.com_kv.digest, off.com_kv.digest);
+    assert_eq!(alone.com_kv.digest(), off.com_kv.digest());
 }
 
 /// The three cuts of the small case prove and verify; under each, the cache of
@@ -318,7 +323,7 @@ fn small_case_cuts() {
         assert_eq!(reports.len(), plan(&s.params, off.dims, cut).len());
         let digest = offline::verify(&pcs, &s.params, &s.trusted(), &settings, Some(cut), &proof)
             .unwrap_or_else(|e| panic!("{cut:?}: {e}"));
-        assert_eq!(digest, off.com_kv.digest);
+        assert_eq!(digest, off.com_kv.digest());
         // The cache under com_KV is the export's: the query of M5 against it.
         let mut tp = new_transcript(b"zktfm-query");
         let (query, qproof, _) = tabpfn::prove(
@@ -333,8 +338,7 @@ fn small_case_cuts() {
         )
         .unwrap();
         let trusted = Trusted {
-            com_w: s.com_w.commitments(),
-            com_w_digest: s.com_w.digest,
+            com_w: ComW::of(&s.com_w),
             com_kv: proof.com_kv,
             com_kv_digest: digest,
         };
@@ -950,4 +954,148 @@ fn inputs_and_cache_are_bound() {
         rejected_at(&result, &format!("zero-check block{last}.cache.values")),
         "{result:?}"
     );
+}
+
+/// The proof of phase A under WHIR of `cut` on a run, verified, with a query of M5
+/// against the `com_KV` it returns when `query`; a value of a chunk's opening and a
+/// grinding witness of a WHIR proof, changed, are refused.
+fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
+    let pcs = WhirPcs::default();
+    let settings = Settings::default();
+    let com_w = commit_params(&pcs, params).unwrap();
+    let com_x = commit_inputs(&pcs, run).unwrap();
+    let trusted = TrustedTraining::of(&com_w, &com_x, train_dims(run));
+    let start = std::time::Instant::now();
+    let (proof, off, _) =
+        offline::prove(&pcs, params, &com_w, &com_x, run, cut, &settings).unwrap();
+    let size = proof.size(&pcs);
+    eprintln!(
+        "{} cut by {}: {} chunks in {:.1} s, proofs {} B, of which openings {} B",
+        run.name,
+        cut.name(),
+        proof.chunks.len(),
+        start.elapsed().as_secs_f64(),
+        size.total(),
+        size.openings
+    );
+    let verdict = |p: &offline::OfflineProofOf<WhirPcs>| {
+        offline::verify(&pcs, params, &trusted, &settings, Some(cut), p)
+    };
+    let digest = verdict(&proof).unwrap_or_else(|e| panic!("{} {cut:?}: {e}", run.name));
+    assert_eq!(digest, off.com_kv.digest());
+    let last = proof.chunks.len() - 1;
+    let mut bad = proof.clone();
+    bad.chunks[last].1.openings[0].0[0].values[0] += EF::ONE;
+    assert!(matches!(
+        verdict(&bad),
+        Err(TabpfnError::Gkr(GkrError::Pcs(_)))
+    ));
+    let mut bad = proof.clone();
+    bad.chunks[0].1.openings[0].0[0].whir.whir.final_pow_witness += F::ONE;
+    assert!(matches!(
+        verdict(&bad),
+        Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("WHIR")
+    ));
+    if !query {
+        return;
+    }
+    let (q, qproof, _) = tabpfn::prove(
+        &pcs,
+        params,
+        &com_w,
+        &off.com_kv,
+        run,
+        0,
+        &settings,
+        &mut new_transcript(b"zktfm-query"),
+    )
+    .unwrap();
+    let t = Trusted {
+        com_w: ComW::of(&com_w),
+        com_kv: proof.com_kv.clone(),
+        com_kv_digest: digest,
+    };
+    tabpfn::verify(
+        &pcs,
+        params,
+        &t,
+        &q,
+        &settings,
+        &qproof,
+        &mut new_transcript(b"zktfm-query"),
+    )
+    .unwrap();
+}
+
+/// Some chunks of a cut under WHIR, each proven and verified against the statement.
+fn chunks_under_whir(params: &Params, run: &Run, cut: Cut, chunks: &[Chunk]) {
+    let pcs = WhirPcs::default();
+    let settings = Settings::default();
+    let com_w = commit_params(&pcs, params).unwrap();
+    let com_x = commit_inputs(&pcs, run).unwrap();
+    let trusted = TrustedTraining::of(&com_w, &com_x, train_dims(run));
+    let off = Offline::new(&pcs, params, &com_w, &com_x, run, cut).unwrap();
+    let statement = Statement::new(
+        &pcs,
+        params,
+        &trusted,
+        cut,
+        off.com_kv.commitment(),
+        &off.boundaries.by_name(),
+    )
+    .unwrap();
+    for &chunk in chunks {
+        let (p, _) =
+            offline::prove_chunk(&pcs, params, &com_w, &com_x, &off, run, chunk, &settings)
+                .unwrap();
+        statement
+            .verify_chunk(&pcs, params, &settings, chunk, &p)
+            .unwrap_or_else(|e| panic!("{} {chunk:?}: {e}", run.name));
+    }
+}
+
+/// Phase A under WHIR, within the test budget: the small case uncut and cut by
+/// blocks, each followed by a query against the `com_KV` it returns; the four kinds of
+/// chunk of the cut by columns, those of block 0 (its first part, a column, the
+/// target column and its last part); and block 3 of the run at N = 128. The whole
+/// cuts at these sizes are `m8_full_cuts_under_whir`.
+#[test]
+#[ignore]
+fn cuts_under_whir() {
+    if let Some((params, run)) = load(SMALL) {
+        whole_cut_under_whir(&params, &run, Cut::None, true);
+        whole_cut_under_whir(&params, &run, Cut::Block, true);
+        let c = train_dims(&run).columns();
+        chunks_under_whir(
+            &params,
+            &run,
+            Cut::Column,
+            &[
+                Chunk::Pre(0),
+                Chunk::Column(0, 3),
+                Chunk::Column(0, c - 1),
+                Chunk::Post(0),
+            ],
+        );
+    }
+    if let Some((params, run)) = load("cmc_s0_N128") {
+        chunks_under_whir(&params, &run, Cut::Block, &[Chunk::Block(3)]);
+    }
+}
+
+/// The whole cut by columns of the small case and the whole cut by blocks at N = 128
+/// under WHIR, which belong to the scale measurements of M8: run with `ZKTFM_M8=1`.
+#[test]
+#[ignore = "M8: set ZKTFM_M8=1"]
+fn m8_full_cuts_under_whir() {
+    if std::env::var_os("ZKTFM_M8").is_none() {
+        eprintln!("skipping: ZKTFM_M8 is not set");
+        return;
+    }
+    if let Some((params, run)) = load(SMALL) {
+        whole_cut_under_whir(&params, &run, Cut::Column, true);
+    }
+    if let Some((params, run)) = load("cmc_s0_N128") {
+        whole_cut_under_whir(&params, &run, Cut::Block, false);
+    }
 }

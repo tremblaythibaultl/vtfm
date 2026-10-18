@@ -14,8 +14,8 @@ use zktfm::gkr::{
     CommitPolicy, CostSheet, GkrError, Graph, Kind, Witness, complete, prove, statement, verify,
 };
 use zktfm::logup::Grouping;
-use zktfm::pcs::{Digest, Pcs, TrivialPcs};
-use zktfm::poly::{EF, F, Layout, Tensor};
+use zktfm::pcs::{Digest, Member, Opened, Pcs, PcsError, TrivialPcs, WhirPcs};
+use zktfm::poly::{EF, F, Tensor};
 use zktfm::sumcheck::{Claim, Transcript, new_transcript};
 
 mod common;
@@ -260,46 +260,53 @@ fn every_mutation_is_rejected() {
 struct NoPaddingCheck;
 
 impl Pcs<F, EF> for NoPaddingCheck {
-    type Commitment = Digest;
+    type Commitment = Vec<Digest>;
     type ProverData = ();
-    type Opening = Vec<F>;
+    type Opening = Vec<Vec<F>>;
 
-    fn commit(&self, tensor: &Tensor<F>) -> (Digest, ()) {
-        Pcs::<F, EF>::commit(&TrivialPcs, tensor)
+    fn name(&self) -> &'static str {
+        "trivial without the padding"
     }
 
-    fn observe<T: Transcript<F, EF>>(&self, commitment: &Digest, t: &mut T) {
+    fn commit(&self, members: &[(&Tensor<F>, bool)]) -> zktfm::pcs::Result<(Vec<Digest>, ())> {
+        Pcs::<F, EF>::commit(&TrivialPcs, members)
+    }
+
+    fn observe<T: Transcript<F, EF>>(&self, commitment: &Vec<Digest>, t: &mut T) {
         Pcs::<F, EF>::observe(&TrivialPcs, commitment, t)
     }
 
     fn open<T: Transcript<F, EF>>(
         &self,
         data: &(),
-        tensor: &Tensor<F>,
-        claim: &Claim<EF>,
+        members: &[Member],
+        claims: &[Opened<'_, F, EF>],
         t: &mut T,
-    ) -> Vec<F> {
-        TrivialPcs.open(data, tensor, claim, t)
+    ) -> zktfm::pcs::Result<Vec<Vec<F>>> {
+        TrivialPcs.open(data, members, claims, t)
     }
 
     fn verify<T: Transcript<F, EF>>(
         &self,
-        layout: &Layout,
-        _zero_padded: bool,
-        commitment: &Digest,
-        claim: &Claim<EF>,
-        opening: &Vec<F>,
+        members: &[Member],
+        commitment: &Vec<Digest>,
+        claims: &[(usize, &Claim<EF>)],
+        opening: &Vec<Vec<F>>,
         t: &mut T,
     ) -> zktfm::pcs::Result<()> {
-        TrivialPcs.verify(layout, false, commitment, claim, opening, t)
+        let loose: Vec<Member> = members
+            .iter()
+            .map(|m| Member::new(m.layout.clone(), false))
+            .collect();
+        TrivialPcs.verify(&loose, commitment, claims, opening, t)
     }
 
-    fn commitment_bytes(&self, _: &Digest) -> usize {
-        32
+    fn commitment_bytes(&self, c: &Vec<Digest>) -> usize {
+        32 * c.len()
     }
 
-    fn opening_bytes(&self, opening: &Vec<F>) -> usize {
-        8 * opening.len()
+    fn opening_bytes(&self, opening: &Vec<Vec<F>>) -> usize {
+        8 * opening.iter().map(Vec::len).sum::<usize>()
     }
 }
 
@@ -332,7 +339,7 @@ fn padded_advice_is_rejected() {
     let bad = forge(&graph, &given);
     let forged = statement(&graph, &TrivialPcs, &bad).unwrap();
     let true_statement = statement(&graph, &TrivialPcs, &honest).unwrap();
-    assert_eq!(forged.commitments, true_statement.commitments);
+    assert_eq!(forged.groups, true_statement.groups);
     assert_ne!(forged.outputs["res2"], toy.output().unwrap());
     run_with(&NoPaddingCheck, &graph, &bad, &bad).unwrap();
     let result = run_with(&TrivialPcs, &graph, &bad, &bad);
@@ -340,6 +347,61 @@ fn padded_advice_is_rejected() {
         matches!(&result, Err(GkrError::Pcs(e)) if e.to_string().contains("padded position")),
         "{result:?}"
     );
+    // WHIR commits the real positions only: the padded values are not committed, so
+    // that the claims which count them are not those of the commitment.
+    let result = run_with(&WhirPcs::default(), &graph, &bad, &bad);
+    assert!(rejected_by_pcs(&result, "not the committed"), "{result:?}");
+}
+
+fn rejected_by_pcs<T: std::fmt::Debug>(result: &Result<T, GkrError>, why: &str) -> bool {
+    matches!(result, Err(GkrError::Pcs(PcsError::Rejected(m))) if m.contains(why))
+}
+
+/// The small toy under WHIR: it proves and verifies, and is rejected when a value
+/// of the opening or a message of a WHIR proof changes, and when the opening of
+/// the advice comes from the proof of another statement. A committed value proven
+/// otherwise is the test `committed_table` of `gkr::proof`, under both commitments.
+#[test]
+fn small_toy_under_whir() {
+    let policy = CommitPolicy::default();
+    let (_, graph, witness) = setup(ToyDims::small(), policy, 12, Grouping::PerTable);
+    let pcs = WhirPcs::default();
+    run_with(&pcs, &graph, &witness, &witness).unwrap();
+
+    let public = statement(&graph, &pcs, &witness).unwrap();
+    // The values and the messages of the openings.
+    let prove_on = |label: &[u8]| {
+        prove(&graph, &pcs, &witness, &mut new_transcript(label))
+            .unwrap()
+            .0
+    };
+    let proof = prove_on(b"toy");
+    let verdict = |p: &zktfm::gkr::ProofOf<WhirPcs>, label: &[u8]| {
+        verify(&graph, &pcs, &public, p, &mut new_transcript(label))
+    };
+    verdict(&proof, b"toy").unwrap();
+    let last = proof.openings.len() - 1;
+    let mut bad = proof.clone();
+    bad.openings[last].0[0].values[0] += EF::ONE;
+    assert!(verdict(&bad, b"toy").is_err());
+    let mut bad = proof.clone();
+    bad.openings[last].0[0].whir.whir.final_pow_witness += F::ONE;
+    assert!(rejected_by_pcs(&verdict(&bad, b"toy"), "WHIR"));
+    // The advice's opening of the proof of another statement, here another label,
+    // which is valid there: replayed here, its values are those of other points.
+    let other = prove_on(b"other toy");
+    verify(
+        &graph,
+        &pcs,
+        &public,
+        &other,
+        &mut new_transcript(b"other toy"),
+    )
+    .unwrap();
+    let mut bad = proof.clone();
+    bad.openings[last] = other.openings[last].clone();
+    let result = verdict(&bad, b"toy");
+    assert!(rejected_by_pcs(&result, "not the committed"), "{result:?}");
 }
 
 /// The acceptance toy: 2^12 tokens in 64 groups of 64, 32 lanes and 64 hidden, with

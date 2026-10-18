@@ -1,5 +1,6 @@
-//! Command-line tools of zktfm. At M6: `check-export`, `check-model`, `bench`, `prove-toy`,
-//! `commit-params`, `prove-online` and `prove-offline`.
+//! Command-line tools of zktfm. At M7: `check-export`, `check-model`, `bench`, `prove-toy`,
+//! `commit-params`, `prove-online` and `prove-offline`, the last four under the trivial
+//! commitment or WHIR (`--pcs`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use zktfm::logup::{self, Grouping, LogupShape, LookupShape, Table};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
 use zktfm::model::{Params, Run, SiteStats, check_one_shot, check_rows, check_run};
-use zktfm::pcs::TrivialPcs;
+use zktfm::pcs::{Member, Opened, Pcs, TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, Layout, Tensor, embed};
 use zktfm::sumcheck::matmul::{self, MatmulShape, Operand, Restricted};
 use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
@@ -100,6 +101,9 @@ enum Command {
         /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// The commitment: `whir` or `trivial`.
+        #[arg(long, default_value = "whir")]
+        pcs: String,
     },
     /// Commit to the parameters and the large tables of an export (`com_W`) and
     /// print or write the commitments and their digest.
@@ -110,6 +114,9 @@ enum Command {
         /// Write the commitments as JSON.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// The commitment: `whir` or `trivial`.
+        #[arg(long, default_value = "whir")]
+        pcs: String,
     },
     /// Prove and verify a query: test row `row` of a run against `com_W` and the
     /// cache of its training set (`com_KV`), and print the times, sizes and costs.
@@ -133,6 +140,14 @@ enum Command {
         /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// The commitment: `whir` or `trivial`.
+        #[arg(long, default_value = "whir")]
+        pcs: String,
+        /// Also open `com_KV` alone at this many random points in one opening, for
+        /// each count, comma-separated, e.g. `1,16`: the opening of the cache for one
+        /// query and for a batch of queries.
+        #[arg(long, value_delimiter = ',')]
+        cache_openings: Vec<usize>,
     },
     /// Prove phase A of a run, `KV = PhaseA(W, X)`, under a cut: commit to the
     /// training rows (`com_X`), run the model once for the cache and the boundaries,
@@ -171,7 +186,27 @@ enum Command {
         /// `results/p2_cost.csv`.
         #[arg(long)]
         cost_csv: Option<PathBuf>,
+        /// The commitment: `whir` or `trivial`.
+        #[arg(long, default_value = "whir")]
+        pcs: String,
     },
+}
+
+/// Run `$f` with the commitment named `$name`.
+macro_rules! with_pcs {
+    ($name:expr, |$p:ident| $body:expr) => {
+        match $name.as_str() {
+            "trivial" => {
+                let $p = &TrivialPcs;
+                $body
+            }
+            "whir" => {
+                let $p = &WhirPcs::default();
+                $body
+            }
+            other => anyhow::bail!("unknown commitment {other}"),
+        }
+    };
 }
 
 fn main() -> anyhow::Result<()> {
@@ -192,6 +227,7 @@ fn main() -> anyhow::Result<()> {
             grouping,
             limb_bits,
             csv,
+            pcs,
         } => {
             let dims = ToyDims {
                 groups,
@@ -201,10 +237,13 @@ fn main() -> anyhow::Result<()> {
                 exp_bits,
                 seed: 7,
             };
-            prove_toy(dims, &policy, &grouping, limb_bits, csv)
+            with_pcs!(pcs, |p| prove_toy(
+                p, dims, &policy, &grouping, limb_bits, csv
+            ))
         }
-        Command::CommitParams { dir, out } => {
-            commit_params(dir.unwrap_or_else(zktfm::model::export::export_dir_v2), out)
+        Command::CommitParams { dir, out, pcs } => {
+            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
+            with_pcs!(pcs, |p| commit_params(p, dir, out))
         }
         Command::ProveOnline {
             dir,
@@ -214,19 +253,24 @@ fn main() -> anyhow::Result<()> {
             grouping,
             limb_bits,
             csv,
+            pcs,
+            cache_openings,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
                 limb_bits,
                 grouping: parse_grouping(&grouping)?,
             };
-            prove_online(
-                dir.unwrap_or_else(zktfm::model::export::export_dir_v2),
+            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
+            with_pcs!(pcs, |p| prove_online(
+                p,
+                dir,
                 &run,
                 row,
                 &settings,
                 csv,
-            )
+                &cache_openings
+            ))
         }
         Command::ProveOffline {
             dir,
@@ -239,6 +283,7 @@ fn main() -> anyhow::Result<()> {
             limb_bits,
             csv,
             cost_csv,
+            pcs,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -251,15 +296,17 @@ fn main() -> anyhow::Result<()> {
                 "none" => Cut::None,
                 other => anyhow::bail!("unknown cut {other}"),
             };
-            prove_offline(
-                dir.unwrap_or_else(zktfm::model::export::export_dir_v2),
+            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
+            with_pcs!(pcs, |p| prove_offline(
+                p,
+                dir,
                 &run,
                 cut,
                 chunk,
                 list,
                 &settings,
                 (csv, cost_csv),
-            )
+            ))
         }
     }
 }
@@ -282,37 +329,47 @@ fn parse_grouping(grouping: &str) -> anyhow::Result<Grouping> {
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn commit_params(dir: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
+fn commit_params<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
     let start = Instant::now();
     let params = Params::load(&dir.join("params.safetensors"))?;
     let load = start.elapsed().as_secs_f64();
     let start = Instant::now();
-    let com_w = tabpfn::commit_params(&TrivialPcs, &params)?;
+    let com_w = tabpfn::commit_params(pcs, &params)?;
     let commit = start.elapsed().as_secs_f64();
-    let entries: usize = com_w.layouts.values().map(Layout::len).sum();
+    let layouts = com_w.layouts();
+    let entries: usize = layouts.values().map(Layout::len).sum();
     println!(
-        "com_W of {} ({}): {} tensors, {entries} padded entries, digest {}",
+        "com_W of {} ({}) under {}: {} tensors, {entries} padded entries, digest {}",
         params.config_name,
         params.config_hash,
-        com_w.known.len(),
+        pcs.name(),
+        layouts.len(),
         com_w.hex_digest()
     );
     println!("time: load {load:.3} s, commit {commit:.3} s");
+    let start = Instant::now();
+    let views = tabpfn::prove_views(pcs, &params, &com_w)?;
+    let prove = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    tabpfn::ComW::verified(pcs, &params, com_w.commitments(), com_w.digest(), &views)?;
+    let verify = start.elapsed().as_secs_f64();
+    let bytes: usize = views
+        .openings
+        .iter()
+        .map(|o| pcs.opening_bytes(o))
+        .sum::<usize>()
+        + 16 * views.values.len();
+    println!(
+        "views proof, that the whole and the parts commit to the same tensors: prove {prove:.3} s, verify {verify:.3} s, {bytes} B"
+    );
     if let Some(path) = out {
-        let commitments: BTreeMap<String, String> = com_w
-            .known
-            .iter()
-            .map(|(n, (c, _))| (n.clone(), hex(c)))
-            .collect();
         let json = serde_json::json!({
             "config_name": params.config_name,
             "config_hash": params.config_hash,
+            "pcs": pcs.name(),
             "digest": com_w.hex_digest(),
-            "commitments": commitments,
+            "commitments": com_w.commitments(),
+            "tensors": layouts.keys().collect::<Vec<_>>(),
         });
         std::fs::write(&path, serde_json::to_string_pretty(&json)?)
             .with_context(|| format!("writing {}", path.display()))?;
@@ -321,31 +378,32 @@ fn commit_params(dir: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn prove_online(
+fn prove_online<P: Pcs<F, EF>>(
+    pcs: &P,
     dir: PathBuf,
     name: &str,
     row: usize,
     settings: &Settings,
     csv: Option<PathBuf>,
+    cache_openings: &[usize],
 ) -> anyhow::Result<()> {
     let params = Params::load(&dir.join("params.safetensors"))?;
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
-    let pcs = TrivialPcs;
     let start = Instant::now();
-    let com_w = tabpfn::commit_params(&pcs, &params)?;
+    let com_w = tabpfn::commit_params(pcs, &params)?;
     let commit_w = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let cache = tabpfn::cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C)?;
-    let com_kv = tabpfn::commit_cache(&pcs, cache)?;
+    let com_kv = tabpfn::commit_cache(pcs, cache.clone())?;
     let commit_kv = start.elapsed().as_secs_f64();
     let mut tp = new_transcript(b"zktfm-query");
     let (query, proof, report) =
-        tabpfn::prove(&pcs, &params, &com_w, &com_kv, &run, row, settings, &mut tp)?;
+        tabpfn::prove(pcs, &params, &com_w, &com_kv, &run, row, settings, &mut tp)?;
     let trusted = tabpfn::Trusted::of(&com_w, &com_kv)?;
     let start = Instant::now();
     let mut tv = new_transcript(b"zktfm-query");
-    tabpfn::verify(&pcs, &params, &trusted, &query, settings, &proof, &mut tv)?;
+    tabpfn::verify(pcs, &params, &trusted, &query, settings, &proof, &mut tv)?;
     let verifier = start.elapsed().as_secs_f64();
     let graph = tabpfn::graph(&params, query.dims, settings)?;
     let pairs: usize = graph
@@ -354,10 +412,11 @@ fn prove_online(
         .filter(|s| s.shape.table() == "exp")
         .map(|s| s.shape.layout().real_sizes().iter().product::<usize>())
         .sum();
-    let size = proof.size(&pcs);
+    let size = proof.size(pcs);
     let prover = report.prove.as_secs_f64();
     println!(
-        "query: {name} row {row}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        "query under {}: {name} row {row}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        pcs.name(),
         run.dims.N,
         run.dims.G,
         run.dims.C,
@@ -367,12 +426,12 @@ fn prove_online(
         settings.limb_bits
     );
     println!(
-        "graph: {} nodes, {} constraints, {} lookup sites in {} instances, {} committed tensors of {} entries",
+        "graph: {} nodes, {} constraints, {} lookup sites in {} instances, {} openings, {} committed entries",
         graph.nodes.len(),
         graph.constraints.len(),
         graph.sites.len(),
         graph.logup.instances().len(),
-        proof.commitments.len(),
+        proof.openings.len(),
         report.committed_entries
     );
     println!(
@@ -393,6 +452,7 @@ fn prove_online(
     if let Some(mb) = peak_rss_mb() {
         println!("peak RSS {mb:.0} MB");
     }
+    print_commitment_share(&report.sheet, prover);
     print_sheet("prover, node type", &report.sheet.by_kind());
     print_sheet("prover, category", &report.sheet.by_category());
     if let Some(path) = csv {
@@ -400,13 +460,76 @@ fn prove_online(
             .with_context(|| format!("writing {}", path.display()))?;
         println!("\nwrote {}", path.display());
     }
+    for &k in cache_openings {
+        open_cache(pcs, &com_kv, &cache, k)?;
+    }
+    Ok(())
+}
+
+/// The commitments' and openings' share of a prover's time.
+fn print_commitment_share(sheet: &CostSheet, prover: f64) {
+    let kinds = sheet.by_kind();
+    let of = |k: &str| kinds.get(k).map_or(0.0, |c| c.seconds);
+    let (commit, open) = (of("commit"), of("open"));
+    println!(
+        "commitment: commit {commit:.3} s, open {open:.3} s, {:.1}% of the prover",
+        100.0 * (commit + open) / prover
+    );
+}
+
+/// The opening of `com_KV` alone at `k` random points, the claims of `k` queries
+/// against one cache, in one opening: its time, its size and its verifier.
+fn open_cache<P: Pcs<F, EF>>(
+    pcs: &P,
+    com_kv: &tabpfn::Commitments<P>,
+    cache: &Tensor<F>,
+    k: usize,
+) -> anyhow::Result<()> {
+    let mut rng = SmallRng::seed_from_u64(k as u64);
+    let claims: Vec<Claim<EF>> = (0..k)
+        .map(|_| {
+            let point: Vec<EF> = (0..cache.num_variables())
+                .map(|_| EF::from_basis_coefficients_fn(|_| rng.random::<F>()))
+                .collect();
+            let value = cache.eval(&point);
+            Claim::new("cache", point, value)
+        })
+        .collect();
+    let members = vec![Member::new(cache.layout().clone(), true)];
+    let known = &com_kv.groups()[0];
+    let opened: Vec<Opened<'_, F, EF>> = claims
+        .iter()
+        .map(|c| Opened {
+            member: 0,
+            claim: c,
+            tensor: cache,
+        })
+        .collect();
+    let start = Instant::now();
+    let opening = pcs.open(
+        &known.data,
+        &members,
+        &opened,
+        &mut new_transcript(b"zktfm-cache"),
+    )?;
+    let open = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    let refs: Vec<(usize, &Claim<EF>)> = claims.iter().map(|c| (0, c)).collect();
+    let mut tv = new_transcript(b"zktfm-cache");
+    pcs.verify(&members, com_kv.commitment(), &refs, &opening, &mut tv)?;
+    let verify = start.elapsed().as_secs_f64();
+    println!(
+        "cache opening at {k} points: open {open:.3} s, verify {verify:.4} s, {} B",
+        pcs.opening_bytes(&opening)
+    );
     Ok(())
 }
 
 const OFFLINE_CSV: &str = "run,cut,chunk,nodes,pairs,committed_entries,graph_s,advice_s,complete_s,prover_s,verifier_s,messages_bytes,commitment_bytes,opening_bytes";
 
 #[allow(clippy::too_many_arguments)]
-fn prove_offline(
+fn prove_offline<P: Pcs<F, EF>>(
+    pcs: &P,
     dir: PathBuf,
     name: &str,
     cut: Cut,
@@ -438,12 +561,11 @@ fn prove_offline(
             })
             .collect::<anyhow::Result<_>>()?
     };
-    let pcs = TrivialPcs;
     let start = Instant::now();
-    let com_w = tabpfn::commit_params(&pcs, &params)?;
-    let com_x = offline::commit_inputs(&pcs, &run)?;
+    let com_w = tabpfn::commit_params(pcs, &params)?;
+    let com_x = offline::commit_inputs(pcs, &run)?;
     let commit_wx = start.elapsed().as_secs_f64();
-    let mut off = Offline::new(&pcs, &params, &com_w, &com_x, &run, cut)?;
+    let mut off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
     let graphs: Vec<gkr::Graph> = selected
         .iter()
         .map(|&c| offline::chunk_graph(&params, dims, cut, c, settings))
@@ -451,7 +573,8 @@ fn prove_offline(
     off.keep_for(&graphs.iter().collect::<Vec<_>>());
     drop(graphs);
     println!(
-        "phase A: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
+        "phase A under {}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
+        pcs.name(),
         dims.n,
         dims.g,
         dims.columns(),
@@ -464,7 +587,7 @@ fn prove_offline(
     println!(
         "setup: com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s; {}",
         off.pass.as_secs_f64(),
-        off.boundaries.known.len(),
+        off.boundaries.groups().len(),
         off.commit.as_secs_f64(),
         if off.cache_checked {
             "the cache is the export's"
@@ -476,22 +599,23 @@ fn prove_offline(
     println!("com_KV digest {}", off.com_kv.hex_digest());
     let trusted = TrustedTraining::of(&com_w, &com_x, dims);
     let statement = offline::Statement::new(
+        pcs,
         &params,
         &trusted,
         cut,
-        &off.com_kv.known["cache"].0,
-        &off.boundaries.commitments(),
+        off.com_kv.commitment(),
+        &off.boundaries.by_name(),
     )?;
     let mut rows = vec![OFFLINE_CSV.to_string()];
     let mut sheet = CostSheet::default();
     let (mut total_prove, mut total_verify, mut total_pairs, mut total_bytes) = (0.0, 0.0, 0, 0);
     for chunk in selected {
         let (proof, report) =
-            offline::prove_chunk(&pcs, &params, &com_w, &com_x, &off, &run, chunk, settings)?;
+            offline::prove_chunk(pcs, &params, &com_w, &com_x, &off, &run, chunk, settings)?;
         let start = Instant::now();
-        statement.verify_chunk(&pcs, &params, settings, chunk, &proof)?;
+        statement.verify_chunk(pcs, &params, settings, chunk, &proof)?;
         let verifier = start.elapsed().as_secs_f64();
-        let size = proof.size(&pcs);
+        let size = proof.size(pcs);
         let prover = report.prove.as_secs_f64();
         println!(
             "{:<14} {:>5} nodes {:>4} constraints {:>4} sites in {:>2} instances {:>11} pairs {:>11} committed  advice {:.3} s  limbs {:.3} s  prover {prover:.3} s  verifier {verifier:.3} s  proof {} B{}",
@@ -534,6 +658,7 @@ fn prove_offline(
     println!(
         "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; every chunk verified"
     );
+    print_commitment_share(&sheet, total_prove);
     if let Some(mb) = peak_rss_mb() {
         println!("peak RSS {mb:.0} MB");
     }
@@ -580,7 +705,8 @@ fn print_sheet(title: &str, rows: &BTreeMap<String, gkr::Cost>) {
     }
 }
 
-fn prove_toy(
+fn prove_toy<P: Pcs<F, EF>>(
+    pcs: &P,
     dims: ToyDims,
     policy: &str,
     grouping: &str,
@@ -598,16 +724,15 @@ fn prove_toy(
     let mut sheet = CostSheet::default();
     let witness = gkr::complete(&graph, &given, &mut sheet)?;
     let advice = start.elapsed().as_secs_f64();
-    let pcs = TrivialPcs;
-    let public = gkr::statement(&graph, &pcs, &witness)?;
+    let public = gkr::statement(&graph, pcs, &witness)?;
     let start = Instant::now();
     let (proof, prover_sheet) =
-        gkr::prove(&graph, &pcs, &witness, &mut new_transcript(b"zktfm-toy"))?;
+        gkr::prove(&graph, pcs, &witness, &mut new_transcript(b"zktfm-toy"))?;
     let prover = start.elapsed().as_secs_f64();
     let start = Instant::now();
     gkr::verify(
         &graph,
-        &pcs,
+        pcs,
         &public,
         &proof,
         &mut new_transcript(b"zktfm-toy"),
@@ -615,7 +740,7 @@ fn prove_toy(
     let verifier = start.elapsed().as_secs_f64();
     let advice_sheet = sheet.clone();
     sheet.merge(&prover_sheet);
-    let size = proof.size(&pcs);
+    let size = proof.size(pcs);
     let committed: usize = graph
         .nodes
         .iter()
@@ -623,7 +748,8 @@ fn prove_toy(
         .map(|n| n.layout.len())
         .sum();
     println!(
-        "toy: {} groups of {} tokens, {} lanes, {} hidden, {} pairs ({} beyond the table of 2^{}), policy {}, {grouping:?}, limbs of {limb_bits}",
+        "toy under {}: {} groups of {} tokens, {} lanes, {} hidden, {} pairs ({} beyond the table of 2^{}), policy {}, {grouping:?}, limbs of {limb_bits}",
+        pcs.name(),
         dims.groups,
         dims.tokens,
         dims.lanes,
@@ -634,12 +760,12 @@ fn prove_toy(
         policy.describe()
     );
     println!(
-        "graph: {} nodes, {} constraints, {} lookup sites in {} instances, {} committed tensors of {} entries",
+        "graph: {} nodes, {} constraints, {} lookup sites in {} instances, {} openings, {} committed entries",
         graph.nodes.len(),
         graph.constraints.len(),
         graph.sites.len(),
         graph.logup.instances().len(),
-        proof.commitments.len(),
+        proof.openings.len(),
         committed
     );
     println!(
@@ -656,6 +782,7 @@ fn prove_toy(
     if let Some(mb) = peak_rss_mb() {
         println!("peak RSS {mb:.0} MB");
     }
+    print_commitment_share(&prover_sheet, prover);
     print_sheet("advice", &advice_sheet.by_kind());
     print_sheet("prover, node type", &prover_sheet.by_kind());
     print_sheet("prover, category", &prover_sheet.by_category());

@@ -128,6 +128,8 @@ pub struct InstanceShape<F> {
     name: String,
     table: TableShape,
     lookups: Vec<LookupShape<F>>,
+    /// The bits each instance reaches with its grinding, `SECURITY_BITS` but in tests.
+    security: usize,
 }
 
 impl<F: Field> InstanceShape<F> {
@@ -155,6 +157,7 @@ impl<F: Field> InstanceShape<F> {
             name: name.to_string(),
             table: table.clone(),
             lookups,
+            security: SECURITY_BITS,
         })
     }
 
@@ -189,12 +192,33 @@ impl<F: Field> InstanceShape<F> {
     }
 
     /// One line which binds the instance in a transcript.
+    /// The leaves of every tree of the instance, the sites' and the table's: the
+    /// degree in `α` of the identity of LogUp.
+    pub fn leaves(&self) -> usize {
+        self.lookups.iter().map(|l| l.layout.len()).sum::<usize>() + self.table.padded_size()
+    }
+
+    /// The bits of grinding before `α`: the identity of LogUp holds for a wrong
+    /// lookup at no more than `2 · leaves` values of `α` in the extension of `2^128`,
+    /// and the grinding brings each instance to `SECURITY_BITS` at least.
+    pub fn pow_bits(&self) -> usize {
+        let error = 1 + crate::poly::log2_ceil(self.leaves());
+        (error + self.security).saturating_sub(EXTENSION_BITS)
+    }
+
+    /// The same instance at another target, for the tests of the grinding.
+    pub fn with_security(mut self, bits: usize) -> Self {
+        self.security = bits;
+        self
+    }
+
     pub fn describe(&self) -> String {
         let sites: Vec<String> = self.lookups.iter().map(|l| l.describe()).collect();
         format!(
-            "logup {} on {}: {}",
+            "logup {} on {} at {} bits: {}",
             self.name,
             self.table.describe(),
+            self.security,
             sites.join("; ")
         )
     }
@@ -202,6 +226,9 @@ impl<F: Field> InstanceShape<F> {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InstanceProof<F, EF> {
+    /// The witness of the grinding before `α` and `β`, `0` when the instance needs
+    /// none.
+    pow: F,
     /// The roots `(p, q)` of the trees of the sites, then of the table.
     roots: Vec<[EF; 2]>,
     trees: Vec<FractionProof<F, EF>>,
@@ -392,16 +419,44 @@ fn table_leaves<F: PrimeField64, EF: ExtensionField<F>>(
     (p, q)
 }
 
-fn sample_challenges<F, EF, T>(shape: &InstanceShape<F>, t: &mut T) -> (EF, EF)
+/// The bits of soundness each round of LogUp reaches at least, with its grinding.
+pub const SECURITY_BITS: usize = 100;
+/// The bits of the extension the challenges are drawn from, `p^2 ≥ 2^127.99`.
+const EXTENSION_BITS: usize = 127;
+
+/// The shape and the bits of grinding, which the verifier fixes from the graph, then
+/// the grinding witness, then `α` and `β`.
+fn bind_shape<F, EF, T>(shape: &InstanceShape<F>, t: &mut T)
 where
     F: TranscriptField,
     EF: ExtensionField<F>,
     T: Transcript<F, EF>,
 {
     t.observe_label(shape.describe().as_bytes());
+    t.observe_base(F::from_u64(shape.pow_bits() as u64));
+}
+
+fn sample_challenges<F, EF, T>(t: &mut T) -> (EF, EF)
+where
+    F: TranscriptField,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
     let alpha = t.sample_ext();
     let beta = t.sample_ext();
     (alpha, beta)
+}
+
+fn grind<F, EF, T>(shape: &InstanceShape<F>, t: &mut T) -> F
+where
+    F: TranscriptField,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
+    match shape.pow_bits() {
+        0 => F::ZERO,
+        bits => t.grind(bits),
+    }
 }
 
 /// `Σ_l p_l / q_l = p_T / q_T` on the roots, with every denominator nonzero.
@@ -441,7 +496,9 @@ where
             shape.table.padded_size()
         )));
     }
-    let (alpha, beta) = sample_challenges(shape, t);
+    bind_shape(shape, t);
+    let pow = grind(shape, t);
+    let (alpha, beta) = sample_challenges(t);
     // One tree at a time: built, its root observed, reduced and dropped, so that the
     // prover holds the largest tree of the instance and not their sum.
     let mut roots = Vec::with_capacity(shape.lookups.len() + 1);
@@ -493,6 +550,7 @@ where
     values.push(v);
     Ok((
         InstanceProof {
+            pow,
             roots,
             trees: proofs,
             values,
@@ -524,7 +582,24 @@ where
             proof.values.len()
         )));
     }
-    let (alpha, beta) = sample_challenges(shape, t);
+    bind_shape(shape, t);
+    match shape.pow_bits() {
+        0 if proof.pow.is_zero() => {}
+        0 => {
+            return Err(LogupError::Rejected(
+                "a grinding witness for an instance without grinding".into(),
+            ));
+        }
+        bits => {
+            if !t.check_witness(bits, proof.pow) {
+                return Err(LogupError::Rejected(format!(
+                    "the grinding witness of {} bits does not hold",
+                    bits
+                )));
+            }
+        }
+    }
+    let (alpha, beta) = sample_challenges(t);
     let mut lookups = Vec::with_capacity(shape.lookups.len());
     for (i, l) in shape.lookups.iter().enumerate() {
         let fs = l.fraction_shape();
@@ -756,6 +831,29 @@ mod tests {
         let (mut proof, _, _) = run(&c, &c.sites, &mult);
         proof.values[2][0] += EF::ONE;
         assert!(verify(&c.shape, &proof, &mut new_transcript(b"logup")).is_err());
+    }
+
+    /// The grinding before `α`: at a target which needs it, an honest witness is
+    /// accepted and another one refused, and a witness where none is due too.
+    #[test]
+    fn grinding() {
+        let c = case(7);
+        let mult = multiplicities(&c.shape, &c.table, &columns(&c.sites)).unwrap();
+        assert_eq!(c.shape.pow_bits(), 0);
+        let (mut proof, _, verified) = run(&c, &c.sites, &mult);
+        verified.unwrap();
+        proof.pow = F::ONE;
+        assert!(verify(&c.shape, &proof, &mut new_transcript(b"logup")).is_err());
+        let hard = Case {
+            shape: c.shape.clone().with_security(126),
+            ..c
+        };
+        assert!(hard.shape.pow_bits() >= 5);
+        let (mut proof, _, verified) = run(&hard, &hard.sites, &mult);
+        verified.unwrap();
+        proof.pow += F::ONE;
+        let r = verify(&hard.shape, &proof, &mut new_transcript(b"logup"));
+        assert!(matches!(r, Err(LogupError::Rejected(m)) if m.contains("grinding")));
     }
 
     /// The padding of both sides: a padded position of a site is not looked up,

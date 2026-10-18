@@ -30,27 +30,69 @@ use super::chunk_advice::{
     chunk_witness, column_selection, input_tensors, phase_a_pass, train_dims,
 };
 use super::query::QueryDims;
-use super::setup::{Commitments, cache_tensor, com_kv_digest, com_w_digest, digest_of};
+use super::setup::{
+    ComW, Commitments, cache_tensor, com_kv_committed, com_kv_digest, com_w_committed,
+    com_w_digest, com_w_parts, digest_of, members,
+};
 use super::{Result, Settings, TabpfnError};
-use crate::gkr::{self, CostSheet, Graph, Kind, Proof, ProofOf, ProofSize, Public, Witness};
+use crate::gkr::{
+    self, Committed, CostSheet, Graph, Kind, Proof, ProofOf, ProofSize, Public, Witness,
+};
 use crate::model::{Params, Run};
-use crate::pcs::Pcs;
+use crate::pcs::{Member, Pcs};
 use crate::poly::{EF, F, Layout, Tensor};
 use crate::sumcheck::{PoseidonTranscript, Transcript, new_transcript};
+
+/// The public inputs of a chunk, which the verifier holds.
+const PUBLIC: [&str; 1] = ["in.columns"];
 
 /// `com_X`: the features and the targets of the training rows of a run.
 pub fn commit_inputs<P: Pcs<F, EF>>(pcs: &P, run: &Run) -> Result<Commitments<P>> {
     Commitments::of(pcs, "com_X", &input_tensors(run)?)
 }
 
-/// The digest of `com_X` from its commitments and the sizes of the training set,
-/// which a verifier compares with the digest it trusts.
-pub fn com_x_digest<C: serde::Serialize>(
+/// `com_X` as the verifier holds it: its commitment and the members the sizes of the
+/// training set give.
+pub fn com_x_committed<C: Clone>(
     params: &Params,
     dims: QueryDims,
-    commitments: &BTreeMap<String, C>,
+    commitment: &C,
+) -> Result<Committed<C>> {
+    Ok(Committed {
+        commitment: commitment.clone(),
+        members: members(&com_x_layouts(params, dims)?),
+    })
+}
+
+/// The digest of `com_X` from its commitment and the sizes of the training set,
+/// which a verifier compares with the digest it trusts.
+pub fn com_x_digest<C: serde::Serialize + Clone>(
+    params: &Params,
+    dims: QueryDims,
+    commitment: &C,
 ) -> Result<[u8; 32]> {
-    digest_of("com_X", &com_x_layouts(params, dims)?, commitments)
+    digest_of("com_X", &[com_x_committed(params, dims, commitment)?])
+}
+
+/// The boundaries of a cut as the verifier holds them, one commitment each, in name
+/// order.
+fn boundary_groups<C: Clone>(
+    layouts: &BTreeMap<String, Layout>,
+    commitments: &BTreeMap<String, C>,
+) -> Result<Vec<Committed<C>>> {
+    if layouts.keys().ne(commitments.keys()) {
+        return Err(TabpfnError::Statement(
+            "the commitments and their layouts name different tensors".into(),
+        ));
+    }
+    Ok(layouts
+        .iter()
+        .zip(commitments.values())
+        .map(|((n, l), c)| Committed {
+            commitment: c.clone(),
+            members: vec![(n.clone(), Member::new(l.clone(), true))],
+        })
+        .collect())
 }
 
 /// What the prover of a cut holds after the pass of phase A: the cache and the
@@ -88,7 +130,7 @@ impl<P: Pcs<F, EF>> Offline<P> {
         let pass_time = start.elapsed();
         let start = Instant::now();
         let com_kv = super::setup::commit_cache(pcs, cache.clone())?;
-        let boundaries = Commitments::of(pcs, "boundaries", &pass.boundaries)?;
+        let boundaries = Commitments::apart(pcs, "boundaries", &pass.boundaries)?;
         let statement = statement_digest(
             &com_w.digest,
             &com_x.digest,
@@ -119,7 +161,7 @@ impl<P: Pcs<F, EF>> Offline<P> {
         com_x: &Commitments<P>,
     ) -> Result<()> {
         self.com_kv = super::setup::commit_cache(pcs, self.cache.clone())?;
-        self.boundaries = Commitments::of(pcs, "boundaries", &self.tensors)?;
+        self.boundaries = Commitments::apart(pcs, "boundaries", &self.tensors)?;
         self.statement = statement_digest(
             &com_w.digest,
             &com_x.digest,
@@ -134,8 +176,8 @@ impl<P: Pcs<F, EF>> Offline<P> {
     pub fn proof_of(&self, chunks: Vec<(Chunk, ProofOf<P>)>) -> OfflineProofOf<P> {
         OfflineProof {
             cut: self.cut,
-            com_kv: self.com_kv.known["cache"].0.clone(),
-            boundaries: self.boundaries.commitments(),
+            com_kv: self.com_kv.commitment().clone(),
+            boundaries: self.boundaries.by_name(),
             chunks,
         }
     }
@@ -215,23 +257,21 @@ pub fn chunk_graph(
 /// and the sizes of the training set.
 #[derive(Clone, Debug)]
 pub struct TrustedTraining<C> {
-    pub com_w: BTreeMap<String, C>,
-    pub com_w_digest: [u8; 32],
-    pub com_x: BTreeMap<String, C>,
+    pub com_w: ComW<C>,
+    pub com_x: C,
     pub com_x_digest: [u8; 32],
     pub dims: QueryDims,
 }
 
-impl<C: Clone> TrustedTraining<C> {
+impl<C: Clone + serde::Serialize> TrustedTraining<C> {
     pub fn of<P: Pcs<F, EF, Commitment = C>>(
         com_w: &Commitments<P>,
         com_x: &Commitments<P>,
         dims: QueryDims,
     ) -> Self {
         Self {
-            com_w: com_w.commitments(),
-            com_w_digest: com_w.digest,
-            com_x: com_x.commitments(),
+            com_w: ComW::of(com_w),
+            com_x: com_x.commitment().clone(),
             com_x_digest: com_x.digest,
             dims,
         }
@@ -341,17 +381,27 @@ pub fn prove_witness<P: Pcs<F, EF>>(
     witness: &Witness,
 ) -> Result<(ProofOf<P>, CostSheet)> {
     let mut t = transcript(&off.statement, chunk);
+    // The commitments in the verifier's order: those of com_W the chunk reads,
+    // com_X, com_KV and the boundaries the chunk reads, in name order.
+    let known: Vec<&gkr::Known<P>> = com_w_parts(&com_w.groups)
+        .iter()
+        .filter(|k| super::reads(graph, &k.committed))
+        .chain(com_x.known())
+        .chain(off.com_kv.known())
+        .chain(
+            off.boundaries
+                .known()
+                .into_iter()
+                .filter(|k| k.committed.names().any(|n| graph.id(n).is_some())),
+        )
+        .collect();
+    let values: Vec<&str> = PUBLIC
+        .iter()
+        .copied()
+        .filter(|n| graph.id(n).is_some())
+        .collect();
     Ok(gkr::prove_with(
-        graph,
-        pcs,
-        witness,
-        &[
-            &com_w.known,
-            &com_x.known,
-            &off.com_kv.known,
-            &off.boundaries.known,
-        ],
-        &mut t,
+        graph, pcs, witness, &known, &values, &mut t,
     )?)
 }
 
@@ -437,7 +487,8 @@ pub struct Statement<'t, C> {
 }
 
 impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
-    pub fn new(
+    pub fn new<P: Pcs<F, EF, Commitment = C>>(
+        pcs: &P,
         params: &Params,
         trusted: &'t TrustedTraining<C>,
         cut: Cut,
@@ -445,7 +496,9 @@ impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
         boundaries: &BTreeMap<String, C>,
     ) -> Result<Self> {
         let dims = trusted.dims;
-        if com_w_digest(params, &trusted.com_w)? != trusted.com_w_digest {
+        if com_w_digest(&pcs.describe(), params, trusted.com_w.commitments())?
+            != trusted.com_w.digest()
+        {
             return Err(TabpfnError::Statement(
                 "the parameter file and com_W are not those of the trusted checkpoint".into(),
             ));
@@ -457,14 +510,14 @@ impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
         }
         let com_kv_digest = com_kv_digest(params, dims.n, dims.columns(), com_kv)?;
         let layouts: BTreeMap<String, Layout> = boundary_layouts(params, dims, cut)?;
-        let boundaries_digest = digest_of("boundaries", &layouts, boundaries)?;
+        let boundaries_digest = digest_of("boundaries", &boundary_groups(&layouts, boundaries)?)?;
         Ok(Self {
             trusted,
             cut,
             com_kv: com_kv.clone(),
             boundaries: boundaries.clone(),
             digest: statement_digest(
-                &trusted.com_w_digest,
+                &trusted.com_w.digest(),
                 &trusted.com_x_digest,
                 &com_kv_digest,
                 cut,
@@ -474,41 +527,38 @@ impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
         })
     }
 
-    /// The verifier's commitments of a chunk's graph: the parameters from `com_W`,
-    /// the inputs from `com_X`, the cache, the boundaries, and the public selection of
-    /// the column embeddings, which it commits itself.
-    fn public<P: Pcs<F, EF, Commitment = C>>(
-        &self,
-        pcs: &P,
-        params: &Params,
-        graph: &Graph,
-    ) -> Result<Public<C>> {
-        let mut commitments = BTreeMap::new();
-        for n in &graph.nodes {
-            let missing = || TabpfnError::Statement(format!("no commitment to {}", n.name));
-            let c = match &n.kind {
-                Kind::Param => self
-                    .trusted
-                    .com_w
-                    .get(&n.name)
-                    .cloned()
-                    .ok_or_else(missing)?,
-                Kind::Input if n.name == "cache" => self.com_kv.clone(),
-                Kind::Input if n.name == "in.columns" => {
-                    let t = column_selection(params, self.trusted.dims)?;
-                    pcs.commit(&Tensor::new(n.layout.clone(), t.evals().to_vec())?)
-                        .0
-                }
-                Kind::Input => match self.trusted.com_x.get(&n.name) {
-                    Some(c) => c.clone(),
-                    None => self.boundaries.get(&n.name).cloned().ok_or_else(missing)?,
-                },
-                _ => continue,
-            };
-            commitments.insert(n.name.clone(), c);
+    /// The verifier's view of a chunk's graph: `com_W`, `com_X`, the cache, the
+    /// boundaries the chunk reads, and the public selection of the column
+    /// embeddings, which it holds and evaluates itself.
+    fn public(&self, params: &Params, graph: &Graph) -> Result<Public<C>> {
+        let dims = self.trusted.dims;
+        let layouts = boundary_layouts(params, dims, self.cut)?;
+        let read: Vec<Committed<C>> = boundary_groups(&layouts, &self.boundaries)?
+            .into_iter()
+            .filter(|g| g.names().any(|n| graph.id(n).is_some()))
+            .collect();
+        let mut groups: Vec<Committed<C>> =
+            com_w_parts(&com_w_committed(params, self.trusted.com_w.commitments())?)
+                .iter()
+                .filter(|g| super::reads(graph, g))
+                .cloned()
+                .collect();
+        groups.extend([
+            com_x_committed(params, dims, &self.trusted.com_x)?,
+            com_kv_committed(params, dims.n, dims.columns(), &self.com_kv)?,
+        ]);
+        groups.extend(read);
+        let mut values = BTreeMap::new();
+        if let Ok(n) = graph.node("in.columns") {
+            let t = column_selection(params, dims)?;
+            values.insert(
+                n.name.clone(),
+                Tensor::new(n.layout.clone(), t.evals().to_vec())?,
+            );
         }
         Ok(Public {
-            commitments,
+            groups,
+            values,
             outputs: BTreeMap::new(),
         })
     }
@@ -529,7 +579,7 @@ impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
             )));
         }
         let graph = chunk_graph(params, self.trusted.dims, self.cut, chunk, settings)?;
-        let public = self.public(pcs, params, &graph)?;
+        let public = self.public(params, &graph)?;
         let mut t = transcript(&self.digest, chunk);
         gkr::verify(&graph, pcs, &public, proof, &mut t)?;
         Ok(())
@@ -557,7 +607,14 @@ pub fn verify<P: Pcs<F, EF>>(
             cut.name()
         )));
     }
-    let statement = Statement::new(params, trusted, proof.cut, &proof.com_kv, &proof.boundaries)?;
+    let statement = Statement::new(
+        pcs,
+        params,
+        trusted,
+        proof.cut,
+        &proof.com_kv,
+        &proof.boundaries,
+    )?;
     let chunks = plan(params, trusted.dims, proof.cut);
     let given: Vec<Chunk> = proof.chunks.iter().map(|(c, _)| *c).collect();
     if given != chunks {

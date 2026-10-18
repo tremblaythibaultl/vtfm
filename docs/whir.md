@@ -1,0 +1,354 @@
+# WHIR (M7)
+
+This note closes milestone M7 of `docs/plan.md`. The commitments of the proofs of M4
+to M6 are now WHIR, over `p3-whir` at the pinned `0.9.0-rc.1`, in place of the trivial
+commitment, which stays available. A commitment is now to a group of tensors and is
+opened once per proof for every claim on it, so that WHIR pays its fixed cost once per
+group rather than once per tensor. The code is `src/pcs.rs` for the trait,
+`src/pcs/trivial.rs` for the trivial commitment, `src/pcs/whir.rs` for the adapter and
+`src/pcs/size.rs` for the size of a proof object. The graph prover binds and opens
+groups (`src/gkr/proof.rs`), and `tabpfn` commits `com_W`, `com_KV`, `com_X` and the
+boundaries as groups (`src/tabpfn/setup.rs`, `src/tabpfn/offline.rs`). The subcommands
+`prove-toy`, `commit-params`, `prove-online` and `prove-offline` take `--pcs whir` (the
+default) or `--pcs trivial`. Every number below comes from `cargo test`, from the
+ignored tests of `pcs`, `gkr`, `tabpfn` and `offline`, and from `cargo run --release`
+of the subcommands under `/usr/bin/time -l`, one run each. They were run on the
+development machine, an Apple M3 with 8 cores and 16 GB, with 8 rayon threads,
+against the v2 exports of `../quantization_experiments/exports/v2`. Following the test budget of the
+plan (Section 0), we measured a query at N = 128 and N = 1024 and one chunk of the
+one-time phase at N = 128, and nothing larger.
+
+## The commitment
+
+*Groups.* The trait of `pcs` commits to a list of tensors, the members of the group,
+each with a flag which says whether it must be zero off its real positions. An opening
+answers every claim on the members of one group at once, and the verifier is given the
+members as it knows them, i.e. their layouts and flags. The graph prover makes one
+group of the inputs and parameters it is not given, and one of all the advice of a
+proof, in node order; the commitments made outside a proof (`com_W`, `com_KV`, `com_X`
+and the boundaries) are groups which the statement names. Each group is bound in the
+transcript with a digest of its members, and opened once, after the sweep, at the
+claims the sweep keeps on its members. The trivial commitment is the same per tensor
+as before, a Keccak Merkle root per member, opened by sending each claimed member once.
+
+*Real positions.* A committed tensor which no edge defines must be zero off its real
+positions (plan, Section 3.4). The trivial commitment checks the zeros when it opens.
+WHIR commits the real positions only. The real box of a tensor, the product over its
+axes of `[0, size)`, is the disjoint union of aligned boxes of power-of-two sides, one
+per choice of a set bit of each size: 192 lanes padded to 256 are `[0, 128)` and
+`[128, 192)`, and a tensor of 40 tokens and 192 lanes has four boxes. Each box is a
+table of the stack. More precisely, the multilinear extension of the padded tensor at
+a point `r` is `Σ_B eq_B(r) · T_B(r_B)`. Here `eq_B` is the equality of the fixed high
+bits of the box's axes with its offset, in closed form, and `T_B(r_B)` is the box's
+table at the box's free variables. The opening sends every `T_B(r_B)` and the verifier
+checks the sum against the claim. As such, the padded positions are zero by
+construction: nothing is committed there, and a prover which counts a nonzero padded
+value in a claim is refused by the sum. A tensor which may be nonzero on its padding,
+a committed derived tensor, is one table of its padded size. The zero padding of the
+public inputs, which the verifier holds, is checked by the verifier.
+
+*Stacks.* The tables of a group are laid out in stacks of at most `2^24` entries, in
+the order of the members, a box larger than a stack being split along its leading free
+variables. Within a stack the tables are placed the largest first, so that every table
+is an aligned slice, i.e. the stack at a point whose leading coordinates are the
+table's selector. Both sides derive the stacks from the members alone. Each stack is
+one WHIR commitment, a Merkle root under Poseidon2 over its Reed-Solomon encoding, and
+the commitment of a group is the list of the roots of its stacks.
+
+*Openings.* A claim on a box is a claim on its stack at a point with Boolean leading
+coordinates. The claims on a stack are batched into one by the `batch` driver of M2,
+which fills only the slice of each such claim (M5), and WHIR opens the stack at the
+batched point, one claim per WHIR proof. The opening of a group is therefore, per
+stack with a claim, the values of the boxes, the batch and one WHIR proof. A first
+version of the adapter, since removed, gave WHIR one table and one claim per box
+instead, through the stacked layout of `p3-sumcheck`. Its cost grew with the square
+of the number of claims: under the Johnson bound, 4096 claims on tables of 2^8 took
+9.2 s to open and 8.8 s to verify. A query has thousands of boxes, and batching first
+makes the opening linear in them, as Table 1 shows.
+
+**Table 1: one opening of a stack of 2^20 entries in tables of equal size, one claim per
+table, under unique decoding, release build (`cargo test --release --lib pcs::whir --
+--ignored`), one run each.**
+
+| Tables | Open | Verify | Bytes |
+|---|---|---|---|
+| 1 of 2^20 | 0.31 s | 7.4 ms | 219,365 |
+| 256 of 2^12 | 0.53 s | 18 ms | 222,869 |
+| 1024 of 2^10 | 0.33 s | 14 ms | 234,549 |
+| 4096 of 2^8 | 0.39 s | 44 ms | 284,309 |
+
+The times of one run vary by up to a factor of two on this machine: the same opening
+of one table under the Johnson bound took 0.16 s and 0.41 s in two runs. We observe
+that the opening grows by 16 bytes per box and the verifier by 9 µs per box.
+
+## Parameters and security
+
+The parameters are those of `WhirParams::default()` in `src/pcs/whir.rs`, in one
+place: 100 bits per error term, unique decoding, a starting rate of 1/2, folding by
+2^4, 16 bits of grinding and stacks of at most 2^24 entries. The statement and the
+label of `com_W` bind them, through `Pcs::describe`. Unique decoding is the regime of
+no conjecture and of a single codeword per commitment. We chose it over the Johnson
+bound, which needs no conjecture either, and over the capacity regime, which does, for
+two reasons. First, under the Johnson bound a commitment leaves a list of candidate
+codewords open, 2^4.3 at our parameters, over which the error of every reduction
+drawn after the commitment is charged, i.e. every sumcheck and every lookup challenge
+of the proof, and a proof has several commitments the prover chooses. Second, in the
+quadratic extension of Goldilocks, of 128 bits, 16 bits of grinding afford stacks of
+at most 2^22 under the Johnson bound, against at least 2^31 under unique decoding
+(95.1 bits there). The capacity regime, at one claim per WHIR proof as here, gives
+97.9 bits at 2^14 and 96.6 bits at 2^18, but leaves 2^20.3 and 2^24.3 candidates and
+needs 18 bits of grinding at 2^22; at 1000 claims it finds no bound at 2^14. The price
+of unique decoding is in size, an opening of 2^20 being of 220 KB against 131 KB under
+the Johnson bound (`tables_cost`).
+
+**Table 2: the union of the error terms of one WHIR opening as `p3-whir` bounds them,
+in bits, at 16 bits of grinding and a rate of 1/2. Each term is of 100 bits at least.**
+
+| Stack | Unique decoding | Candidates | Johnson bound | Candidates |
+|---|---|---|---|---|
+| 2^10 | 100.3 | 1 | 99.3 | 2^4.3 |
+| 2^14 | 99.5 | 1 | 97.1 | 2^4.3 |
+| 2^18 | 98.7 | 1 | 96.5 | 2^4.3 |
+| 2^22 | 98.2 | 1 | 96.1 | 2^4.3 |
+| 2^24 | 97.6 | 1 | needs 20 bits of grinding | |
+| 2^31 | 95.1 | 1 | needs more grinding | |
+
+The bound does not move with the number of claims, from 1 to 10^5.
+
+*Soundness of a proof.* For Fiat-Shamir the figure which matters is round by round:
+the probability that one challenge, given what precedes it, lets a false claim
+through. Every round of the protocols of a proof reaches 100 bits at least:
+
+1. A sumcheck round of degree d errs with probability d / p^2, p^2 ≥ 2^127.99, i.e.
+   126.4 bits for d = 3, the largest degree of our drivers; the batching of k claims
+   and the challenge of a zero-check over n variables err with probability k / p^2 and
+   n / p^2, above 110 bits at our sizes;
+2. A LogUp instance of N lookups into a table of M rows errs at its challenge α with
+   probability 2(N + M) / p^2 (estimate of the degree of its identity), i.e. 98.5 bits
+   for the largest instance of a block chunk at N = 1024 and 95 bits under the empty
+   cut. The prover now grinds before α and β: the verifier fixes the bits from the
+   instance alone, `ceil(log2(N + M)) − 27` and none below 2^27 leaves, binds them in
+   the transcript and checks the witness, so that each instance reaches 100 bits; the
+   tuple compression by β errs with probability below w / p^2 for w columns;
+3. Each error term of WHIR is of 100 bits at least, by `p3-whir`'s configuration.
+
+The union bound over a whole proof is lower, since a proof has many rounds and
+several openings, and we report it without composing it more finely. The openings
+dominate. A query opens 3 stacks, i.e. 96 bits, and its 26 LogUp instances and its
+sumchecks add below 2^-100. A block chunk at N = 1024 opens about 84 stacks
+(estimate), i.e. 91 bits, and the 12 chunks of the one-time phase about 1000, i.e.
+88 bits. The views proof of `com_W` below opens 16 commitments once. These are union
+bounds over every opening a prover runs, which a statement of a fixed security would
+budget, e.g. by raising the bits per term of WHIR at M8; they do not bound one round.
+
+*The transcript.* WHIR runs on the transcript of the proof, the duplex sponge over
+Poseidon2 of M2, which the `Transcript` trait now asks to sample uniform bits and to
+observe Merkle caps, as WHIR's challenger does. The prover commits outside the
+transcript, since WHIR's commit binds nothing but the root and the graph binds the root
+where the statement says, with `observe` on both sides; the commit's own transcript is
+discarded. The opening runs after the sweep, on the transcript of the proof: the values
+of the boxes are observed, the batch draws its challenges, and WHIR draws its
+challenges from the same sponge and absorbs its messages into it. As such, every
+challenge of an opening follows the whole statement and every claim it opens, no
+challenger is seeded apart, and an opening replayed from another statement is refused,
+which `small_toy_under_whir` checks. WHIR opens each stack at the point of its batch,
+which the transcript draws after the commitments and the claims, from the sweep's
+points; this is what the prescribed-point mode of `p3-whir` requires of its caller.
+
+## The pipeline
+
+*`com_W`.* `com_W` now commits the parameters twice. The first commitment is to every
+tensor, which a query reads; it is one stack. The others are its parts, one per block,
+one for the embedding, one for the head and one for the value columns of the large
+tables, which a chunk of the one-time phase reads: a block chunk opens its block's and
+the tables'. Both are commitments to the public parameters, which a verifier that
+trusts the checkpoint can recompute, and the digest binds both, with the metadata and
+the parameters of the commitment. A single commitment would cost every chunk an
+opening of all the parameters; the parts alone would cost a query 15 WHIR proofs
+instead of one, about 3 MB.
+
+*The views proof.* The digest binds the two views but does not relate them: a digest
+of the whole of one checkpoint and the parts of another, W with 64 weights of
+`block0.item.k` raised by 3, let an offline proof under the parts and a query under
+the whole verify against it (the review of M7). As such, a verifier trusts a `com_W`
+only as `ComW`, made in one of two ways: from a `com_W` it committed itself from the
+checkpoint (`ComW::of`, `commit_params` being the only maker of a `com_W` outside the
+crate), or from published commitments with their views proof (`ComW::verified`). The
+views proof is made once, at setup (`prove_views`): a transcript seeded with the
+digest and the commitments draws a point per tensor, the prover sends every tensor at
+its point, and the whole and each part are opened there at those values. Under unique
+decoding a commitment is to one polynomial per tensor, so that two views of different
+tensors agree at the point of a tensor with probability at most its variables over
+p^2. It is of 16 openings: under WHIR, 5.0 s to prove, 0.09 s to verify and 3.4 MB,
+once per checkpoint (`commit-params`). The forgery is refused
+(`setup::tests::mixed_views_are_refused`, under both commitments).
+
+*`com_KV`, `com_X` and the boundaries.* `com_KV` is one group of one member, the
+cache, `com_X` one group of two, and each boundary of a cut its own group, since a
+chunk reads a few of them. The digests bind the members and the commitments of every
+group, length-prefixed as before.
+
+*Public inputs.* The public inputs of a query, i.e. the test row, the one-hot of its
+target and the selection of the column embeddings, and the selection of a chunk, are no
+longer committed: the verifier holds them, binds their digest in the statement,
+checks their zero padding and evaluates them at their claims.
+
+*What changed elsewhere.* The `Transcript` trait has the two bounds above. The graph
+prover's `Public` holds groups and public values, `Known` is a group with the prover's
+data, `prove_with` takes the names of the public values, and a proof has one
+commitment to its advice. The trivial opening sends each claimed member once, which
+makes the opening of `com_KV` for 16 queries the size of one. The unit test
+`committed_table` of `gkr::proof`, the prover of another table against the
+commitment of the true one, runs under both commitments.
+
+## Acceptance
+
+`cargo test` runs 94 tests in 2 min 14 s, 27 being ignored; it holds the unit tests of
+the adapter, of the views proof, of the sources of the verifier and of the grinding,
+the small toy under WHIR and the forgery of its padding under WHIR. The acceptance runs are ignored tests.
+
+1. The M4 toy, small and of 2^12 tokens, proves and verifies under WHIR
+   (`small_toy_under_whir`, `prove-toy`);
+2. The query of the small case and of `cmc_s0_N128`, row 0, proves and verifies under
+   WHIR with the logits of the export (`queries_under_whir`), and the query at N = 1024
+   of Table 3;
+3. Phase A of the small case uncut and cut by blocks proves and verifies under WHIR,
+   and a query of M5 verifies against the `com_KV` which the verifier of phase A
+   returns; under the cut by columns, the four kinds of chunk of block 0 (its first
+   part, a column, the target column and its last part) prove and verify against the
+   statement, and so does block 3 of `cmc_s0_N128` cut by blocks (`cuts_under_whir`).
+   The whole cut by columns of the small case, 133 chunks and 207 s, and the 12 blocks
+   at N = 128 test nothing WHIR adds and belong to the scale runs of M8: they are
+   `m8_full_cuts_under_whir`, which runs with `ZKTFM_M8=1`. Both passed in an earlier
+   run of this milestone, under the Johnson bound and stacks of 2^22, in 204 s and
+   84 s; we did not run them again.
+
+The soundness tests under WHIR are on the smallest case that has the property:
+
+1. A committed value proven otherwise, a table changed under the commitment to the true
+   one, every sumcheck holding: refused by the opening (`committed_table`);
+2. A nonzero padded entry: a tensor committed with one is refused at a claim which
+   counts it (`padding_is_not_committed`). The forgery through the padding of the
+   queries and keys of the toy (`padded_advice_is_rejected`) and of the queries of the
+   feature attention of block 0 of the small-case query (`padded_lane_under_whir`),
+   on which every relation holds, is refused by the trivial commitment at its check of
+   the zeros, by a commitment without that check not at all, and by WHIR at the sum of
+   the boxes;
+3. A message of a WHIR proof changed, its last grinding witness: refused by WHIR, in
+   the adapter, in the toy, in a query and in a chunk; and a prover which sends and
+   batches the values of another stack than the one it committed, so that the sum and
+   the batch hold, refused by WHIR alone (`only_whir_binds_the_stack`);
+4. An opening at the wrong point or of a wrong value: a fixed coordinate or a value is
+   refused by the sum, a free coordinate by the batch, a changed box value with the
+   claim moved to match by the batch (`open_and_reject`), a changed value of the
+   opening of `com_W` in a query and of a chunk's opening in phase A by the opening;
+   an opening missing a stack or a value of a stack, by its shape (`split_stacks`);
+5. An opening replayed from another statement: in the adapter on another transcript,
+   in the toy from a proof of another label, in a query from the proof of another row,
+   all refused, and a query against another `com_KV`;
+6. Stacks split, a group larger than a stack and a box larger than a stack: open and
+   verify, and refused under the roots in another order (`split_stacks`);
+7. The views of `com_W`: two views of different tensors under one digest, refused at
+   their views proof, on a made-up checkpoint (`views_are_bound`) and at the size of
+   the model (`mixed_views_are_refused`);
+8. Where the verifier finds an input (`sources_refuse`): a tensor committed twice, a
+   member of another layout or not zero-padded, a public value of another layout or
+   nonzero off its real positions, and an input with no commitment, all refused; and a
+   prover which binds the verifier's public values but sweeps another input, refused
+   at the verifier's evaluation of the value (`public_values_are_evaluated`);
+9. The grinding of LogUp: a witness changed, and a witness where none is due,
+   refused (`logup::instance::tests::grinding`).
+
+The mutation tests of M4 to M6 are unchanged and still pass under the trivial
+commitment.
+
+## Measurements
+
+Tables 3 to 5 give one run each, at 8 threads. They were measured before the grinding
+of LogUp and the views proof were added: at these sizes no LogUp instance reaches the
+2^27 leaves from which it grinds, and the views proof is made once, at setup. The times of the prover include its
+commitments to the advice and its openings, not the commitments made once, `com_W`
+and `com_KV`, which Table 3 gives apart.
+
+**Table 3: a query, row 0, under the two commitments.**
+
+| Run | Commitment | Prover | Commit, open | Share | Verifier | Proof | Openings | Peak RSS |
+|---|---|---|---|---|---|---|---|---|
+| `cmc_s0_N128`, C = 6 | trivial | 1.70 s | 0.16 s, 0.02 s | 10.5% | 0.88 s | 168 MB | 165 MB | 1.0 GB |
+| | WHIR | 6.74 s | 0.69 s, 4.62 s | 78.9% | 0.55 s | 3.85 MB | 0.93 MB | 2.7 GB |
+| `PhishingWebsites_s0_N1024`, C = 16 | trivial | 2.94 s | 0.27 s, 0.04 s | 10.3% | 1.37 s | 354 MB | 351 MB | 2.7 GB |
+| | WHIR | 12.05 s | 1.40 s, 7.84 s | 76.7% | 0.63 s | 4.72 MB | 1.02 MB | 2.5 GB |
+
+The sumcheck messages are of 2.92 MB at N = 128 and 3.69 MB at N = 1024, the same
+under both commitments. Made once, `com_W` takes 2.71 s under WHIR against 0.49 s,
+both views of it, and `com_KV` at N = 1024 takes 1.93 s against 0.19 s. We observe
+that WHIR divides the proof by 44 at N = 128 and by 75 at N = 1024, and that the
+proof is now mostly sumcheck messages, 78% of it at N = 1024. The verifier is faster,
+since it no longer hashes and evaluates the parameters and the cache. The prover is
+slower by a factor of 4, and three quarters of it is the commitment: at N = 1024 the
+query opens three stacks of about 2^24, the whole of `com_W`, the cache and the
+advice, at about 2.7 s each. Of the opening time, 2.5 s goes to the parameters of the
+linear layers, 1.9 s to the cache, 1.1 s to the tables and the multiplicities and
+1.0 s to the advice of the softmax. A query at N = 1024 costs 10.9 µs per attention
+pair under WHIR, against 2.7 µs under the trivial commitment.
+
+**Table 4: block 3 of `cmc_s0_N128` cut by blocks, 617,472 pairs and 2.31 · 10^7
+committed entries.**
+
+| Commitment | Prover | Commit, open | Share | Verifier | Proof | Messages | Openings | Peak RSS |
+|---|---|---|---|---|---|---|---|---|
+| trivial | 2.36 s | 0.26 s, 0.01 s | 11.3% | 0.58 s | 218 MB | 1.40 MB | 216 MB | 1.1 GB |
+| WHIR | 10.99 s | 1.33 s, 7.05 s | 76.2% | 0.29 s | 2.71 MB | 1.40 MB | 1.32 MB | 3.4 GB |
+
+The chunk opens the parts of `com_W` of its block and of the tables, `com_KV`, its two
+boundaries and its advice. Its proof is divided by 80, its verifier by 2, and its
+prover multiplied by 4.7, at 17.8 µs per pair against 3.8 µs. Its peak memory is
+three times that of the trivial commitment. The toy of M4 at 2^12 tokens behaves
+alike: 2.60 s of prover against 0.59 s, 0.058 s of verifier against 0.159 s, and a
+proof of 0.82 MB against 45 MB.
+
+**Table 5: `com_KV` alone opened at k random points in one opening, the claims of k
+queries against one cache (`prove-online --cache-openings 1,16`).**
+
+| Cache | k | WHIR: open | verify | bytes | Trivial: verify | bytes |
+|---|---|---|---|---|---|---|
+| N = 128, C = 6 | 1 | 0.19 s | 5.0 ms | 219,317 | 17 ms | 8,388,608 |
+| | 16 | 0.18 s | 5.5 ms | 218,581 | 232 ms | 8,388,608 |
+| N = 1024, C = 16 | 1 | 2.73 s | 7.6 ms | 328,250 | 0.21 s | 134,217,728 |
+| | 16 | 3.37 s | 7.5 ms | 326,234 | 3.27 s | 134,217,728 |
+
+We observe that the opening of 16 claims costs that of one to within 25%, in time and
+in size: the claims are batched into one before WHIR runs. As such, a batch of 16
+queries against one cache would pay 0.21 s of cache opening per query at N = 1024
+instead of 2.73 s, and the same holds of `com_W`, which every query opens whole. The
+queries are not batched in one proof yet; this measures the opening alone.
+
+## What M7 leaves
+
+WHIR makes the proofs small and the prover slow. A query at N = 1024 is of 4.72 MB
+and its prover of 12 s, of which 9.2 s are the commitment, and a block chunk at
+N = 128 of 2.71 MB and 11 s. Three levers are left to M8. First, the openings of
+`com_W` and `com_KV` are per query, 2.7 s each at N = 1024, and Table 5 shows that a
+batch of queries would share them; the batching of queries into one proof is not
+built. Second, the sumcheck messages are now 43 to 78% of a proof, i.e. the number
+of sumchecks, which batching the zero-checks of a site would reduce. Third, the
+parameters are a trade between proof size, prover time and soundness: the Johnson
+bound gives openings of 0.6 times the size at a list of 2^4.3 candidates per
+commitment, and larger stacks need more grinding under it. Every round of a proof
+reaches 100 bits, LogUp through its grinding, but the union bound over a proof's
+openings falls to 96 bits for a query and to about 88 bits for the one-time phase
+(estimate); a fixed target for whole proofs would raise the bits per term of WHIR,
+which M8 should price. The composition of the rounds is argued here, not proven. The
+views proof of `com_W` is made once per checkpoint, and a verifier which does not
+commit the checkpoint itself must check it before it trusts the digest. The peak memory under
+WHIR is three times that of the trivial commitment on a chunk, and the block chunk at
+N = 1024, which took 28 GB under the trivial commitment, was not tried. Proofs still
+have no serialised form, although the commitments and the openings serialise, so
+that there is no `verify` subcommand. Some statements of the earlier notes are
+superseded. The trivial commitment is no longer one root per tensor sent alone
+(`gkr.md`). The public inputs of a query and the selection of a chunk are evaluated by
+the verifier rather than committed (`tabpfn.md`, `offline.md`). `com_W` is two views
+of the parameters rather than one commitment per tensor (`tabpfn.md`). The
+hiding WHIR of `p3-whir` and its masked sumchecks are M10. The next milestone is M8,
+which makes the scale measurements of the plan under WHIR and takes the decisions of
+Table 1c.

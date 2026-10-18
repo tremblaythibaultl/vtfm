@@ -7,8 +7,8 @@ description = "Proofs of correct inference of the integer-only TabPFN v2 with su
 
 [dependencies]
 # Plonky3 is pinned to one release candidate; every use goes through our own traits.
-# p3-whir and p3-merkle-tree join at M7, same version.
-# p3-sumcheck and p3-challenger are used by the `sumcheck` module only.
+# p3-sumcheck and p3-challenger are used by the `sumcheck` module, and by `pcs::whir`
+# for the witness of a stack and the transcript.
 p3-field = "=0.9.0-rc.1"
 p3-goldilocks = "=0.9.0-rc.1"
 p3-multilinear-util = "=0.9.0-rc.1"
@@ -19,6 +19,12 @@ p3-maybe-rayon = { version = "=0.9.0-rc.1", features = ["parallel"] }
 # The trivial commitment of `pcs`: a Merkle tree under Keccak-256 (M4).
 p3-keccak = "=0.9.0-rc.1"
 p3-symmetric = "=0.9.0-rc.1"
+# The WHIR commitment of `pcs::whir` (M7): the protocol, its Merkle trees under
+# Poseidon2, the Reed-Solomon encoding and the row-major tables it commits.
+p3-whir = { version = "=0.9.0-rc.1", features = ["parallel"] }
+p3-merkle-tree = "=0.9.0-rc.1"
+p3-dft = "=0.9.0-rc.1"
+p3-matrix = "=0.9.0-rc.1"
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

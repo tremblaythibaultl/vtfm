@@ -36,8 +36,8 @@ use crate::sumcheck::Transcript;
 pub use advice::row_witness;
 pub use query::{QueryDims, QueryGraph};
 pub use setup::{
-    Commitments, cache_layout, cache_tensor, com_kv_digest, com_w_digest, com_w_layouts,
-    commit_cache, commit_params,
+    ComW, Commitments, ViewsProof, cache_layout, cache_tensor, com_kv_digest, com_w_digest,
+    com_w_layouts, commit_cache, commit_params, prove_views,
 };
 
 #[derive(Debug, Error)]
@@ -219,44 +219,59 @@ pub fn graph(params: &Params, dims: QueryDims, settings: &Settings) -> Result<Gr
     )
 }
 
-/// The verifier's view of a query: the commitments it holds and the outputs.
-pub fn public<P: Pcs<F, EF>>(
+/// The verifier's view of a query: `com_W` and `com_KV` with their members, the
+/// public inputs, which it holds and evaluates itself, and the logits.
+pub fn public<C: Clone>(
     graph: &Graph,
-    pcs: &P,
     params: &Params,
-    com_w: &BTreeMap<String, P::Commitment>,
-    com_kv: &P::Commitment,
+    trusted: &Trusted<C>,
     query: &Query,
-) -> Result<Public<P::Commitment>> {
+) -> Result<Public<C>> {
+    let (n, c) = (query.dims.n, query.dims.columns());
     let inputs = public_inputs(params, query)?;
-    let mut commitments = BTreeMap::new();
-    for n in &graph.nodes {
-        let c = match &n.kind {
-            Kind::Param => com_w
-                .get(&n.name)
-                .cloned()
-                .ok_or_else(|| TabpfnError::Statement(format!("{} is not in com_W", n.name)))?,
-            Kind::Input if n.name == "cache" => com_kv.clone(),
-            Kind::Input => {
-                let t = inputs
-                    .get(&n.name)
-                    .ok_or_else(|| TabpfnError::Statement(format!("no public input {}", n.name)))?;
-                pcs.commit(&Tensor::new(n.layout.clone(), t.evals().to_vec())?)
-                    .0
-            }
-            _ => continue,
-        };
-        commitments.insert(n.name.clone(), c);
+    let mut values = BTreeMap::new();
+    for node in &graph.nodes {
+        if matches!(node.kind, Kind::Input) && node.name != "cache" {
+            let t = inputs
+                .get(&node.name)
+                .ok_or_else(|| TabpfnError::Statement(format!("no public input {}", node.name)))?;
+            values.insert(
+                node.name.clone(),
+                Tensor::new(node.layout.clone(), t.evals().to_vec())?,
+            );
+        }
     }
     let outputs = graph
         .outputs
         .iter()
         .map(|&o| Ok((graph.nodes[o].name.clone(), logits_tensor(query)?)))
         .collect::<Result<_>>()?;
+    let mut groups = setup::com_w_whole(&setup::com_w_committed(
+        params,
+        trusted.com_w.commitments(),
+    )?)
+    .to_vec();
+    groups.push(setup::com_kv_committed(params, n, c, &trusted.com_kv)?);
     Ok(Public {
-        commitments,
+        groups,
+        values,
         outputs,
     })
+}
+
+/// Whether a graph reads a tensor of a commitment.
+pub fn reads<C>(graph: &Graph, group: &gkr::Committed<C>) -> bool {
+    group.names().any(|n| graph.id(n).is_some())
+}
+
+/// The names of the public inputs of a query graph, which the verifier holds.
+pub fn public_names(graph: &Graph) -> Vec<&str> {
+    graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, Kind::Input) && n.name != "cache")
+        .map(|n| n.name.as_str())
+        .collect()
 }
 
 /// What proving a query took, apart from the proof.
@@ -328,30 +343,30 @@ where
     ))
 }
 
-/// What a verifier holds of the setup: the commitments of `com_W` and `com_KV` and
-/// the digests it trusts, that of the checkpoint and that of the training set.
+/// What a verifier holds of the setup: `com_W` as it trusts it, i.e. committed by
+/// itself or with its views proof verified (`ComW`), and `com_KV` with the digest
+/// of the training set.
 #[derive(Clone, Debug)]
 pub struct Trusted<C> {
-    pub com_w: BTreeMap<String, C>,
-    pub com_w_digest: [u8; 32],
+    pub com_w: ComW<C>,
     pub com_kv: C,
     pub com_kv_digest: [u8; 32],
 }
 
-impl<C: Clone> Trusted<C> {
+impl<C: Clone + serde::Serialize> Trusted<C> {
     /// The verifier's view of commitments made by the setup.
     pub fn of<P: Pcs<F, EF, Commitment = C>>(
         com_w: &Commitments<P>,
         com_kv: &Commitments<P>,
     ) -> Result<Self> {
-        let (c, _) = com_kv
-            .known
-            .get("cache")
-            .ok_or_else(|| TabpfnError::Statement("com_KV commits no cache".into()))?;
+        if com_kv.layouts().keys().ne(["cache"]) || com_kv.groups.len() != 1 {
+            return Err(TabpfnError::Statement(
+                "com_KV is one commitment, to the cache".into(),
+            ));
+        }
         Ok(Self {
-            com_w: com_w.commitments(),
-            com_w_digest: com_w.digest,
-            com_kv: c.clone(),
+            com_w: ComW::of(com_w),
+            com_kv: com_kv.commitment().clone(),
             com_kv_digest: com_kv.digest,
         })
     }
@@ -378,11 +393,16 @@ where
     T: Transcript<F, EF>,
 {
     observe_digests(&com_w.digest, &com_kv.digest, t);
+    let known: Vec<&gkr::Known<P>> = setup::com_w_whole(&com_w.groups)
+        .iter()
+        .chain(com_kv.known())
+        .collect();
     Ok(gkr::prove_with(
         graph,
         pcs,
         witness,
-        &[&com_w.known, &com_kv.known],
+        &known,
+        &public_names(graph),
         t,
     )?)
 }
@@ -403,7 +423,8 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    if com_w_digest(params, &trusted.com_w)? != trusted.com_w_digest {
+    if com_w_digest(&pcs.describe(), params, trusted.com_w.commitments())? != trusted.com_w.digest()
+    {
         return Err(TabpfnError::Statement(
             "the parameter file and com_W are not those of the trusted checkpoint".into(),
         ));
@@ -415,8 +436,8 @@ where
         ));
     }
     let graph = graph(params, query.dims, settings)?;
-    let public = public(&graph, pcs, params, &trusted.com_w, &trusted.com_kv, query)?;
-    observe_digests(&trusted.com_w_digest, &trusted.com_kv_digest, t);
+    let public = public(&graph, params, trusted, query)?;
+    observe_digests(&trusted.com_w.digest(), &trusted.com_kv_digest, t);
     gkr::verify(&graph, pcs, &public, proof, t)?;
     Ok(())
 }

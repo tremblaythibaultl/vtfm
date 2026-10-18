@@ -33,6 +33,9 @@ by default the `v2` subdirectory of the above; the tests run on both when presen
     cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --list
     cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --chunk 5,6
     cargo test --release --test offline -- --ignored # three cuts, N = 128, every mutation, binding
+    cargo run --release -- prove-online --run cmc_s0_N128 --pcs trivial   # the trivial commitment
+    cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --cache-openings 1,16
+    cargo test --release --lib pcs::whir -- --ignored   # WHIR's cost against its tables
     sbatch --array=0-24 scripts/prove_offline_rorqual.sbatch   # phase A at N = 1024 on Rorqual
     sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node
     cargo bench                              # Goldilocks throughput
@@ -79,3 +82,14 @@ committed once, the advice of a chunk from `model`, and the prover and verifier 
 relations of the last block of the small case and the checks of the statement; the
 proofs of the small case under the three cuts, the runs at N = 128 and the soundness
 tests are `#[ignore]`.
+
+The commitments (milestone M7, `docs/whir.md`) are `pcs`: a commitment is to a group
+of tensors, opened once per proof for every claim on it, under the trivial commitment
+or WHIR (`pcs::whir`, over `p3-whir`), the default of the subcommands, which `--pcs
+trivial` replaces. WHIR commits the real positions of a tensor only, stacks the tensors
+of a group into polynomials of at most 2^24 entries, batches the claims on a stack into
+one and opens it on the transcript of the proof, at 100 bits per error term under
+unique decoding; every round of a proof reaches 100 bits, LogUp through its grinding,
+and the union over the openings of a proof is lower, 96 bits for a query (`docs/whir.md`).
+A verifier trusts `com_W` as committed from the checkpoint or with its views proof,
+which `commit-params` makes and checks.
