@@ -82,11 +82,15 @@ mkdir -p "$SLURM_TMPDIR/exports"
 cp "$EXPORT/params.safetensors" "$EXPORT/run_$RUN.safetensors" "$SLURM_TMPDIR/exports/"
 export ZKTFM_EXPORT_DIR_V2=$SLURM_TMPDIR/exports
 
-export RUSTFLAGS="-C target-cpu=native"
-export CARGO_TARGET_DIR=$SLURM_TMPDIR/target
 export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
-cargo build --release --offline --bin zktfm
-BIN=$CARGO_TARGET_DIR/release/zktfm
+# A binary built once (BIN, e.g. by scripts/m8/build.sbatch) is used as is; without
+# one the task builds its own.
+if [ -z "${BIN:-}" ]; then
+  export RUSTFLAGS="-C target-cpu=native"
+  export CARGO_TARGET_DIR=$SLURM_TMPDIR/target
+  cargo build --release --offline --bin zktfm
+  BIN=$CARGO_TARGET_DIR/release/zktfm
+fi
 
 # The chunks of this task: every index congruent to the task's modulo the tasks.
 COUNT=$("$BIN" prove-offline --run "$RUN" --cut "$CUT" --list | wc -l)

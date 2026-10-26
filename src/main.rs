@@ -148,6 +148,10 @@ enum Command {
         /// query and for a batch of queries.
         #[arg(long, value_delimiter = ',')]
         cache_openings: Vec<usize>,
+        /// Prove this many test rows, from `row` on, in one proof, which opens
+        /// `com_W` and `com_KV` once for all of them.
+        #[arg(long, default_value_t = 1)]
+        batch: usize,
     },
     /// Prove phase A of a run, `KV = PhaseA(W, X)`, under a cut: commit to the
     /// training rows (`com_X`), run the model once for the cache and the boundaries,
@@ -255,6 +259,7 @@ fn main() -> anyhow::Result<()> {
             csv,
             pcs,
             cache_openings,
+            batch,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -266,7 +271,7 @@ fn main() -> anyhow::Result<()> {
                 p,
                 dir,
                 &run,
-                row,
+                row..row + batch,
                 &settings,
                 csv,
                 &cache_openings
@@ -382,7 +387,7 @@ fn prove_online<P: Pcs<F, EF>>(
     pcs: &P,
     dir: PathBuf,
     name: &str,
-    row: usize,
+    rows: std::ops::Range<usize>,
     settings: &Settings,
     csv: Option<PathBuf>,
     cache_openings: &[usize],
@@ -398,29 +403,38 @@ fn prove_online<P: Pcs<F, EF>>(
     let com_kv = tabpfn::commit_cache(pcs, cache.clone())?;
     let commit_kv = start.elapsed().as_secs_f64();
     let mut tp = new_transcript(b"zktfm-query");
-    let (query, proof, report) =
-        tabpfn::prove(pcs, &params, &com_w, &com_kv, &run, row, settings, &mut tp)?;
+    let (row, batch) = (rows.start, rows.len());
+    let rows: Vec<usize> = rows.collect();
+    let (queries, proof, report) = tabpfn::prove_rows(
+        pcs, &params, &com_w, &com_kv, &run, &rows, settings, &mut tp,
+    )?;
     let trusted = tabpfn::Trusted::of(&com_w, &com_kv)?;
     let start = Instant::now();
     let mut tv = new_transcript(b"zktfm-query");
-    tabpfn::verify(pcs, &params, &trusted, &query, settings, &proof, &mut tv)?;
+    tabpfn::verify_rows(pcs, &params, &trusted, &queries, settings, &proof, &mut tv)?;
     let verifier = start.elapsed().as_secs_f64();
-    let graph = tabpfn::graph(&params, query.dims, settings)?;
-    let pairs: usize = graph
-        .sites
-        .iter()
-        .filter(|s| s.shape.table() == "exp")
-        .map(|s| s.shape.layout().real_sizes().iter().product::<usize>())
-        .sum();
+    let graph = tabpfn::graph(&params, queries[0].dims, settings)?;
+    let pairs: usize = batch
+        * graph
+            .sites
+            .iter()
+            .filter(|s| s.shape.table() == "exp")
+            .map(|s| s.shape.layout().real_sizes().iter().product::<usize>())
+            .sum::<usize>();
     let size = proof.size(pcs);
     let prover = report.prove.as_secs_f64();
+    let rows_name = if batch == 1 {
+        format!("row {row}")
+    } else {
+        format!("rows {row} to {} in one proof", row + batch - 1)
+    };
     println!(
-        "query under {}: {name} row {row}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        "query under {}: {name} {rows_name}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
         pcs.name(),
         run.dims.N,
         run.dims.G,
         run.dims.C,
-        query.logits.data,
+        queries[0].logits.data,
         settings.policy.describe(),
         settings.grouping,
         settings.limb_bits
@@ -441,6 +455,14 @@ fn prove_online<P: Pcs<F, EF>>(
         report.complete.as_secs_f64()
     );
     println!("per pair: prover {:.0} ns", 1e9 * prover / pairs as f64);
+    if batch > 1 {
+        println!(
+            "per query: prover {:.3} s, verifier {:.3} s, proof {} B",
+            prover / batch as f64,
+            verifier / batch as f64,
+            size.total() / batch
+        );
+    }
     println!(
         "proof: {} steps, messages {} B, commitments {} B, openings {} B, total {} B",
         proof.steps.len(),
@@ -449,6 +471,7 @@ fn prove_online<P: Pcs<F, EF>>(
         size.openings,
         size.total()
     );
+    print_messages(&proof.messages_by_kind());
     if let Some(mb) = peak_rss_mb() {
         println!("peak RSS {mb:.0} MB");
     }
@@ -464,6 +487,15 @@ fn prove_online<P: Pcs<F, EF>>(
         open_cache(pcs, &com_kv, &cache, k)?;
     }
     Ok(())
+}
+
+/// The sumcheck messages of a proof per kind of step.
+fn print_messages(kinds: &BTreeMap<&'static str, (usize, usize)>) {
+    let parts: Vec<String> = kinds
+        .iter()
+        .map(|(k, (n, b))| format!("{k} {n} steps {b} B"))
+        .collect();
+    println!("messages: {}", parts.join(", "));
 }
 
 /// The commitments' and openings' share of a prover's time.

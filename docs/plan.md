@@ -15,7 +15,7 @@ This section is for an agent which starts a milestone with nothing but this plan
 the two repositories. It says what is done, where everything is, how it is run and
 which rules the work follows.
 
-*Status.* Table 0 gives the state of each milestone on 2026-10-17. The semantics to
+*Status.* Table 0 gives the state of each milestone on 2026-10-26. The semantics to
 prove is v2 (Section 4). v1 stays supported by the model and the loader, and its
 tests keep passing.
 
@@ -32,9 +32,10 @@ tests keep passing.
 | M4 | done | `411d926` | `gkr.md` | `pcs` (trait, trivial Merkle commitment) and `gkr`: graph, commit policy, claim manager, instance grouping by powers of two, prover, verifier, per-node cost CSV, a toy v2 block at 2¹² tokens |
 | M5 | done | `fec78b5` | `tabpfn.md` | `tabpfn`: com_W with a digest which binds the metadata, com_KV, the v2 graph of a query, its advice from `model`, `commit-params` and `prove-online`, the six runs verified bit for bit, every advice class mutated |
 | M6 | done on the M3 | `a2da655` | `offline.md` | `tabpfn` offline: com_X with its in-proof input clamps, the phase A graph from the shared relations, the cuts by block, by column and none, the statement digest of the boundaries, the cache pinned to com_KV, `prove-offline`, the full run at N = 1024 and F = 30 cut by blocks on the laptop; the cluster run is deferred to M8 |
-| M7 | done | the M7 commit | `whir.md` | `pcs::whir` over `p3-whir`, the default: groups of tensors, real positions committed as aligned power-of-two boxes, stacks of at most 2²⁴ each batched to one claim and opened once, unique decoding with grinding, com_W in two views with a consistency proof, LogUp grinding, public inputs evaluated by the verifier |
-| M8 | next | | | |
-| M9 to M10 | not started | | | |
+| M7 | done | `59986b9` | `whir.md` | `pcs::whir` over `p3-whir`, the default: groups of tensors, real positions committed as aligned power-of-two boxes, stacks of at most 2²⁴ each batched to one claim and opened once, unique decoding with grinding, com_W in two views with a consistency proof, LogUp grinding, public inputs evaluated by the verifier |
+| M8 | done, cluster runs on the M7 code | the M8 commit | `m8.md` | the grids of a query and a chunk under WHIR and trivial on Rorqual, the whole one-time phase under the three cuts at every N, the settings and the thread count, the constants of the cost model and its crossover N, the decisions of Table 1c; the sites of a LogUp instance stacked into trees of 2²², the claims on committed leaves sent to the opening unbatched, proofs of a query divided by 2.1 to 2.4; several queries in one proof, `prove-online --batch k` |
+| M9 | next | | | |
+| M10 | not started | | | |
 
 *Repositories.* Two sibling directories. `../quantization_experiments` is the Python
 simulation: the package `qtab` (reference forward pass, fake quantization, strict
@@ -56,15 +57,15 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Evaluate a configuration on the 216 runs | `PYTHONPATH=. .venv/bin/python scripts/run_experiment.py configs/<name>.yaml --device cpu --shard i/n --save-rows`, one process per shard, then `scripts/merge_parts.py <name>`; about 20 minutes per configuration in 4 shards of 2 threads on the M3, or `cluster/run_experiment.sbatch` on Rorqual |
 | Export parameters and witnesses | `PYTHONPATH=. .venv/bin/python scripts/export_zktfm.py --config zktfm-v2 --out exports/v2 --small --full-trace --run cmc:0:128 ...` |
 | Cost a configuration under an arithmetisation | `qtab.cost.phase_a_builder(config, N, G, widths=w, arith="deferred-64")`, as `scripts/field_choice.py` does |
-| Rust unit tests and the small case, the inner loop | `cargo test`, about 2 minutes at M6, to be kept under 3 (see the test budget below) |
-| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 16 minutes at M6, run once per milestone before the commit |
+| Rust unit tests and the small case, the inner loop | `cargo test`, about 2 minutes at M8, to be kept under 3 (see the test budget below) |
+| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 18 minutes at M8, run once per milestone before the commit |
 | The large tests of one module | `cargo test --release --test <module> -- --ignored` |
 | Every exported run against its trace, with the widths | `cargo run --release -- check-model [--dir ../quantization_experiments/exports/v2] [--widths widths.csv]` |
 | Sumcheck benchmarks | `cargo run --release -- bench [--sizes 20,23,26] [--only zerocheck,matmul] [--csv bench.csv]`; `sbatch scripts/bench_rorqual.sbatch` on a node |
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 
 *Reading list.* Before a milestone, read this plan, then the note of every milestone
-before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`, `offline.md`, `whir.md`), then the quantization notes it
+before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`, `offline.md`, `whir.md`, `m8.md`), then the quantization notes it
 cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
 the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
 for the deferred arithmetisation and the field. Each note ends with a paragraph on
@@ -120,12 +121,25 @@ been run.
 times slower than the trivial commitment, three quarters of it in the commitment,
 and the sumcheck messages are now 43 to 78% of a proof, so they are what to shrink
 next. Each stack of at most 2²⁴ entries is one WHIR proof, about 84 per block chunk
-at N = 1024 (estimate), and the soundness of a proof is the union of its openings:
+at N = 1024 (estimate; M8 counts 41 to 55), and the soundness of a proof is the
+union of its openings:
 about 100 bits per Fiat-Shamir round, but of the order of 96 bits for a query and
 88 bits for the whole one-time phase as an interactive union bound (`whir.md`).
 Queries are not batched in one proof, the cache opening of 16 queries was measured
 alone, proofs have no serialised form, the peak memory of a chunk is three times
 that of the trivial commitment, and the block chunk at N = 1024 was not tried.
+
+*What M8 leaves to M9*, restated from `m8.md`. A query's proof is 1.8 to 2.0 MB alone
+and 0.9 to 1.2 MB per query in a batch of 4 to 8, and the one-time phase at N = 1024
+and F = 30 is about 200 MB cut by blocks, 20 minutes on one process or about 2.5
+minutes as 12 (estimate). The prover is half commitment, and a committed entry, 45 to
+74 ns, is as dear as a lookup or dearer, so that M9 should commit as little new
+advice as it can. The code items of M8 were measured on the laptop only;
+`scripts/m8/batch.sbatch` re-measures them on a node after `scripts/m8/build.sbatch`
+and has not been submitted, so the gains of batching are single laptop runs.
+Processes side by side on a node, the security levels of 110 bits for WHIR and LogUp,
+the merging of the zero-checks of one layout, and a serialised proof with a `verify`
+subcommand are not done.
 
 *Measured so far.* Table 0c gives the constants which exist, for the cost model of
 Section 8 and for sizing the next milestones.
@@ -161,6 +175,13 @@ Rorqual CPU node with 192 threads.**
 | Cache opening of 1 and of 16 queries under WHIR | 0.19 and 0.18 s, 219 KB, at N = 128; 2.7 and 3.4 s, 327 KB, at N = 1024 | | `whir.md` |
 | com_W under WHIR, both views / their consistency proof, made once | 2.7 s / 5.0 s to prove, 0.09 s to verify, 3.4 MB | | `whir.md` |
 | Multiplicities, per lookup | 5 to 16 ns | | `logup.md`, Table 1 |
+| Query at N = 128 / N = 1024 and F = 30 under WHIR, M7 code, prover (commitment share) / verifier / proof | | 4.7 to 6.4 s (37 to 47%) / 1.0 to 1.2 s / 3.9 to 4.5 MB; 8.2 to 9.3 s (44 to 46%) / 1.2 s / 4.7 MB, at 16 threads | `m8.md`, Table 1 |
+| Block chunk at N = 1024 and F = 30 under WHIR, M7 code, prover / verifier / proof / peak | | 77 to 80 s / 1.08 s / 18.9 MB / 58 GB, at 32 threads; 755 to 786 ns per pair | `m8.md`, Table 3 |
+| One-time phase at N = 1024 and F = 30, cut by blocks / columns / none, summed prover / proof / peak | | 1,039 s / 202 MB / 60 GB; 1,560 s / 536 MB / 26 GB per task; 1,689 s / 186 MB / 544 GB | `m8.md`, Table 4 |
+| Best thread count per process | | 16 for a query, 16 to 32 for a chunk; 64 is slower and varies by 2× | `m8.md`, Table 7 |
+| c_lookup, c_range per limb, c_mm, c_mul, c_commit per committed entry, phase A at N = 1024 and F = 30 under WHIR | | 34.5, 47, 0.15, 12.4 and 74 ns at 64 threads; a query's are 8 to 40 times higher | `m8.md`, Table 8 |
+| Crossover N, phase A / phase B, F = 10 and 30: before the deferral at unit constants; deferred at unit constants; deferred at the fitted constants with the commitment | | 146 and 134 / 523 and 248; 320 and 298 / 967 and 433; 318 and 299 / 752 and 390 | `m8.md`, Table 9 |
+| Query after the M8 code items, alone / per query in a batch of 4, one run each | 5.9 to 10.9 s, 1.8 to 2.0 MB; 3.2 to 5.9 s, 1.05 to 1.17 MB | | `m8.md`, Tables 10 and 11 |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
 editing, run `git status` and leave alone every file modified by someone else; do
@@ -280,6 +301,46 @@ statement (`tabpfn.md`). The verifier recomputes the digest from the metadata an
 the commitments it is given and rejects on a mismatch; com_KV likewise has a digest
 which binds N and C.
 
+*Hidden weights, an option of M10.* Everything above takes the weights as public: a
+verifier may recompute com_W from the checkpoint, and the openings of com_W reveal
+evaluations of the weights. M10 adds the variant in which the weights are the
+prover's secret and the verifier sees com_W only. The statement becomes: there are
+integer parameters W, each tensor within the width its metadata declares, committed
+under com_W, such that KV = PhaseA(W, X) and logits = PhaseB(W, KV, x). The
+architecture, the shapes, the shifts, the clamp widths, the formats and the tables
+stay public and bound by the digest, as now. Four parts of the design assume public
+weights, and the variant replaces each:
+
+1. *The digest.* A hiding com_W is randomised and cannot be recomputed from the
+   checkpoint, so the verifier accepts a published digest with its setup proofs only.
+   The lookup tables are public functions of the metadata: they move to a commitment
+   of their own, non-hiding, which the verifier recomputes, so that the hidden part
+   holds the parameters alone;
+2. *The width of the parameters.* The bounds of Section 3.8, item 3, which keep the
+   unclamped sites below the field, use the widths of the committed terms, which a
+   verifier of public weights can read off the checkpoint. With hidden weights, a
+   prover could commit field elements of any size, and the proof would then show the
+   computation modulo p, which no integer model computes. The setup therefore proves
+   a range check of every parameter to its declared width, once, at most 1.42 · 10⁷
+   entries, the size of com_W (about a second at the constants of M8, estimate), and
+   M10 re-derives the bounds of Section 3.8 from the declared widths rather than from
+   the weights of the checkpoint; a site whose bound then exceeds 2⁶³ gets its range
+   check back under this variant;
+3. *The views proof.* It opens both views of com_W at 16 points in the clear, which
+   reveals 16 evaluations of the weights. It is replaced by a zero-knowledge proof
+   that the two views agree, e.g. one masked opening of their difference at a random
+   point per tensor, or the two views are given up for one, at the cost of a chunk
+   opening the whole of com_W (Table 1c);
+4. *The openings and the messages.* Every claim on a parameter, in a query or in a
+   chunk, is an evaluation of the weights sent in the clear. The hiding WHIR and the
+   masked sumchecks which hide X and KV at M10 must cover com_W and its claims too,
+   in both statements, and the multiplicities of the lookups, which reveal how often
+   each table row is hit.
+
+What the variant does not hide: the architecture and the metadata, the logits of
+every proven query, from which a model can be learned by enough queries, and the cost
+of a proof, which depends on N and the shapes only.
+
 *Offline phase, once per training set.* The public input is a commitment com_X to
 the model inputs of the N training rows, i.e. the features of shape (N, G, 4) and the
 targets of shape (N, 2) on the 12-bit grid, together with N and G. The prover outputs
@@ -305,7 +366,7 @@ preprocessing stays outside, as in the simulation: the statement starts at the
 integers fed to the first linear layer, and the statistics which produce them are
 not committed. Section 7 brings them in at milestone M9. Zero-knowledge is not a
 goal of the first version: the proof is a proof of correct computation, and nothing
-in it hides the training set. The choice of commitment keeps the door open, see
+in it hides the training set or the weights. The choice of commitment keeps the door open, see
 Section 3.5.
 
 ## 3. Design decisions
@@ -336,7 +397,14 @@ max(0, 1 + ⌈log₂(N + M)⌉ + 100 − 127) bits, which the verifier derives f
 instance shape and binds in the transcript, so that no instance below 2²⁷ grinds. A proof is a union
 of many such rounds and of many WHIR openings, and its interactive union bound is
 lower, of the order of 96 bits for a query and 88 bits for the one-time phase at
-N = 1024 (`whir.md`).
+N = 1024 (`whir.md`). M8 computes the union from the graphs
+(`tests/tabpfn.rs::security_budget`): 96.0 bits for a query, 95.2 for a batch of 4,
+91.9 to 92.3 for a block chunk and 88.5 for the phase cut by blocks at N = 1024 and
+F = 30, of which 567 WHIR stacks. It recommends 100 bits per round, 100 bits for any
+one query, batch or chunk and 96 bits for the whole phase, which 110 bits per WHIR
+term and per LogUp instance meet (103.7, 103.0, 99.8 to 100.2 and 96.4 bits) for 10%
+more bytes per opening and 10 more bits of grinding per instance (`m8.md`, Tables 12
+and 13); the defaults are still 100 bits.
 
 The code is generic over the field, through the `Field` and `ExtensionField` traits
 of Plonky3. The integer-to-field embedding and the range-check widths are
@@ -470,7 +538,8 @@ chunk, are values held by the verifier, bound to the transcript before any
 challenge and evaluated by the verifier itself, under both commitments. The second
 is WHIR, which Plonky3 implements over two-adic prime fields as `p3-whir` with the
 `MultilinearPcs` interface of `p3-commit`, and which has a hiding variant with
-masked sumchecks for a later zero-knowledge version. Goldilocks has 2³² roots of
+masked sumchecks for a later zero-knowledge version, of the training set and the
+cache and, as an option, of the weights (Section 2). Goldilocks has 2³² roots of
 unity, which is enough for every polynomial we commit to.
 
 *The WHIR adapter (M7, `whir.md`).* The trait commits a group of tensors, opened
@@ -629,7 +698,10 @@ We apply this in four places:
    which the calibrated clamps never do on the 216 runs and the exported runs
    (`sanity.md`, A5; `model.md`), and its values stay bounded, since each such value
    is a sum or a product of range-checked or committed terms; the widest are of
-   about 2⁵⁶ (the LayerNorm product) and 2⁵² (the sum of squares). For an honest
+   about 2⁵⁶ (the LayerNorm product) and 2⁵² (the sum of squares). A committed
+   parameter is bounded because the verifier knows the checkpoint; with hidden
+   weights it is bounded by the range check of the setup, and the bounds are
+   re-derived from the declared widths (Section 2, hidden weights). For an honest
    prover a clip at the scores or at a GELU input shows as a disagreement between
    the advice and the model, and a clip at a residual or at the embedding addition
    as a rejected proof; against a malicious prover the statement is the function
@@ -687,20 +759,22 @@ first.
 
 **Table 1c: decisions deferred to measurement.**
 
-| Decision | Parameter | Default until measured | Measured at | Decided at |
+| Decision | Parameter | Default until measured | Measured at | Decided at M8 (`m8.md`, Table 13) |
 |---|---|---|---|---|
-| Which tensors are committed and which are reduced through: block boundaries, Q/K/V per column, the quotients of the rescales | the commit policy of the graph prover | per-block cut, every quotient committed | M6 (cuts), M7 (commitment cost) | M8 |
-| How the lookups are grouped into LogUp instances: per site, per table, per chunk | the grouping policy of `logup` | one instance per table per proof; per site is ruled out for a query (28.4 s and 4.6 GB, `tabpfn.md`) | M3, M5 | M8 |
-| Where the one-time phase is cut and how large a chunk is | the cut set and the chunk size | one block; a column chunk stays under 8 GB, a block chunk needs 28 GB at N = 1024 and F = 30, the single sweep fits 16 GB at N = 128 only, and the column cut pads 6 heads to 8 (`offline.md`) | M6 | M8 |
-| The completion of the witness, i.e. the limbs and multiplicities, 29% of the prover of the one-time phase | the witness code of `logup` and `gkr` | as built | M6 | M8 |
-| The limb width of the range checks | `limb_bits` | 20, the fastest for a query against 16 and 12 (`tabpfn.md`) | M3, M5 | M8 |
-| k = 4 or k = 8 for the queries and keys (Section 4) | `qk_frac_bits` | 8 | M5 | M8 |
-| The exponential output format | the output bits of the table | 16 | M5, with a fidelity run | M8 |
-| The split of E = 192 and of the instance counts into powers of two (Section 3.4) | the padding policy of `poly` | pad to 256 | M5 | M8 |
-| The decoding regime of WHIR: unique decoding, provable, against the Johnson bound, whose openings are 0.6 times the size but which caps a stack at 2²² with 16 bits of grinding | `WhirParams` | unique decoding, rate 1/2, folding 2⁴, 16 bits of grinding | M7 | M8 |
-| The size of a stack and the grinding budget | `WhirParams::max_stack` | 2²⁴ | M7 | M8 |
-| The views of com_W: one stack for a query against parts for a chunk, i.e. the size of a query's opening against a chunk's time | the setup of `tabpfn` | two views and a consistency proof | M7 | M8 |
-| The batching of several queries in one proof, to share the openings of com_W and com_KV | the query prover | one query per proof | M7 (cache only) | M8 |
+| Which tensors are committed and which are reduced through: block boundaries, Q/K/V per column, the quotients of the rescales | the commit policy of the graph prover | per-block cut, every quotient committed | M6 (cuts), M7 (commitment cost) | every quotient committed for a query; `--policy reduced` for the one-time phase, 7% smaller proofs and 5% less memory |
+| How the lookups are grouped into LogUp instances: per site, per table, per chunk | the grouping policy of `logup` | one instance per table per proof; per site is ruled out for a query (28.4 s and 4.6 GB, `tabpfn.md`) | M3, M5 | one instance per table per proof and per batch of queries; per chunk is the same |
+| Where the one-time phase is cut and how large a chunk is | the cut set and the chunk size | one block; a column chunk stays under 8 GB, a block chunk needs 28 GB at N = 1024 and F = 30, the single sweep fits 16 GB at N = 128 only, and the column cut pads 6 heads to 8 (`offline.md`) | M6 | the cut by blocks, about 60 GB per chunk at N = 1024 and F = 30; the cut by columns on small nodes or for wide parallelism; the single sweep not used |
+| The completion of the witness, i.e. the limbs and multiplicities, 29% of the prover of the one-time phase | the witness code of `logup` and `gkr` | as built | M6 | as built, 12% of a block chunk under WHIR |
+| The limb width of the range checks | `limb_bits` | 20, the fastest for a query against 16 and 12 (`tabpfn.md`) | M3, M5 | 20, by 15 to 40% in a chunk |
+| k = 4 or k = 8 for the queries and keys (Section 4) | `qk_frac_bits` | 8 | M5 | 8, from the 216 runs of `field_choice.md` |
+| The exponential output format | the output bits of the table | 16 | M5, with a fidelity run | 16, from the sweep of M5 |
+| The split of E = 192 and of the instance counts into powers of two (Section 3.4) | the padding policy of `poly` | pad to 256 | M5 | pad to 256, about 4% of a proof at N = 1024 (estimate) |
+| The decoding regime of WHIR: unique decoding, provable, against the Johnson bound, whose openings are 0.6 times the size but which caps a stack at 2²² with 16 bits of grinding | `WhirParams` | unique decoding, rate 1/2, folding 2⁴, 16 bits of grinding | M7 | unique decoding |
+| The size of a stack and the grinding budget | `WhirParams::max_stack` | 2²⁴ | M7 | 2²⁴ and 16 bits; 110 bits per WHIR term and per LogUp instance recommended |
+| The views of com_W: one stack for a query against parts for a chunk, i.e. the size of a query's opening against a chunk's time | the setup of `tabpfn` | two views and a consistency proof | M7 | two views |
+| The batching of several queries in one proof, to share the openings of com_W and com_KV | the query prover | one query per proof | M7 (cache only) | built; batches of 4 to 8 queries |
+| Whether the weights are public or hidden, and with them the views of com_W and the table commitment (Section 2) | the setup of `tabpfn` | public | M10 | M10 |
+| The thread count per process | `RAYON_NUM_THREADS` | all cores | M8 | 16 per query, 32 per chunk, several processes per node |
 
 Three provisions make this possible. First, the cut set of Section 3.6 is
 generalised to a commit policy: any tensor of the graph, including the quotient of a
@@ -1164,6 +1238,18 @@ the measured constants, under the deferred arithmetisation, gives the crossover 
 `cost_model.md`, Table 4, with those constants, and records each decision with the
 table that made it.
 
+*Outcome.* Done (`m8.md`). Every cluster run completed and verified, on the M7 code.
+A query under WHIR takes 4.5 to 9.3 s at 16 threads, a block chunk at N = 1024 and F
+= 30 takes 78 s and 58 GB at 32 threads, and the whole one-time phase cut by blocks
+1,039 s of prover for 202 MB. The constants are fitted per node type, the model
+accounts for 71 to 86% of the largest proofs, and the crossover of phase A moves from
+about 140 to about 300, which the deferral does and the fitted constants barely
+change. The stacked LogUp trees and the unbatched leaves divide a query's proof by
+2.1 to 2.4, and a batch of 4 queries roughly halves the prover per query in one
+laptop run; neither is measured on a node yet. The union bound of a whole proof is
+computed from the graphs, 88.5 bits for the phase cut by blocks at the defaults. No
+decision changes the v2 semantics, so no new fidelity run was made.
+
 **M9. Preprocessing (3 weeks).** The fixed-point version of the float preprocessing of
 `sanity.md`, Table 5, is specified and simulated in Python first, with its own
 fidelity run, then added to the two statements: the one-time phase commits to the
@@ -1171,10 +1257,23 @@ per-feature statistics and the per-query phase derives the model inputs from the
 test row, the statistics and the target code. Accepted when the statement of a query
 starts from the raw row.
 
-**M10. Zero-knowledge, ensembling, write-up (4 weeks).** The hiding WHIR and the
-masked sumchecks of `p3-sumcheck` make the proofs hide the training set and the
-cache, which is the natural privacy goal, since the weights are public. The
-ensemble of K members which differ by permutations is K caches and K query proofs.
+**M10. Zero-knowledge, hidden weights, ensembling, write-up (5 weeks).** The hiding
+WHIR and the masked sumchecks of `p3-sumcheck` make the proofs hide the training
+set and the cache, the privacy goal when the weights are public. As an option,
+they hide the weights as well, under the statement of Section 2, *hidden weights*:
+com_W hiding and recommitted with randomness, the tables split into a public
+commitment the verifier recomputes, a setup proof which range-checks every
+parameter to its declared width, the bounds of Section 3.8, item 3, re-derived
+from the declared widths with a range check restored at any site they no longer
+cover, a zero-knowledge proof that the two views agree in place of the views
+proof, and every claim on com_W masked. The option is a flag of `commit-params`
+and of both provers, and public weights stay the default, so that the proofs of
+M5 to M8 are unchanged. Accepted when, with hidden weights, a query and a chunk at
+N = 128 verify against a published com_W digest and its setup proofs; the
+soundness tests of M5 to M8 pass under the option, and new ones reject a committed
+parameter outside its width, a table commitment other than the recomputed one and
+two views which disagree; and the note measures the cost of hiding against
+Tables 1 and 3 of `m8.md`. The ensemble of K members which differ by permutations is K caches and K query proofs.
 The final note gathers the prover times, memories, proof sizes and verifier times
 of both phases against N and F, and positions them against zkLLM and zkGPT with the
 caveats of `zkllm.md` and `zkgpt_report.md`.
@@ -1239,7 +1338,13 @@ levers, and the Johnson bound, which would shrink the openings, is limited by th
 against it, by raising the bits per WHIR term or by batching openings.
 
 *Preprocessing and zero-knowledge* are the two parts of the statement which the
-simulation did not settle, and they are last for that reason. Until M9, a proof says
+simulation did not settle, and they are last for that reason. Hiding the weights
+also changes what the earlier soundness arguments may assume: the bounds of the
+unclamped sites rest on the widths of the parameters, which become a proven claim
+of the setup rather than a fact the verifier checks (Section 2). If the declared
+widths give bounds above the field at some site, that site needs its range check
+back under hidden weights, and the cost of a query or a chunk rises with it
+(estimate: at most the share of the range checks in Table 6 of `m8.md`). Until M9, a proof says
 that the logits follow from committed model inputs, not from raw rows.
 
 ## 10. Decisions to take now
@@ -1257,7 +1362,8 @@ We recommend the following, which the milestones above assume:
    pairs and no range check on the residual additions (Section 3.8);
 5. The cut set of the one-time phase as a parameter, with the per-block cut as the
    development default and the single sweep measured on a cluster node;
-6. A trivial commitment until M7, WHIR after, zero-knowledge at M10;
+6. A trivial commitment until M7, WHIR after, zero-knowledge at M10, with hidden
+   weights as an option and public weights the default;
 7. The float preprocessing outside the statement until M9;
 8. The decisions of Table 1c are not taken now: each is a parameter with the default
    of the table, measured at M5 to M7 and decided at M8.

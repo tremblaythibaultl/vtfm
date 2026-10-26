@@ -164,6 +164,16 @@ impl WhirPcs {
 }
 
 impl WhirPcs {
+    /// The variables of each stack of a commitment to `members`, which the opening
+    /// of every stack with a claim makes one WHIR proof of.
+    pub fn stack_vars(&self, members: &[Member]) -> Result<Vec<usize>> {
+        Ok(Plan::new(members, &self.params)?
+            .parts
+            .iter()
+            .map(|(_, nv)| *nv)
+            .collect())
+    }
+
     /// The composed security of one opening of `claims` claims on a stack of
     /// `2^num_variables`, as `p3-whir` bounds it: the bits of its whole algebraic
     /// error, and `log2` of the candidates the commitment leaves open, by which the
@@ -762,6 +772,46 @@ mod tests {
         });
         assert!(johnson.security(22, 1).unwrap().1 > 4.0);
         assert!(johnson.security(24, 1).is_err());
+    }
+
+    /// The price of a higher target per error term under unique decoding (M8): the
+    /// composed bound at 2^20 and 2^24, and one opening of a stack of 2^20, its time,
+    /// its verifier and its size, at 100, 110 and 120 bits.
+    #[test]
+    #[ignore]
+    fn security_cost() {
+        let mut rng = SmallRng::seed_from_u64(2);
+        let t = rand_tensor(&mut rng, &[("x", 1 << 20)], true);
+        let m = [Member::new(t.layout().clone(), true)];
+        for level in [100, 110, 120] {
+            let pcs = WhirPcs::new(WhirParams {
+                security_level: level,
+                ..WhirParams::default()
+            });
+            let (c, data) = pcs.commit(&[(&t, true)]).unwrap();
+            let p: Vec<EF> = (0..20).map(|_| rand_ext(&mut rng)).collect();
+            let claim = Claim::new("x", p.clone(), t.eval(&p));
+            let opened = [Opened {
+                member: 0,
+                claim: &claim,
+                tensor: &t,
+            }];
+            let t0 = std::time::Instant::now();
+            let o = pcs
+                .open(&data, &m, &opened, &mut new_transcript(b"s"))
+                .unwrap();
+            let open = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            pcs.verify(&m, &c, &[(0, &claim)], &o, &mut new_transcript(b"s"))
+                .unwrap();
+            println!(
+                "{level} bits per term: 2^20 composed {:?}, 2^24 composed {:?}; open {open:?} verify {:?} {} B",
+                pcs.security(20, 1),
+                pcs.security(24, 1),
+                t0.elapsed(),
+                pcs.opening_bytes(&o)
+            );
+        }
     }
 
     /// The cost of an opening against the number of tables of a stack of 2^20, and

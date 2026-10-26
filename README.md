@@ -36,6 +36,10 @@ by default the `v2` subdirectory of the above; the tests run on both when presen
     cargo run --release -- prove-online --run cmc_s0_N128 --pcs trivial   # the trivial commitment
     cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --cache-openings 1,16
     cargo test --release --lib pcs::whir -- --ignored   # WHIR's cost against its tables
+    cargo run --release -- prove-online --run cmc_s0_N128 --batch 4   # four rows in one proof
+    bash scripts/m8/submit.sh                # the M8 jobs on Rorqual, outputs in m8/
+    python3 scripts/m8/summarise.py          # the tables of docs/m8.md from results/m8
+    (cd ../quantization_experiments && PYTHONPATH=. .venv/bin/python ../zktfm/scripts/m8/fit.py)
     sbatch --array=0-24 scripts/prove_offline_rorqual.sbatch   # phase A at N = 1024 on Rorqual
     sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node
     cargo bench                              # Goldilocks throughput
@@ -93,3 +97,12 @@ unique decoding; every round of a proof reaches 100 bits, LogUp through its grin
 and the union over the openings of a proof is lower, 96 bits for a query (`docs/whir.md`).
 A verifier trusts `com_W` as committed from the checkpoint or with its views proof,
 which `commit-params` makes and checks.
+
+The design review (milestone M8, `docs/m8.md`) measured the queries, the chunks and the
+whole one-time phase on Rorqual under both commitments, fitted the constants of the
+cost model and took the decisions of the plan's Table 1c; its outputs are in
+`results/m8`. It stacks the sites of a lookup instance into a few fraction trees and
+opens the claims on committed tensors unbatched, which halves a query's proof, and
+proves several queries of one training set in one proof (`gkr::prove_batch`,
+`tabpfn::prove_rows`, `prove-online --batch`), with one opening of `com_W` and
+`com_KV` and one lookup instance per table for all of them.

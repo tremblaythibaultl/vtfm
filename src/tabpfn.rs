@@ -303,34 +303,69 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
+    let (mut queries, proof, report) =
+        prove_rows(pcs, params, com_w, com_kv, run, &[row], settings, t)?;
+    Ok((queries.remove(0), proof, report))
+}
+
+/// The proof of several test rows of a run in one proof (M8), which opens `com_W`
+/// and `com_KV` once for all of them.
+#[allow(clippy::too_many_arguments)]
+pub fn prove_rows<P, T>(
+    pcs: &P,
+    params: &Params,
+    com_w: &Commitments<P>,
+    com_kv: &Commitments<P>,
+    run: &Run,
+    rows: &[usize],
+    settings: &Settings,
+    t: &mut T,
+) -> Result<(Vec<Query>, ProofOf<P>, ProveReport)>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
     let start = Instant::now();
-    let query = Query::of_run(params, run, row)?;
-    let graph = graph(params, query.dims, settings)?;
-    let graph_time = start.elapsed();
-    let start = Instant::now();
-    let (given, logits) = row_witness(&graph, params, run, row, &settings.policy)?;
-    if logits.data != query.logits.data {
-        return Err(TabpfnError::Witness(
-            "the logits differ from the export".into(),
-        ));
-    }
-    let advice = start.elapsed();
-    let start = Instant::now();
-    let mut sheet = CostSheet::default();
-    let witness: Witness = gkr::complete(&graph, &given, &mut sheet)?;
-    let complete = start.elapsed();
-    let start = Instant::now();
-    let (proof, prover_sheet) = prove_witness(pcs, com_w, com_kv, &graph, &witness, t)?;
-    let prove = start.elapsed();
-    let committed_entries = graph
-        .nodes
+    let queries: Vec<Query> = rows
         .iter()
-        .filter(|n| n.kind.is_advice())
-        .map(|n| n.layout.len())
-        .sum();
+        .map(|&row| Query::of_run(params, run, row))
+        .collect::<Result<_>>()?;
+    let dims = QueryDims {
+        n: run.dims.N,
+        g: run.dims.G,
+    };
+    let graph = graph(params, dims, settings)?;
+    let graph_time = start.elapsed();
+    let (mut advice, mut complete) = (Duration::ZERO, Duration::ZERO);
+    let mut sheet = CostSheet::default();
+    let mut witnesses = Vec::with_capacity(rows.len());
+    for (&row, query) in rows.iter().zip(&queries) {
+        let start = Instant::now();
+        let (given, logits) = row_witness(&graph, params, run, row, &settings.policy)?;
+        if logits.data != query.logits.data {
+            return Err(TabpfnError::Witness(format!(
+                "the logits of row {row} differ from the export"
+            )));
+        }
+        advice += start.elapsed();
+        let start = Instant::now();
+        witnesses.push(gkr::complete(&graph, &given, &mut sheet)?);
+        complete += start.elapsed();
+    }
+    let start = Instant::now();
+    let refs: Vec<&Witness> = witnesses.iter().collect();
+    let (proof, prover_sheet) = prove_witnesses(pcs, com_w, com_kv, &graph, &refs, t)?;
+    let prove = start.elapsed();
+    let committed_entries = rows.len()
+        * graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind.is_advice())
+            .map(|n| n.layout.len())
+            .sum::<usize>();
     sheet.merge(&prover_sheet);
     Ok((
-        query,
+        queries,
         proof,
         ProveReport {
             graph: graph_time,
@@ -392,15 +427,31 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
+    prove_witnesses(pcs, com_w, com_kv, graph, &[witness], t)
+}
+
+/// The proof of complete witnesses of one query graph in one proof.
+pub fn prove_witnesses<P, T>(
+    pcs: &P,
+    com_w: &Commitments<P>,
+    com_kv: &Commitments<P>,
+    graph: &Graph,
+    witnesses: &[&Witness],
+    t: &mut T,
+) -> Result<(ProofOf<P>, CostSheet)>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
     observe_digests(&com_w.digest, &com_kv.digest, t);
     let known: Vec<&gkr::Known<P>> = setup::com_w_whole(&com_w.groups)
         .iter()
         .chain(com_kv.known())
         .collect();
-    Ok(gkr::prove_with(
+    Ok(gkr::prove_batch(
         graph,
         pcs,
-        witness,
+        witnesses,
         &known,
         &public_names(graph),
         t,
@@ -423,22 +474,59 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
+    verify_rows(
+        pcs,
+        params,
+        trusted,
+        std::slice::from_ref(query),
+        settings,
+        proof,
+        t,
+    )
+}
+
+/// Accept the proof of several queries of one training set, in their order.
+pub fn verify_rows<P, T>(
+    pcs: &P,
+    params: &Params,
+    trusted: &Trusted<P::Commitment>,
+    queries: &[Query],
+    settings: &Settings,
+    proof: &ProofOf<P>,
+    t: &mut T,
+) -> Result<()>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
+    let Some(first) = queries.first() else {
+        return Err(TabpfnError::Statement("a proof of no query".into()));
+    };
+    if queries.iter().any(|q| q.dims != first.dims) {
+        return Err(TabpfnError::Statement(
+            "the queries of a proof are of one training set".into(),
+        ));
+    }
     if com_w_digest(&pcs.describe(), params, trusted.com_w.commitments())? != trusted.com_w.digest()
     {
         return Err(TabpfnError::Statement(
             "the parameter file and com_W are not those of the trusted checkpoint".into(),
         ));
     }
-    let (n, c) = (query.dims.n, query.dims.columns());
+    let (n, c) = (first.dims.n, first.dims.columns());
     if com_kv_digest(params, n, c, &trusted.com_kv)? != trusted.com_kv_digest {
         return Err(TabpfnError::Statement(
             "com_KV and the sizes of the query are not those of the trusted training set".into(),
         ));
     }
-    let graph = graph(params, query.dims, settings)?;
-    let public = public(&graph, params, trusted, query)?;
+    let graph = graph(params, first.dims, settings)?;
+    let publics: Vec<Public<P::Commitment>> = queries
+        .iter()
+        .map(|q| public(&graph, params, trusted, q))
+        .collect::<Result<_>>()?;
+    let statements: Vec<_> = publics.iter().map(|p| (&p.values, &p.outputs)).collect();
     observe_digests(&trusted.com_w.digest(), &trusted.com_kv_digest, t);
-    gkr::verify(&graph, pcs, &public, proof, t)?;
+    gkr::verify_batch(&graph, pcs, &publics[0].groups, &statements, proof, t)?;
     Ok(())
 }
 

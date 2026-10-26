@@ -6,21 +6,27 @@
 //! `t_j = index_j + Σ_{i ≥ 1} β^i T_i[j]` for a second challenge `β`, so that a pair
 //! lookup is `s = in + β · out` against `t = j + β · T[j]`.
 //!
-//! Each side of the identity is a fraction tree of `sumcheck::fraction`, one tree
-//! per site over the variables of its layout and one over the rows of the table,
-//! so that no site is padded to another's size. The numerators of a site are its
-//! mask, which is 0 on the padded positions and which the verifier evaluates in
-//! closed form; the numerators of the table are the multiplicities. The trees are
-//! proven one after the other: the prover sends the root of a tree and reduces it
-//! from the root to the leaves before it builds the next, and the verifier checks
-//! the identity on the roots at the end. A root sent after the challenges of an
-//! earlier tree is no freer for it, since its own reduction, whose challenges
-//! follow it, binds it to its leaves. At the leaves the verifier
-//! checks the numerator of a site against the mask and each denominator against the
-//! values of the tuple columns at the leaf point, which the proof carries. The
-//! reduction returns a claim on every tuple column, one on the multiplicities and
-//! one on every value column of the table; the index column is evaluated by the
-//! verifier.
+//! Each side of the identity is a fraction tree of `sumcheck::fraction`. The sites
+//! are stacked (M8): laid out the largest first in stacks of at most
+//! `2^STACK_VARS` leaves, so that each site is an aligned slice of its stack and no
+//! site is padded to another's size, and each stack is one tree; the leaves of a
+//! stack which no site covers are the fraction `0 / 1`. A site larger than a stack
+//! is a stack of its own. The table is one tree over its rows. The numerators of a
+//! site are its mask, which is 0 on the padded positions and which the verifier
+//! evaluates in closed form; the numerators of the table are the multiplicities.
+//! The trees are proven one after the other: the prover sends the root of a tree
+//! and reduces it from the root to the leaves before it builds the next, and the
+//! verifier checks the identity on the roots at the end. A root sent after the
+//! challenges of an earlier tree is no freer for it, since its own reduction, whose
+//! challenges follow it, binds it to its leaves. At the leaf point `r` of a stack
+//! the prover sends the tuple columns of each of its sites at the site's
+//! coordinates of `r`, the last ones, and the verifier recombines the leaves of the
+//! stack from them, `Σ_s eq(sel_s, r_hi) · leaf_s(r_lo)` with the filler
+//! `1 − Σ_s eq(sel_s, r_hi)` on the denominators, as the boxes of `pcs::whir` are
+//! recombined. The reduction returns a claim on every tuple column, one on the
+//! multiplicities and one on every value column of the table; the index column is
+//! evaluated by the verifier. One tree per site, as before M8, sends a tree of
+//! messages per site, which were most of a query's proof.
 //!
 //! The challenges `α` and `β` are sampled from the transcript after the shape of
 //! the instance, so the caller must observe the commitments to the looked-up
@@ -35,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use super::table::{MULT, Table, TableShape};
 use super::{LogupError, Reduced, Result};
-use crate::poly::{Layout, Tensor};
+use crate::poly::{Layout, Tensor, eq_eval, log2_ceil};
 use crate::sumcheck::fraction::{self, FractionProof, FractionShape, FractionTree};
 use crate::sumcheck::{Claim, Transcript};
 
@@ -98,14 +104,6 @@ impl<F: Field> LookupShape<F> {
         self.len() == 0
     }
 
-    fn fraction_shape(&self) -> FractionShape {
-        FractionShape::new(
-            self.layout.num_variables(),
-            &format!("{}/logup.mask", self.site),
-            &format!("{}/logup.q", self.site),
-        )
-    }
-
     fn describe(&self) -> String {
         let cols: Vec<String> = self
             .columns
@@ -130,6 +128,8 @@ pub struct InstanceShape<F> {
     lookups: Vec<LookupShape<F>>,
     /// The bits each instance reaches with its grinding, `SECURITY_BITS` but in tests.
     security: usize,
+    /// The variables of a stack at most, `STACK_VARS` but in tests.
+    stack_vars: usize,
 }
 
 impl<F: Field> InstanceShape<F> {
@@ -158,6 +158,7 @@ impl<F: Field> InstanceShape<F> {
             table: table.clone(),
             lookups,
             security: SECURITY_BITS,
+            stack_vars: STACK_VARS,
         })
     }
 
@@ -181,6 +182,53 @@ impl<F: Field> InstanceShape<F> {
     /// Lookups made, summed over the sites.
     pub fn num_lookups(&self) -> usize {
         self.lookups.iter().map(LookupShape::len).sum()
+    }
+
+    /// The stacks of the sites, which both sides derive from the shape alone: the
+    /// sites the largest first, each at the next offset of its stack, a stack being
+    /// closed when the next site would take it past `2^stack_vars` leaves.
+    fn stacks(&self) -> Vec<Stack> {
+        let mut order: Vec<usize> = (0..self.lookups.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(self.lookups[i].layout.num_variables()));
+        let mut stacks = Vec::new();
+        let mut members: Vec<(usize, usize)> = Vec::new();
+        let mut offset = 0usize;
+        let close = |members: &mut Vec<(usize, usize)>, offset: usize, stacks: &mut Vec<Stack>| {
+            let vars = log2_ceil(offset);
+            let sites = members
+                .drain(..)
+                .map(|(site, start)| {
+                    let m = self.lookups[site].layout.num_variables();
+                    StackSite {
+                        site,
+                        vars: m,
+                        selector: start >> m,
+                    }
+                })
+                .collect();
+            stacks.push(Stack { vars, sites });
+        };
+        for i in order {
+            let size = self.lookups[i].layout.len();
+            if !members.is_empty() && offset + size > 1 << self.stack_vars {
+                close(&mut members, offset, &mut stacks);
+                offset = 0;
+            }
+            members.push((i, offset));
+            offset += size;
+        }
+        if !members.is_empty() {
+            close(&mut members, offset, &mut stacks);
+        }
+        stacks
+    }
+
+    fn stack_shape(&self, k: usize, stack: &Stack) -> FractionShape {
+        FractionShape::new(
+            stack.vars,
+            &format!("{}/stack{k}/logup.p", self.name),
+            &format!("{}/stack{k}/logup.q", self.name),
+        )
     }
 
     fn fraction_shape(&self) -> FractionShape {
@@ -212,15 +260,60 @@ impl<F: Field> InstanceShape<F> {
         self
     }
 
+    /// The instance of `k` witnesses of one graph in one proof (M8): the sites of
+    /// each witness in turn, against one table.
+    pub fn repeated(&self, k: usize) -> Self {
+        let mut out = self.clone();
+        out.lookups = (0..k).flat_map(|_| self.lookups.iter().cloned()).collect();
+        out
+    }
+
+    /// The same instance in stacks of `2^vars` leaves at most, for the tests.
+    pub fn with_stack_vars(mut self, vars: usize) -> Self {
+        self.stack_vars = vars;
+        self
+    }
+
     pub fn describe(&self) -> String {
         let sites: Vec<String> = self.lookups.iter().map(|l| l.describe()).collect();
         format!(
-            "logup {} on {} at {} bits: {}",
+            "logup {} on {} at {} bits, stacks of 2^{}: {}",
             self.name,
             self.table.describe(),
             self.security,
+            self.stack_vars,
             sites.join("; ")
         )
+    }
+}
+
+/// The leaves of a stack of sites at most, `2^22` leaves being a tree of 256 MB.
+pub const STACK_VARS: usize = 22;
+
+/// A site in a stack: its slice is the `selector`-th of `2^vars` leaves.
+#[derive(Clone, Copy, Debug)]
+struct StackSite {
+    site: usize,
+    vars: usize,
+    selector: usize,
+}
+
+/// The sites of one tree, over `vars` variables.
+#[derive(Clone, Debug)]
+struct Stack {
+    vars: usize,
+    sites: Vec<StackSite>,
+}
+
+impl StackSite {
+    /// The equality of the leading coordinates of `r` with the selector, and the
+    /// site's coordinates of `r`, the last `vars`.
+    fn split<F: Field, EF: ExtensionField<F>>(&self, r: &[EF]) -> (EF, Vec<EF>) {
+        let high = r.len() - self.vars;
+        let bits: Vec<F> = (0..high)
+            .map(|k| F::from_bool((self.selector >> (high - 1 - k)) & 1 == 1))
+            .collect();
+        (eq_eval(&bits, &r[..high]), r[high..].to_vec())
     }
 }
 
@@ -229,7 +322,7 @@ pub struct InstanceProof<F, EF> {
     /// The witness of the grinding before `α` and `β`, `0` when the instance needs
     /// none.
     pow: F,
-    /// The roots `(p, q)` of the trees of the sites, then of the table.
+    /// The roots `(p, q)` of the trees of the stacks, then of the table.
     roots: Vec<[EF; 2]>,
     trees: Vec<FractionProof<F, EF>>,
     /// The tuple columns of each site at its leaf point, then the value columns of
@@ -488,6 +581,26 @@ where
     EF: ExtensionField<F>,
     T: Transcript<F, EF>,
 {
+    prove_leaves(shape, table, columns, multiplicities, &|_, _, _, _| {}, t)
+}
+
+/// A change to the leaves of a stack, given its index, `α`, and the numerators and
+/// denominators: a forging prover for the tests.
+type Leaves<'a, EF> = &'a dyn Fn(usize, EF, &mut [EF], &mut [EF]);
+
+fn prove_leaves<F, EF, T>(
+    shape: &InstanceShape<F>,
+    table: &Table<F>,
+    columns: &[Vec<&Tensor<F>>],
+    multiplicities: &[F],
+    tamper: Leaves<'_, EF>,
+    t: &mut T,
+) -> Reduced<InstanceProof<F, EF>, InstanceClaims<EF>>
+where
+    F: TranscriptField + PrimeField64,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
     check_witness(shape, table, columns)?;
     if multiplicities.len() != shape.table.padded_size() {
         return Err(LogupError::Shape(format!(
@@ -500,32 +613,42 @@ where
     let pow = grind(shape, t);
     let (alpha, beta) = sample_challenges(t);
     // One tree at a time: built, its root observed, reduced and dropped, so that the
-    // prover holds the largest tree of the instance and not their sum.
-    let mut roots = Vec::with_capacity(shape.lookups.len() + 1);
-    let mut proofs = Vec::with_capacity(shape.lookups.len() + 1);
-    let mut values = Vec::with_capacity(shape.lookups.len() + 1);
-    let mut lookups = Vec::with_capacity(shape.lookups.len());
-    for (l, cols) in shape.lookups.iter().zip(columns) {
-        let (p, q) = site_leaves(l, cols, alpha, beta);
+    // prover holds the largest stack of the instance and not their sum.
+    let stacks = shape.stacks();
+    let mut roots = Vec::with_capacity(stacks.len() + 1);
+    let mut proofs = Vec::with_capacity(stacks.len() + 1);
+    let mut values = vec![Vec::new(); shape.lookups.len() + 1];
+    let mut lookups = vec![Vec::new(); shape.lookups.len()];
+    for (k, stack) in stacks.iter().enumerate() {
+        let mut p = vec![EF::ZERO; 1 << stack.vars];
+        let mut q = vec![EF::ONE; 1 << stack.vars];
+        for m in &stack.sites {
+            let (sp, sq) = site_leaves(&shape.lookups[m.site], &columns[m.site], alpha, beta);
+            let start = m.selector << m.vars;
+            p[start..start + sp.len()].copy_from_slice(&sp);
+            q[start..start + sq.len()].copy_from_slice(&sq);
+        }
+        tamper(k, alpha, &mut p, &mut q);
         let tree = FractionTree::new(p, q);
         let (p, q) = tree.root();
         t.observe_exts(&[p, q]);
-        let fs = l.fraction_shape();
+        let fs = shape.stack_shape(k, stack);
         let (proof, leaves) = fraction::prove(&fs, &tree, &fs.root_claims(p, q), t)?;
         drop(tree);
-        let point = &leaves[1].point;
-        let v: Vec<EF> = cols.iter().map(|c| c.eval(point)).collect();
-        t.observe_exts(&v);
-        lookups.push(
-            l.columns
+        for m in &stack.sites {
+            let (_, point) = m.split::<F, EF>(&leaves[1].point);
+            let v: Vec<EF> = columns[m.site].iter().map(|c| c.eval(&point)).collect();
+            t.observe_exts(&v);
+            lookups[m.site] = shape.lookups[m.site]
+                .columns
                 .iter()
                 .zip(&v)
                 .map(|((name, _), &v)| Claim::new(name, point.clone(), v))
-                .collect(),
-        );
+                .collect();
+            values[m.site] = v;
+        }
         roots.push([p, q]);
         proofs.push(proof);
-        values.push(v);
     }
     let (p, q) = table_leaves(table, multiplicities, alpha, beta);
     let tree = FractionTree::new(p, q);
@@ -547,7 +670,7 @@ where
         .map(|(name, &v)| Claim::new(name, leaf_q.point.clone(), v))
         .collect();
     proofs.push(proof);
-    values.push(v);
+    values[shape.lookups.len()] = v;
     Ok((
         InstanceProof {
             pow,
@@ -573,13 +696,16 @@ where
     EF: ExtensionField<F>,
     T: Transcript<F, EF>,
 {
-    let trees = shape.lookups.len() + 1;
-    if proof.roots.len() != trees || proof.trees.len() != trees || proof.values.len() != trees {
+    let stacks = shape.stacks();
+    let trees = stacks.len() + 1;
+    let sites = shape.lookups.len();
+    if proof.roots.len() != trees || proof.trees.len() != trees || proof.values.len() != sites + 1 {
         return Err(LogupError::Rejected(format!(
-            "a proof of {} roots, {} trees and {} value sets for {trees} trees",
+            "a proof of {} roots, {} trees and {} value sets for {trees} trees and {} value sets",
             proof.roots.len(),
             proof.trees.len(),
-            proof.values.len()
+            proof.values.len(),
+            sites + 1
         )));
     }
     bind_shape(shape, t);
@@ -600,47 +726,57 @@ where
         }
     }
     let (alpha, beta) = sample_challenges(t);
-    let mut lookups = Vec::with_capacity(shape.lookups.len());
-    for (i, l) in shape.lookups.iter().enumerate() {
-        let fs = l.fraction_shape();
-        let root = proof.roots[i];
+    let mut lookups = vec![Vec::new(); sites];
+    for (k, stack) in stacks.iter().enumerate() {
+        let fs = shape.stack_shape(k, stack);
+        let root = proof.roots[k];
         t.observe_exts(&root);
-        let [p, q] = fraction::verify(&fs, &fs.root_claims(root[0], root[1]), &proof.trees[i], t)?;
-        let v = &proof.values[i];
-        if v.len() != l.columns.len() {
-            return Err(LogupError::Rejected(format!(
-                "{} values for the {} columns of {}",
-                v.len(),
-                l.columns.len(),
-                l.site
-            )));
-        }
-        if p.value != l.layout.mask_eval(&p.point) {
-            return Err(LogupError::Rejected(format!(
-                "{}: the numerators are not the mask",
-                l.site
-            )));
-        }
-        let scales: Vec<F> = l.columns.iter().map(|&(_, c)| c).collect();
-        let s: EF = coefficients(&scales, beta)
-            .iter()
-            .zip(v)
-            .map(|(&c, &v)| c * v)
-            .sum();
-        if q.value != alpha - s {
-            return Err(LogupError::Rejected(format!(
-                "{}: the denominators are not α minus the compressed tuple",
-                l.site
-            )));
-        }
-        t.observe_exts(v);
-        lookups.push(
-            l.columns
+        let [p, q] = fraction::verify(&fs, &fs.root_claims(root[0], root[1]), &proof.trees[k], t)?;
+        // The leaves of the stack recombined from its sites, the filler `0 / 1`.
+        let (mut p_sum, mut q_sum, mut covered) = (EF::ZERO, EF::ZERO, EF::ZERO);
+        for m in &stack.sites {
+            let l = &shape.lookups[m.site];
+            let v = &proof.values[m.site];
+            if v.len() != l.columns.len() {
+                return Err(LogupError::Rejected(format!(
+                    "{} values for the {} columns of {}",
+                    v.len(),
+                    l.columns.len(),
+                    l.site
+                )));
+            }
+            let (eq, point) = m.split::<F, EF>(&q.point);
+            let scales: Vec<F> = l.columns.iter().map(|&(_, c)| c).collect();
+            let s: EF = coefficients(&scales, beta)
                 .iter()
                 .zip(v)
-                .map(|((name, _), &v)| Claim::new(name, q.point.clone(), v))
-                .collect(),
-        );
+                .map(|(&c, &v)| c * v)
+                .sum();
+            p_sum += eq * l.layout.mask_eval::<EF>(&point);
+            q_sum += eq * (alpha - s);
+            covered += eq;
+            lookups[m.site] = l
+                .columns
+                .iter()
+                .zip(v)
+                .map(|((name, _), &v)| Claim::new(name, point.clone(), v))
+                .collect();
+        }
+        if p.value != p_sum {
+            return Err(LogupError::Rejected(format!(
+                "stack {k} of {}: the numerators are not the masks",
+                shape.name
+            )));
+        }
+        if q.value != q_sum + EF::ONE - covered {
+            return Err(LogupError::Rejected(format!(
+                "stack {k} of {}: the denominators are not α minus the compressed tuples",
+                shape.name
+            )));
+        }
+        for m in &stack.sites {
+            t.observe_exts(&proof.values[m.site]);
+        }
     }
     let fs = shape.fraction_shape();
     let root = proof.roots[trees - 1];
@@ -651,7 +787,7 @@ where
         &proof.trees[trees - 1],
         t,
     )?;
-    let v = &proof.values[trees - 1];
+    let v = &proof.values[sites];
     if v.len() != shape.table.width() - 1 {
         return Err(LogupError::Rejected(format!(
             "{} values for the {} value columns of {}",
@@ -831,6 +967,82 @@ mod tests {
         let (mut proof, _, _) = run(&c, &c.sites, &mult);
         proof.values[2][0] += EF::ONE;
         assert!(verify(&c.shape, &proof, &mut new_transcript(b"logup")).is_err());
+    }
+
+    /// The sites in stacks of every size, from one stack of both to a stack each,
+    /// prove and verify with the claims of one tree per stack, and a changed value
+    /// of a site is refused under each.
+    #[test]
+    fn stacked_sites() {
+        let c = case(11);
+        let mult = multiplicities(&c.shape, &c.table, &columns(&c.sites)).unwrap();
+        for vars in 0..=7 {
+            let shape = c.shape.clone().with_stack_vars(vars);
+            let stacks = shape.stacks().len();
+            assert_eq!(stacks, if vars >= 6 { 1 } else { 2 }, "2^{vars}");
+            let mut tp = new_transcript(b"logup");
+            let (proof, claims) =
+                prove::<F, EF, _>(&shape, &c.table, &columns(&c.sites), &mult, &mut tp).unwrap();
+            assert_eq!(proof.trees.len(), stacks + 1);
+            let mut tv = new_transcript(b"logup");
+            assert_eq!(verify(&shape, &proof, &mut tv).unwrap(), claims);
+            for (site, cl) in c.sites.iter().zip(&claims.lookups) {
+                for (t, claim) in site.iter().zip(cl) {
+                    assert_eq!(claim.value, t.eval_naive(&claim.point), "{}", claim.tensor);
+                }
+            }
+            let mut bad = proof.clone();
+            bad.values[1][0] += EF::ONE;
+            assert!(verify(&shape, &bad, &mut new_transcript(b"logup")).is_err());
+        }
+    }
+
+    /// A lookup outside the table whose fraction the prover cancels in the filler of
+    /// the stack, `−1 / (α − s)` and `1 / (α − t)` for a row `t`, so that every root
+    /// and every layer of the tree holds: refused at the recombination of the leaves.
+    #[test]
+    fn filler_is_inert() {
+        let c = case(12);
+        assert_eq!(c.shape.stacks().len(), 1);
+        let honest = c.sites.clone();
+        let mult = multiplicities(&c.shape, &c.table, &columns(&honest)).unwrap();
+        let mut sites = c.sites.clone();
+        // Site 1 is at offset 32 of a stack of 64 leaves; its position 3 is leaf 35.
+        sites[1][0].evals_mut()[3] = embed(13 - 3);
+        sites[1][1].evals_mut()[3] = F::from_u64(77);
+        let (good, bad) = (
+            [honest[1][0].evals()[3], honest[1][1].evals()[3]],
+            [sites[1][0].evals()[3], sites[1][1].evals()[3]],
+        );
+        let beta_of = |t: &mut crate::sumcheck::PoseidonTranscript| {
+            // Replays the shape and the challenges of the honest prover.
+            bind_shape::<F, EF, _>(&c.shape, t);
+            let _ = grind::<F, EF, _>(&c.shape, t);
+            sample_challenges::<F, EF, _>(t).1
+        };
+        let beta = beta_of(&mut new_transcript(b"logup"));
+        let tamper = |_: usize, alpha: EF, p: &mut [EF], q: &mut [EF]| {
+            p[40] = -EF::ONE;
+            q[40] = alpha - (EF::from(bad[0]) + beta * bad[1]);
+            p[41] = EF::ONE;
+            q[41] = alpha - (EF::from(good[0]) + beta * good[1]);
+        };
+        let mut tp = new_transcript(b"logup");
+        let (proof, _) = prove_leaves::<F, EF, _>(
+            &c.shape,
+            &c.table,
+            &columns(&sites),
+            &mult,
+            &tamper,
+            &mut tp,
+        )
+        .unwrap();
+        // The forged stack sums to the honest fraction, so the roots hold.
+        let (honest_proof, _, _) = run(&c, &honest, &mult);
+        let ([p0, q0], [p1, q1]) = (honest_proof.roots[0], proof.roots[0]);
+        assert_eq!(p0 * q1, p1 * q0);
+        let r = verify(&c.shape, &proof, &mut new_transcript(b"logup"));
+        assert!(matches!(r, Err(LogupError::Rejected(m)) if m.contains("numerators")));
     }
 
     /// The grinding before `α`: at a target which needs it, an honest witness is

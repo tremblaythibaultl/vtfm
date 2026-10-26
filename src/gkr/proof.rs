@@ -13,7 +13,9 @@
 //!    into one by the `batch` driver when there are several; the claim on a derived
 //!    node is reduced through its edge to claims on its inputs; the claim on a
 //!    committed node is kept for its opening, a committed derived node being both
-//!    opened and reduced through; a claim on a mask is evaluated by the verifier;
+//!    opened and reduced through; a committed node which no edge defines keeps all
+//!    its claims unbatched, since its opening batches them (M8); a claim on a mask
+//!    is evaluated by the verifier;
 //! 5. open the kept claims, one opening per commitment they reach, the claims on a
 //!    public value being evaluated by the verifier.
 //!
@@ -53,6 +55,9 @@ pub enum Step {
     Hadamard(HadamardProof<F, EF>),
     /// The values of the output of each group of instances, and their products.
     Matmul(Vec<EF>, Vec<MatmulProof<F, EF>>),
+    /// The multiplicities of each witness of a batch at the point of the claim on
+    /// their sum, which a lookup instance of the batch makes.
+    Multiplicities(Vec<EF>),
 }
 
 impl Step {
@@ -66,6 +71,7 @@ impl Step {
             Step::Linear(v) => v.len(),
             Step::Hadamard(p) => p.len(),
             Step::Matmul(v, p) => v.len() + p.iter().map(MatmulProof::len).sum::<usize>(),
+            Step::Multiplicities(v) => v.len(),
         }
     }
 
@@ -82,6 +88,7 @@ impl Step {
             Step::Linear(_) => "linear",
             Step::Hadamard(_) => "hadamard",
             Step::Matmul(..) => "matmul",
+            Step::Multiplicities(_) => "multiplicities",
         }
     }
 }
@@ -151,6 +158,12 @@ pub struct Public<C> {
     pub outputs: BTreeMap<String, Tensor<F>>,
 }
 
+/// Named tensors: the public values or the outputs of a statement.
+pub type Values = BTreeMap<String, Tensor<F>>;
+
+/// The public values and the outputs of one witness of a proof.
+pub type Statement<'a> = (&'a Values, &'a Values);
+
 /// The sizes of a proof, in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProofSize {
@@ -173,6 +186,17 @@ impl<C, O> Proof<C, O> {
             commitments: self.advice.iter().map(|c| pcs.commitment_bytes(c)).sum(),
             openings: self.openings.iter().map(|o| pcs.opening_bytes(o)).sum(),
         }
+    }
+
+    /// The steps and the bytes of the sumcheck messages, per kind of step.
+    pub fn messages_by_kind(&self) -> BTreeMap<&'static str, (usize, usize)> {
+        let mut out = BTreeMap::new();
+        for s in &self.steps {
+            let e: &mut (usize, usize) = out.entry(s.kind()).or_default();
+            e.0 += 1;
+            e.1 += 16 * s.len();
+        }
+        out
     }
 }
 
@@ -452,13 +476,13 @@ fn members_digest(members: &[(String, Member)]) -> [u8; 32] {
 }
 
 /// The statement's part of the transcript: the graph, the commitments to the inputs
-/// and the parameters with their members, the public values and the outputs.
+/// and the parameters with their members, then the number of witnesses and the
+/// public values and the outputs of each.
 fn bind_statement<P, T>(
     graph: &Graph,
     pcs: &P,
     groups: &[&Committed<P::Commitment>],
-    values: &BTreeMap<String, Tensor<F>>,
-    outputs: &BTreeMap<String, Tensor<F>>,
+    statements: &[Statement<'_>],
     t: &mut T,
 ) -> Result<()>
 where
@@ -472,23 +496,26 @@ where
         t.observe_label(&members_digest(&c.members));
         pcs.observe(&c.commitment, t);
     }
-    t.observe_base(F::from_u64(values.len() as u64));
-    for (name, v) in values {
-        t.observe_label(name.as_bytes());
-        t.observe_label(&values_digest(v));
-    }
-    for &o in &graph.outputs {
-        let n = &graph.nodes[o];
-        let v = outputs
-            .get(&n.name)
-            .ok_or_else(|| GkrError::Rejected(format!("no value for the output {}", n.name)))?;
-        if v.layout() != &n.layout {
-            return Err(GkrError::Rejected(format!(
-                "the output {} has another layout",
-                n.name
-            )));
+    t.observe_base(F::from_u64(statements.len() as u64));
+    for (values, outputs) in statements {
+        t.observe_base(F::from_u64(values.len() as u64));
+        for (name, v) in values.iter() {
+            t.observe_label(name.as_bytes());
+            t.observe_label(&values_digest(v));
         }
-        t.observe_label(&values_digest(v));
+        for &o in &graph.outputs {
+            let n = &graph.nodes[o];
+            let v = outputs
+                .get(&n.name)
+                .ok_or_else(|| GkrError::Rejected(format!("no value for the output {}", n.name)))?;
+            if v.layout() != &n.layout {
+                return Err(GkrError::Rejected(format!(
+                    "the output {} has another layout",
+                    n.name
+                )));
+            }
+            t.observe_label(&values_digest(v));
+        }
     }
     Ok(())
 }
@@ -579,27 +606,67 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    prove_bound(graph, pcs, witness, known, values, None, t)
+    prove_bound(graph, pcs, &[witness], known, values, HONEST, t)
 }
 
-/// `prove_with`, binding the public values `bound` when given rather than the
-/// witness's: a forging prover, which binds the verifier's values and sweeps others.
-fn prove_bound<P, T>(
+/// `prove_with` of several witnesses of one graph in one proof: the statement of
+/// each, i.e. its public values and outputs, is bound after the commitments they
+/// share, the advice of all of them is one commitment, their constraints and sweeps
+/// follow each other on the transcript, and each commitment is opened once at the
+/// claims of all of them (M8). Every input and parameter is in `known` or public,
+/// since the witnesses share no commitment of their own.
+pub fn prove_batch<P, T>(
     graph: &Graph,
     pcs: &P,
-    witness: &Witness,
+    witnesses: &[&Witness],
     known: &[&Known<P>],
     values: &[&str],
-    bound: Option<&BTreeMap<String, Tensor<F>>>,
     t: &mut T,
 ) -> Result<(ProofOf<P>, CostSheet)>
 where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
+    prove_bound(graph, pcs, witnesses, known, values, HONEST, t)
+}
+
+/// What a forging prover changes, for the soundness tests: the public values it
+/// binds, rather than the witnesses', and an amount it moves from the first
+/// witness's share of the multiplicities of each lookup instance to the second's.
+#[derive(Clone, Copy)]
+struct Forge<'a> {
+    bound: Option<&'a [Values]>,
+    shift: EF,
+}
+
+const HONEST: Forge<'static> = Forge {
+    bound: None,
+    shift: EF::ZERO,
+};
+
+/// `prove_batch` under a forgery, `HONEST` for the honest prover.
+fn prove_bound<P, T>(
+    graph: &Graph,
+    pcs: &P,
+    witnesses: &[&Witness],
+    known: &[&Known<P>],
+    values: &[&str],
+    forge: Forge<'_>,
+    t: &mut T,
+) -> Result<(ProofOf<P>, CostSheet)>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
+    if witnesses.is_empty() {
+        return Err(GkrError::Graph("a proof of no witness".into()));
+    }
     let mut sheet = graph.counts.clone();
     let start = Instant::now();
-    let values_of = evaluate(graph, &witness.values, false, &mut sheet)?;
+    let values_of: Vec<Vec<Tensor<F>>> = witnesses
+        .iter()
+        .map(|w| evaluate(graph, &w.values, false, &mut sheet))
+        .collect::<Result<_>>()?;
     sheet.add(
         "proof: witness",
         "derived tensors",
@@ -607,18 +674,24 @@ where
         &Cost::time(start.elapsed().as_secs_f64()),
     );
     let mut timer = Timer { sheet: &mut sheet };
-    let at = |n: &Node| -> (String, String) { (n.category.clone(), n.site.clone()) };
 
     // 1. The statement and the commitments.
     let known_c: Vec<&Committed<P::Commitment>> = known.iter().map(|k| &k.committed).collect();
     let fresh = fresh_members(graph, &known_c, values);
+    if witnesses.len() > 1 && !fresh.is_empty() {
+        return Err(GkrError::Graph(format!(
+            "a batch of {} witnesses with inputs of their own, {}",
+            witnesses.len(),
+            graph.nodes[fresh[0]].name
+        )));
+    }
     let fresh_group = if fresh.is_empty() {
         None
     } else {
         let s = Instant::now();
         let tensors: Vec<(&str, &Tensor<F>)> = fresh
             .iter()
-            .map(|&i| (graph.nodes[i].name.as_str(), &values_of[i]))
+            .map(|&i| (graph.nodes[i].name.as_str(), &values_of[0][i]))
             .collect();
         let k = Known::commit(pcs, &tensors)?;
         spread(
@@ -637,23 +710,33 @@ where
         groups.push(&k.committed);
         datas.push(&k.data);
     }
-    let public_values: BTreeMap<String, Tensor<F>> = values
-        .iter()
-        .map(|&name| {
-            let id = graph
-                .id(name)
-                .ok_or_else(|| GkrError::Graph(format!("no public value {name}")))?;
-            Ok((name.to_string(), values_of[id].clone()))
-        })
-        .collect::<Result<_>>()?;
-    let public_values = bound.cloned().unwrap_or(public_values);
-    let source = sources(graph, &groups, &public_values)?;
-    let outputs: BTreeMap<String, Tensor<F>> = graph
-        .outputs
-        .iter()
-        .map(|&o| (graph.nodes[o].name.clone(), values_of[o].clone()))
-        .collect();
-    bind_statement(graph, pcs, &groups, &public_values, &outputs, t)?;
+    let mut statements = Vec::with_capacity(witnesses.len());
+    for (q, vs) in values_of.iter().enumerate() {
+        let public_values: BTreeMap<String, Tensor<F>> = match forge.bound {
+            Some(b) => b[q].clone(),
+            None => values
+                .iter()
+                .map(|&name| {
+                    let id = graph
+                        .id(name)
+                        .ok_or_else(|| GkrError::Graph(format!("no public value {name}")))?;
+                    Ok((name.to_string(), vs[id].clone()))
+                })
+                .collect::<Result<_>>()?,
+        };
+        let outputs: BTreeMap<String, Tensor<F>> = graph
+            .outputs
+            .iter()
+            .map(|&o| (graph.nodes[o].name.clone(), vs[o].clone()))
+            .collect();
+        statements.push((public_values, outputs));
+    }
+    let mut source = Vec::new();
+    for (public_values, _) in &statements {
+        source = sources(graph, &groups, public_values)?;
+    }
+    let refs: Vec<_> = statements.iter().map(|(v, o)| (v, o)).collect();
+    bind_statement(graph, pcs, &groups, &refs, t)?;
     let mut proof = Proof {
         advice: None,
         steps: Vec::new(),
@@ -662,22 +745,18 @@ where
     let advice: Vec<Id> = (0..graph.nodes.len())
         .filter(|&i| graph.nodes[i].kind.is_advice())
         .collect();
-    let advice_members: Vec<Member> = advice
-        .iter()
-        .map(|&i| {
-            Member::new(
-                graph.nodes[i].layout.clone(),
-                graph.nodes[i].kind.zero_padded(),
-            )
-        })
-        .collect();
+    let advice_members = advice_members(graph, &advice, witnesses.len());
     let advice_data = if advice.is_empty() {
         None
     } else {
         let s = Instant::now();
-        let tensors: Vec<(&Tensor<F>, bool)> = advice
+        let tensors: Vec<(&Tensor<F>, bool)> = values_of
             .iter()
-            .map(|&i| (&values_of[i], graph.nodes[i].kind.zero_padded()))
+            .flat_map(|vs| {
+                advice
+                    .iter()
+                    .map(move |&i| (&vs[i], graph.nodes[i].kind.zero_padded()))
+            })
             .collect();
         let (c, d) = pcs.commit(&tensors)?;
         pcs.observe(&c, t);
@@ -692,33 +771,179 @@ where
         );
         Some(d)
     };
-    let values = &values_of;
 
-    // 2. The constraints: the lookups first, then the zero-checks and products.
-    let mut claims = Claims::new(graph);
+    // 2. The lookups of all the witnesses, then the rest of 2. to 4. per witness.
+    let mut claims: Vec<Claims<'_>> = values_of.iter().map(|_| Claims::new(graph)).collect();
+    prove_lookups(
+        graph,
+        &values_of,
+        &mut claims,
+        forge.shift,
+        &mut proof.steps,
+        &mut timer,
+        t,
+    )?;
+    let mut kept = Vec::with_capacity(witnesses.len());
+    for (vs, c) in values_of.iter().zip(claims) {
+        kept.push(prove_part(graph, vs, c, &mut proof.steps, &mut timer, t)?);
+    }
+
+    // 5. The openings: one per commitment which a kept claim reaches, the public
+    // values being the verifier's; the advice of witness `q` is the `q`-th run of
+    // the members of the advice.
+    type OnGroup<'v> = Vec<(usize, &'v Tensor<F>, Claim<EF>)>;
+    let mut on_group: Vec<OnGroup<'_>> = vec![Vec::new(); groups.len()];
+    let mut on_advice: Vec<(usize, &Tensor<F>, Claim<EF>)> = Vec::new();
+    let mut opened_ids: Vec<Vec<Id>> = vec![Vec::new(); groups.len()];
+    let mut advice_ids: Vec<Id> = Vec::new();
+    for (q, part) in kept.into_iter().enumerate() {
+        for (i, claim) in part {
+            let tensor = &values_of[q][i];
+            match source[i] {
+                Some(Source::Member(g, j)) => {
+                    on_group[g].push((j, tensor, claim));
+                    opened_ids[g].push(i);
+                }
+                Some(Source::Value) => {}
+                None => {
+                    let j = advice.binary_search(&i).map_err(|_| {
+                        GkrError::Graph(format!("a kept claim on {}", graph.nodes[i].name))
+                    })?;
+                    on_advice.push((q * advice.len() + j, tensor, claim));
+                    advice_ids.push(i);
+                }
+            }
+        }
+    }
+    for (g, claims) in on_group.iter().enumerate() {
+        if claims.is_empty() {
+            continue;
+        }
+        let s = Instant::now();
+        let opened: Vec<Opened<'_, F, EF>> = claims
+            .iter()
+            .map(|(j, tensor, c)| Opened {
+                member: *j,
+                claim: c,
+                tensor,
+            })
+            .collect();
+        proof
+            .openings
+            .push(pcs.open(datas[g], &groups[g].member_layouts(), &opened, t)?);
+        spread(
+            &mut timer,
+            graph,
+            &opened_ids[g],
+            "open",
+            s.elapsed().as_secs_f64(),
+            false,
+        );
+    }
+    if let Some(d) = &advice_data {
+        let s = Instant::now();
+        let opened: Vec<Opened<'_, F, EF>> = on_advice
+            .iter()
+            .map(|(j, tensor, c)| Opened {
+                member: *j,
+                claim: c,
+                tensor,
+            })
+            .collect();
+        proof
+            .openings
+            .push(pcs.open(d, &advice_members, &opened, t)?);
+        spread(
+            &mut timer,
+            graph,
+            &advice_ids,
+            "open",
+            s.elapsed().as_secs_f64(),
+            false,
+        );
+    }
+    Ok((proof, sheet))
+}
+
+/// The members of the commitment to the advice of `k` witnesses: the advice nodes in
+/// node order, once per witness.
+fn advice_members(graph: &Graph, advice: &[Id], k: usize) -> Vec<Member> {
+    let one: Vec<Member> = advice
+        .iter()
+        .map(|&i| {
+            Member::new(
+                graph.nodes[i].layout.clone(),
+                graph.nodes[i].kind.zero_padded(),
+            )
+        })
+        .collect();
+    (0..k).flat_map(|_| one.iter().cloned()).collect()
+}
+
+/// The lookup instances of the witnesses of a proof, one instance of each table for
+/// all of them (M8), so that the table side and its multiplicities are proven once:
+/// the sites of each witness in turn, against the sum of their multiplicities, whose
+/// claim is split into one per witness by the values of each, which the verifier
+/// adds up. The claims go to each witness's manager.
+fn prove_lookups<T>(
+    graph: &Graph,
+    values_of: &[Vec<Tensor<F>>],
+    claims: &mut [Claims<'_>],
+    shift: EF,
+    steps: &mut Vec<Step>,
+    timer: &mut Timer<'_>,
+    t: &mut T,
+) -> Result<()>
+where
+    T: Transcript<F, EF>,
+{
+    let k = values_of.len();
     for (i, inst) in graph.logup.instances().iter().enumerate() {
         let s = Instant::now();
         let members = graph.logup.members(i);
-        let columns: Vec<Vec<&Tensor<F>>> = members
+        let joint = inst.repeated(k);
+        let columns: Vec<Vec<&Tensor<F>>> = values_of
             .iter()
-            .map(|&m| graph.sites[m].columns.iter().map(|&c| &values[c]).collect())
+            .flat_map(|values| {
+                members
+                    .iter()
+                    .map(move |&m| graph.sites[m].columns.iter().map(|&c| &values[c]).collect())
+            })
             .collect();
         let table = graph.table(inst.table().name())?;
         let mult = graph
             .id(&inst.multiplicity_name())
             .ok_or_else(|| GkrError::Graph(format!("no node {}", inst.multiplicity_name())))?;
-        let (p, out) = lookup::prove::<F, EF, T>(inst, table, &columns, values[mult].evals(), t)?;
-        for site in out.lookups {
-            claims.extend(site)?;
-        }
-        claims.add(out.multiplicity)?;
-        // A committed table column is opened; a public one the verifier evaluates.
-        for (k, c) in out.table.into_iter().enumerate() {
-            if let Some(id) = graph.table_param(inst.table().name(), k) {
-                claims.add(Claim::new(&graph.nodes[id].name, c.point, c.value))?;
+        let mut sum = values_of[0][mult].evals().to_vec();
+        for values in &values_of[1..] {
+            for (a, &b) in sum.iter_mut().zip(values[mult].evals()) {
+                *a += b;
             }
         }
-        proof.steps.push(Step::Lookup(p));
+        let (p, out) = lookup::prove::<F, EF, T>(&joint, table, &columns, &sum, t)?;
+        for (j, site) in out.lookups.into_iter().enumerate() {
+            claims[j / members.len()].extend(site)?;
+        }
+        steps.push(Step::Lookup(p));
+        if k == 1 {
+            claims[0].add(out.multiplicity)?;
+        } else {
+            let point = &out.multiplicity.point;
+            let mut shares: Vec<EF> = values_of.iter().map(|v| v[mult].eval(point)).collect();
+            shares[0] -= shift;
+            shares[1] += shift;
+            t.observe_exts(&shares);
+            for (c, &v) in claims.iter_mut().zip(&shares) {
+                c.add(Claim::new(&out.multiplicity.tensor, point.clone(), v))?;
+            }
+            steps.push(Step::Multiplicities(shares));
+        }
+        // A committed table column is opened; a public one the verifier evaluates.
+        for (j, c) in out.table.into_iter().enumerate() {
+            if let Some(id) = graph.table_param(inst.table().name(), j) {
+                claims[0].add(Claim::new(&graph.nodes[id].name, c.point, c.value))?;
+            }
+        }
         // The instance's time, shared by its trees in proportion to their leaves.
         let seconds = s.elapsed().as_secs_f64();
         let rows = inst.table().padded_size();
@@ -726,7 +951,7 @@ where
             .iter()
             .map(|&m| graph.sites[m].shape.layout().len())
             .collect();
-        let total = (rows + leaves.iter().sum::<usize>()) as f64;
+        let total = (rows + k * leaves.iter().sum::<usize>()) as f64;
         for (&m, &l) in members.iter().zip(&leaves) {
             let site = &graph.sites[m];
             let kind = if site.range { "range" } else { "lookup" };
@@ -735,8 +960,8 @@ where
                 &site.name,
                 kind,
                 &Cost {
-                    sumcheck_terms: l as u64 - 1,
-                    seconds: seconds * l as f64 / total,
+                    sumcheck_terms: (k * l) as u64 - 1,
+                    seconds: seconds * (k * l) as f64 / total,
                     ..Cost::default()
                 },
             );
@@ -752,7 +977,25 @@ where
             },
         );
     }
+    Ok(())
+}
 
+/// The zero-checks, the products, the outputs and the sweep of one witness of a
+/// proof, whose steps it appends; returns the claims kept for the openings.
+fn prove_part<T>(
+    graph: &Graph,
+    values: &[Tensor<F>],
+    mut claims: Claims<'_>,
+    steps: &mut Vec<Step>,
+    timer: &mut Timer<'_>,
+    t: &mut T,
+) -> Result<Vec<(Id, Claim<EF>)>>
+where
+    T: Transcript<F, EF>,
+{
+    let at = |n: &Node| -> (String, String) { (n.category.clone(), n.site.clone()) };
+    // 2. The zero-checks and the products; the lookups are made for all the
+    // witnesses at once, before.
     for c in &graph.constraints {
         let s = Instant::now();
         match c {
@@ -767,7 +1010,7 @@ where
                 let tensors: Vec<&Tensor<F>> = terms.iter().map(|&(i, _)| &values[i]).collect();
                 let (p, out) = zerocheck::prove::<F, EF, T>(&shape, &tensors, t)?;
                 claims.extend(out)?;
-                proof.steps.push(Step::ZeroCheck(p));
+                steps.push(Step::ZeroCheck(p));
                 timer.add(
                     (category, site),
                     "zerocheck",
@@ -793,7 +1036,7 @@ where
                 let root_claim = Claim::new(&shape.name(shape.depth()), point, value);
                 let (p, leaf) = tree::prove(&shape, &tree, &root_claim, t)?;
                 claims.add(leaf)?;
-                proof.steps.push(Step::Product(p));
+                steps.push(Step::Product(p));
                 let terms: usize = (1..=shape.depth())
                     .map(|j| values[*leaves].layout().len() >> j)
                     .sum();
@@ -824,13 +1067,19 @@ where
         if cs.is_empty() || matches!(n.kind, Kind::Mask) {
             continue;
         }
+        // A committed tensor which no edge defines is opened at each of its claims:
+        // the opening batches them, so a batch here would only add its messages.
+        if n.kind.is_committed() && !matches!(n.kind, Kind::Derived { .. }) {
+            kept.extend(cs.into_iter().map(|c| (i, c)));
+            continue;
+        }
         let (cat, site) = at(n);
         let claim = if cs.len() == 1 {
             cs.pop().unwrap()
         } else {
             let s = Instant::now();
             let (p, c) = batch::prove::<F, EF, T>(&values[i], &n.name, &cs, t)?;
-            proof.steps.push(Step::Batch(p));
+            steps.push(Step::Batch(p));
             timer.add(
                 (&cat, &site),
                 "batch",
@@ -947,79 +1196,13 @@ where
         };
         if let Some(step) = step {
             let kind = step.kind();
-            proof.steps.push(step);
+            steps.push(step);
             timer.add((&cat, &site), kind, s, cost);
         }
     }
 
     claims.check_empty()?;
-
-    // 5. The openings: one per commitment which a kept claim reaches, the public
-    // values being the verifier's.
-    let mut on_group: Vec<Vec<(usize, Id, Claim<EF>)>> = vec![Vec::new(); groups.len()];
-    let mut on_advice: Vec<(usize, Id, Claim<EF>)> = Vec::new();
-    for (i, claim) in kept {
-        match source[i] {
-            Some(Source::Member(g, j)) => on_group[g].push((j, i, claim)),
-            Some(Source::Value) => {}
-            None => {
-                let j = advice.binary_search(&i).map_err(|_| {
-                    GkrError::Graph(format!("a kept claim on {}", graph.nodes[i].name))
-                })?;
-                on_advice.push((j, i, claim));
-            }
-        }
-    }
-    for (g, claims) in on_group.iter().enumerate() {
-        if claims.is_empty() {
-            continue;
-        }
-        let s = Instant::now();
-        let opened: Vec<Opened<'_, F, EF>> = claims
-            .iter()
-            .map(|(j, i, c)| Opened {
-                member: *j,
-                claim: c,
-                tensor: &values[*i],
-            })
-            .collect();
-        proof
-            .openings
-            .push(pcs.open(datas[g], &groups[g].member_layouts(), &opened, t)?);
-        let ids: Vec<Id> = claims.iter().map(|(_, i, _)| *i).collect();
-        spread(
-            &mut timer,
-            graph,
-            &ids,
-            "open",
-            s.elapsed().as_secs_f64(),
-            false,
-        );
-    }
-    if let Some(d) = &advice_data {
-        let s = Instant::now();
-        let opened: Vec<Opened<'_, F, EF>> = on_advice
-            .iter()
-            .map(|(j, i, c)| Opened {
-                member: *j,
-                claim: c,
-                tensor: &values[*i],
-            })
-            .collect();
-        proof
-            .openings
-            .push(pcs.open(d, &advice_members, &opened, t)?);
-        let ids: Vec<Id> = on_advice.iter().map(|(_, i, _)| *i).collect();
-        spread(
-            &mut timer,
-            graph,
-            &ids,
-            "open",
-            s.elapsed().as_secs_f64(),
-            false,
-        );
-    }
-    Ok((proof, sheet))
+    Ok(kept)
 }
 
 /// The time of one commitment or opening of several nodes, shared by the nodes in
@@ -1070,9 +1253,39 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    let groups: Vec<&Committed<P::Commitment>> = public.groups.iter().collect();
-    let source = sources(graph, &groups, &public.values)?;
-    bind_statement(graph, pcs, &groups, &public.values, &public.outputs, t)?;
+    verify_batch(
+        graph,
+        pcs,
+        &public.groups,
+        &[(&public.values, &public.outputs)],
+        proof,
+        t,
+    )
+}
+
+/// Accept the proof of `prove_batch`: the commitments shared by the witnesses, and
+/// the public values and the outputs of each, in the order of the prover.
+pub fn verify_batch<P, T>(
+    graph: &Graph,
+    pcs: &P,
+    groups: &[Committed<P::Commitment>],
+    statements: &[Statement<'_>],
+    proof: &Proof<P::Commitment, P::Opening>,
+    t: &mut T,
+) -> Result<()>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
+    if statements.is_empty() {
+        return Err(GkrError::Rejected("a proof of no witness".into()));
+    }
+    let groups: Vec<&Committed<P::Commitment>> = groups.iter().collect();
+    let mut source = Vec::new();
+    for (values, _) in statements {
+        source = sources(graph, &groups, values)?;
+    }
+    bind_statement(graph, pcs, &groups, statements, t)?;
     let advice: Vec<Id> = (0..graph.nodes.len())
         .filter(|&i| graph.nodes[i].kind.is_advice())
         .collect();
@@ -1086,25 +1299,135 @@ where
             )));
         }
     }
-
     let mut steps = proof.steps.iter();
-    let mut claims = Claims::new(graph);
-    for inst in graph.logup.instances() {
-        let step = next(&mut steps, "lookup")?;
+    let mut claims: Vec<Claims<'_>> = statements.iter().map(|_| Claims::new(graph)).collect();
+    verify_lookups(graph, &mut claims, &mut steps, t)?;
+    let mut kept = Vec::with_capacity(statements.len());
+    for ((_, outputs), c) in statements.iter().zip(claims) {
+        kept.push(verify_part(graph, outputs, c, &mut steps, t)?);
+    }
+    if steps.next().is_some() {
+        return Err(GkrError::Rejected("the proof has steps left".into()));
+    }
+
+    // The openings: the public values here, every commitment which a kept claim
+    // reaches by its opening, in the order of the prover.
+    let mut on_group: Vec<Vec<(usize, &Claim<EF>)>> = vec![Vec::new(); groups.len()];
+    let mut on_advice: Vec<(usize, &Claim<EF>)> = Vec::new();
+    for (q, part) in kept.iter().enumerate() {
+        for (i, claim) in part {
+            let n = &graph.nodes[*i];
+            match source[*i] {
+                Some(Source::Member(g, j)) => on_group[g].push((j, claim)),
+                Some(Source::Value) => {
+                    let v = &statements[q].0[&n.name];
+                    if v.eval(&claim.point) != claim.value {
+                        return Err(GkrError::Rejected(format!(
+                            "{}: the claim is not the public value at its point",
+                            n.name
+                        )));
+                    }
+                }
+                None => {
+                    let j = advice
+                        .binary_search(i)
+                        .map_err(|_| GkrError::Rejected(format!("a kept claim on {}", n.name)))?;
+                    on_advice.push((q * advice.len() + j, claim));
+                }
+            }
+        }
+    }
+    let advice_members = advice_members(graph, &advice, statements.len());
+    type Check<'c, C> = (Vec<Member>, &'c C, &'c [(usize, &'c Claim<EF>)]);
+    let mut checks: Vec<Check<'_, P::Commitment>> = Vec::new();
+    for (g, claims) in on_group.iter().enumerate() {
+        if !claims.is_empty() {
+            checks.push((groups[g].member_layouts(), &groups[g].commitment, claims));
+        }
+    }
+    if let Some(c) = &proof.advice {
+        checks.push((advice_members, c, &on_advice));
+    }
+    if checks.len() != proof.openings.len() {
+        return Err(GkrError::Rejected(format!(
+            "{} openings for {} commitments with claims",
+            proof.openings.len(),
+            checks.len()
+        )));
+    }
+    for ((members, c, claims), opening) in checks.iter().zip(&proof.openings) {
+        pcs.verify(members, c, claims, opening, t)?;
+    }
+    // Every committed tensor of the graph is opened, the advice for every witness and
+    // a member of a shared commitment for one at least: a commitment no claim
+    // reaches binds nothing.
+    let shared: std::collections::BTreeSet<Id> = kept.iter().flatten().map(|(i, _)| *i).collect();
+    for part in &kept {
+        let opened: std::collections::BTreeSet<Id> = part.iter().map(|(i, _)| *i).collect();
+        for (i, n) in graph.nodes.iter().enumerate() {
+            let reached = match source[i] {
+                Some(Source::Value) => true,
+                Some(Source::Member(..)) => shared.contains(&i),
+                None => opened.contains(&i),
+            };
+            if n.kind.is_committed() && !reached {
+                return Err(GkrError::Rejected(format!(
+                    "{} is committed and never opened",
+                    n.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The lookup instances of `prove_lookups`, for the claim managers of the witnesses.
+fn verify_lookups<'p, T>(
+    graph: &Graph,
+    claims: &mut [Claims<'_>],
+    steps: &mut impl Iterator<Item = &'p Step>,
+    t: &mut T,
+) -> Result<()>
+where
+    T: Transcript<F, EF>,
+{
+    let k = claims.len();
+    for (i, inst) in graph.logup.instances().iter().enumerate() {
+        let sites = graph.logup.members(i).len();
+        let joint = inst.repeated(k);
+        let step = next(steps, "lookup")?;
         let Step::Lookup(p) = step else {
             return Err(wrong("lookup", step));
         };
-        let out =
-            lookup::verify(inst, p, t).map_err(|e| named(&format!("lookup {}", inst.name()), e))?;
-        for site in out.lookups {
-            claims.extend(site)?;
+        let out = lookup::verify(&joint, p, t)
+            .map_err(|e| named(&format!("lookup {}", inst.name()), e))?;
+        for (j, site) in out.lookups.into_iter().enumerate() {
+            claims[j / sites].extend(site)?;
         }
-        claims.add(out.multiplicity)?;
+        if k == 1 {
+            claims[0].add(out.multiplicity)?;
+        } else {
+            let step = next(steps, "multiplicities")?;
+            let Step::Multiplicities(shares) = step else {
+                return Err(wrong("multiplicities", step));
+            };
+            if shares.len() != k || shares.iter().copied().sum::<EF>() != out.multiplicity.value {
+                return Err(GkrError::Rejected(format!(
+                    "{}: the multiplicities of the witnesses do not add up to the claim",
+                    inst.name()
+                )));
+            }
+            t.observe_exts(shares);
+            let point = &out.multiplicity.point;
+            for (c, &v) in claims.iter_mut().zip(shares) {
+                c.add(Claim::new(&out.multiplicity.tensor, point.clone(), v))?;
+            }
+        }
         let table = graph.table(inst.table().name())?;
-        for (k, c) in out.table.iter().enumerate() {
-            if let Some(id) = graph.table_param(inst.table().name(), k) {
-                claims.add(Claim::new(&graph.nodes[id].name, c.point.clone(), c.value))?;
-            } else if table.column_eval(k, &c.point) != c.value {
+        for (j, c) in out.table.iter().enumerate() {
+            if let Some(id) = graph.table_param(inst.table().name(), j) {
+                claims[0].add(Claim::new(&graph.nodes[id].name, c.point.clone(), c.value))?;
+            } else if table.column_eval(j, &c.point) != c.value {
                 return Err(GkrError::Rejected(format!(
                     "{}: the claim is not the public table at its point",
                     c.tensor
@@ -1112,6 +1435,21 @@ where
             }
         }
     }
+    Ok(())
+}
+
+/// The zero-checks, the products, the outputs and the sweep of one witness of a
+/// proof, from its steps; returns the claims kept for the openings.
+fn verify_part<'p, T>(
+    graph: &Graph,
+    outputs: &BTreeMap<String, Tensor<F>>,
+    mut claims: Claims<'_>,
+    steps: &mut impl Iterator<Item = &'p Step>,
+    t: &mut T,
+) -> Result<Vec<(Id, Claim<EF>)>>
+where
+    T: Transcript<F, EF>,
+{
     for c in &graph.constraints {
         match c {
             Constraint::ZeroCheck {
@@ -1121,7 +1459,7 @@ where
                 ..
             } => {
                 let shape = zero_shape(graph, layout, terms)?;
-                let step = next(&mut steps, "zero-check")?;
+                let step = next(steps, "zero-check")?;
                 let Step::ZeroCheck(p) = step else {
                     return Err(wrong("zero-check", step));
                 };
@@ -1133,7 +1471,7 @@ where
                 name, leaves, axis, ..
             } => {
                 let shape = product_shape(graph, *leaves, axis)?;
-                let step = next(&mut steps, "product")?;
+                let step = next(steps, "product")?;
                 let Step::Product(p) = step else {
                     return Err(wrong("product", step));
                 };
@@ -1149,7 +1487,7 @@ where
     for &o in &graph.outputs {
         let n = &graph.nodes[o];
         let point = t.sample_exts(n.layout.num_variables());
-        let value = public.outputs[&n.name].eval(&point);
+        let value = outputs[&n.name].eval(&point);
         claims.add(Claim::new(&n.name, point, value))?;
     }
 
@@ -1171,10 +1509,14 @@ where
             }
             continue;
         }
+        if n.kind.is_committed() && !matches!(n.kind, Kind::Derived { .. }) {
+            kept.extend(cs.into_iter().map(|c| (i, c)));
+            continue;
+        }
         let claim = if cs.len() == 1 {
             cs.pop().unwrap()
         } else {
-            let step = next(&mut steps, "batch")?;
+            let step = next(steps, "batch")?;
             let Step::Batch(p) = step else {
                 return Err(wrong("batch", step));
             };
@@ -1188,7 +1530,7 @@ where
         };
         match edge {
             Edge::Linear { terms, constants } => {
-                let step = next(&mut steps, "linear")?;
+                let step = next(steps, "linear")?;
                 let Step::Linear(vs) = step else {
                     return Err(wrong("linear", step));
                 };
@@ -1228,7 +1570,7 @@ where
                 }
             }
             Edge::Hadamard { a, b } => {
-                let step = next(&mut steps, "element-wise product")?;
+                let step = next(steps, "element-wise product")?;
                 let Step::Hadamard(p) = step else {
                     return Err(wrong("element-wise product", step));
                 };
@@ -1242,7 +1584,7 @@ where
                 b_op,
                 ..
             } => {
-                let step = next(&mut steps, "product")?;
+                let step = next(steps, "product")?;
                 let Step::Matmul(group_values, proofs) = step else {
                     return Err(wrong("product", step));
                 };
@@ -1313,77 +1655,8 @@ where
             }
         }
     }
-    if steps.next().is_some() {
-        return Err(GkrError::Rejected("the proof has steps left".into()));
-    }
     claims.check_empty()?;
-
-    // The openings: the public values here, every commitment which a kept claim
-    // reaches by its opening, in the order of the prover.
-    let mut on_group: Vec<Vec<(usize, &Claim<EF>)>> = vec![Vec::new(); groups.len()];
-    let mut on_advice: Vec<(usize, &Claim<EF>)> = Vec::new();
-    for (i, claim) in &kept {
-        let n = &graph.nodes[*i];
-        match source[*i] {
-            Some(Source::Member(g, j)) => on_group[g].push((j, claim)),
-            Some(Source::Value) => {
-                let v = &public.values[&n.name];
-                if v.eval(&claim.point) != claim.value {
-                    return Err(GkrError::Rejected(format!(
-                        "{}: the claim is not the public value at its point",
-                        n.name
-                    )));
-                }
-            }
-            None => {
-                let j = advice
-                    .binary_search(i)
-                    .map_err(|_| GkrError::Rejected(format!("a kept claim on {}", n.name)))?;
-                on_advice.push((j, claim));
-            }
-        }
-    }
-    let advice_members: Vec<Member> = advice
-        .iter()
-        .map(|&i| {
-            Member::new(
-                graph.nodes[i].layout.clone(),
-                graph.nodes[i].kind.zero_padded(),
-            )
-        })
-        .collect();
-    type Check<'c, C> = (Vec<Member>, &'c C, &'c [(usize, &'c Claim<EF>)]);
-    let mut checks: Vec<Check<'_, P::Commitment>> = Vec::new();
-    for (g, claims) in on_group.iter().enumerate() {
-        if !claims.is_empty() {
-            checks.push((groups[g].member_layouts(), &groups[g].commitment, claims));
-        }
-    }
-    if let Some(c) = &proof.advice {
-        checks.push((advice_members, c, &on_advice));
-    }
-    if checks.len() != proof.openings.len() {
-        return Err(GkrError::Rejected(format!(
-            "{} openings for {} commitments with claims",
-            proof.openings.len(),
-            checks.len()
-        )));
-    }
-    for ((members, c, claims), opening) in checks.iter().zip(&proof.openings) {
-        pcs.verify(members, c, claims, opening, t)?;
-    }
-    // Every committed tensor of the graph is opened: a commitment no claim reaches
-    // binds nothing.
-    let opened: std::collections::BTreeSet<Id> = kept.iter().map(|(i, _)| *i).collect();
-    for (i, n) in graph.nodes.iter().enumerate() {
-        if n.kind.is_committed() && source[i] != Some(Source::Value) && !opened.contains(&i) {
-            return Err(GkrError::Rejected(format!(
-                "{} is committed and never opened",
-                n.name
-            )));
-        }
-    }
-    Ok(())
+    Ok(kept)
 }
 
 #[cfg(test)]
@@ -1541,6 +1814,218 @@ mod tests {
                 assert!(run(&graph, &bad).is_err());
             }
         }
+    }
+
+    /// The layer of `rescaled_layer` with the weights committed beforehand and the
+    /// input public, for a batch: a graph and `k` complete witnesses of other inputs.
+    fn batch_case(k: usize) -> (Graph, Vec<Witness>) {
+        let mut rng = SmallRng::seed_from_u64(63);
+        let lx = Layout::new(&[("t", 5), ("in", 6)]).unwrap();
+        let lw = Layout::new(&[("out", 4), ("in", 6)]).unwrap();
+        let lo = Layout::new(&[("t", 5), ("out", 4)]).unwrap();
+        let mut b = Builder::new(CommitPolicy::default(), 12);
+        b.scope("linear layers", "lin");
+        let x = b.input("x", &lx).unwrap();
+        let w = b.param("w", &lw).unwrap();
+        let acc = b
+            .matmul(
+                "acc",
+                (x, Operand::new("x", None, "t", "in")),
+                (w, Operand::new("w", None, "out", "in")),
+                &lo,
+                "activation",
+            )
+            .unwrap();
+        let (q, _) = b.rescale("q", acc, 6).unwrap();
+        b.range_check(q, 16, true).unwrap();
+        let y = b.combine("y", &[(q, F::ONE)], "activation").unwrap();
+        b.output(y);
+        let graph = b.finish(Grouping::PerTable).unwrap();
+        let to = |l: &Layout, v: &[i64]| {
+            let f: Vec<F> = v.iter().map(|&z| embed(z)).collect();
+            Tensor::from_values(l.clone(), &f).unwrap()
+        };
+        let wi: Vec<i64> = (0..24).map(|_| rng.random_range(-64..64)).collect();
+        let witnesses = (0..k)
+            .map(|_| {
+                let xi: Vec<i64> = (0..30).map(|_| rng.random_range(-1024..1024)).collect();
+                let mut acc_i = [0i64; 20];
+                for (row, out) in acc_i.chunks_mut(4).enumerate() {
+                    for (o, a) in out.iter_mut().enumerate() {
+                        *a = (0..6).map(|j| xi[row * 6 + j] * wi[o * 6 + j]).sum();
+                    }
+                }
+                let mut given = Witness::default();
+                given.insert("x", to(&lx, &xi));
+                given.insert("w", to(&lw, &wi));
+                let r: Vec<i64> = acc_i.iter().map(|&a| a & 63).collect();
+                given.insert("q.rem", to(&lo, &r));
+                let q: Vec<i64> = acc_i.iter().map(|&a| a >> 6).collect();
+                given.insert("q", to(&lo, &q));
+                complete(&graph, &given, &mut CostSheet::default()).unwrap()
+            })
+            .collect();
+        (graph, witnesses)
+    }
+
+    /// Several witnesses in one proof (M8), the weights committed once and opened
+    /// once for all, the range checks of all in one instance: accepted; refused when
+    /// the statements are swapped, when one is left out, when the shares of the
+    /// multiplicities are changed, when a witness breaks a relation, and when a
+    /// witness reads other weights than the committed ones, which only the shared
+    /// opening sees.
+    #[test]
+    fn batched_witnesses() {
+        batched_witnesses_under(&TrivialPcs);
+    }
+
+    /// `batched_witnesses` under WHIR, 17 s in debug.
+    #[test]
+    #[ignore]
+    fn batched_witnesses_under_whir() {
+        batched_witnesses_under(&crate::pcs::WhirPcs::default());
+    }
+
+    fn batched_witnesses_under<P: Pcs<F, EF>>(pcs: &P) {
+        let (graph, ws) = batch_case(3);
+        let known = Known::commit(pcs, &[("w", &ws[0].values["w"])]).unwrap();
+        let statements: Vec<(Values, Values)> = ws
+            .iter()
+            .map(|w| {
+                let values = evaluate(&graph, &w.values, false, &mut CostSheet::default()).unwrap();
+                let x = graph.id("x").unwrap();
+                let y = graph.outputs[0];
+                (
+                    [("x".to_string(), values[x].clone())].into_iter().collect(),
+                    [("y".to_string(), values[y].clone())].into_iter().collect(),
+                )
+            })
+            .collect();
+        let prove_of = |ws: &[&Witness]| {
+            prove_batch(
+                &graph,
+                pcs,
+                ws,
+                &[&known],
+                &["x"],
+                &mut new_transcript(b"b"),
+            )
+            .unwrap()
+            .0
+        };
+        let verdict = |proof: &ProofOf<P>, order: &[usize]| {
+            let st: Vec<_> = order
+                .iter()
+                .map(|&q| (&statements[q].0, &statements[q].1))
+                .collect();
+            verify_batch(
+                &graph,
+                pcs,
+                std::slice::from_ref(&known.committed),
+                &st,
+                proof,
+                &mut new_transcript(b"b"),
+            )
+        };
+        let refs: Vec<&Witness> = ws.iter().collect();
+        let proof = prove_of(&refs);
+        verdict(&proof, &[0, 1, 2]).unwrap();
+        // One opening of the weights and one of the advice of the three witnesses.
+        assert_eq!(proof.openings.len(), 2);
+        assert!(verdict(&proof, &[1, 0, 2]).is_err());
+        assert!(verdict(&proof, &[0, 1]).is_err());
+        // The split of the claim on the multiplicities: shares of another sum are
+        // refused by the sum.
+        let at = proof
+            .steps
+            .iter()
+            .position(|s| matches!(s, Step::Multiplicities(_)))
+            .unwrap();
+        let mut bad = proof.clone();
+        let Step::Multiplicities(v) = &mut bad.steps[at] else {
+            unreachable!()
+        };
+        v[0] += EF::ONE;
+        let r = verdict(&bad, &[0, 1, 2]);
+        assert!(
+            matches!(&r, Err(GkrError::Rejected(m)) if m.contains("add up")),
+            "{r:?}"
+        );
+        // A prover which moves one from the first share to the second before it
+        // observes them, and goes on honestly: the sum and the transcript hold, and
+        // only the opening of the advice, at the two false claims, refuses it.
+        let (forged, _) = prove_bound(
+            &graph,
+            pcs,
+            &refs,
+            &[&known],
+            &["x"],
+            Forge {
+                shift: EF::ONE,
+                ..HONEST
+            },
+            &mut new_transcript(b"b"),
+        )
+        .unwrap();
+        let r = verdict(&forged, &[0, 1, 2]);
+        assert!(matches!(r, Err(GkrError::Pcs(_))), "{r:?}");
+        let single = prove_of(&refs[..1]);
+        verdict(&single, &[0]).unwrap();
+        assert!(verdict(&single, &[0, 1]).is_err());
+        let bad = ws[1].mutated("q.rem", 0, F::ONE).unwrap();
+        assert!(verdict(&prove_of(&[&ws[0], &bad, &ws[2]]), &[0, 1, 2]).is_err());
+        // Witness 2 on weights changed at one entry, with its accumulator, quotient
+        // and remainder to match: every relation holds, but not the opening of w.
+        let mut given = ws[2].clone();
+        let lw = graph.nodes[graph.id("w").unwrap()].layout.clone();
+        let mut wv = ws[2].values["w"].clone();
+        wv.evals_mut()[0] += F::ONE;
+        given.insert("w", Tensor::new(lw, wv.evals().to_vec()).unwrap());
+        given.values.remove("q");
+        given.values.remove("q.rem");
+        for n in &graph.nodes {
+            if matches!(n.kind, Kind::Limb { .. } | Kind::Multiplicity { .. }) {
+                given.values.remove(&n.name);
+            }
+        }
+        let x = &ws[2].values["x"];
+        let wvals = &given.values["w"];
+        let (mut q, mut r) = (Vec::new(), Vec::new());
+        for t in 0..5 {
+            for o in 0..4 {
+                let a: i64 = (0..6)
+                    .map(|j| {
+                        crate::poly::unembed(x.evals()[t * 8 + j]).unwrap()
+                            * crate::poly::unembed(wvals.evals()[o * 8 + j]).unwrap()
+                    })
+                    .sum();
+                q.push(a >> 6);
+                r.push(a & 63);
+            }
+        }
+        let lo = Layout::new(&[("t", 5), ("out", 4)]).unwrap();
+        let to = |v: &[i64]| {
+            let f: Vec<F> = v.iter().map(|&z| embed(z)).collect();
+            Tensor::from_values(lo.clone(), &f).unwrap()
+        };
+        given.insert("q", to(&q));
+        given.insert("q.rem", to(&r));
+        let other = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+        let mut forged = statements.clone();
+        let y = graph.outputs[0];
+        let values = evaluate(&graph, &other.values, false, &mut CostSheet::default()).unwrap();
+        forged[2].1 = [("y".to_string(), values[y].clone())].into_iter().collect();
+        let proof = prove_of(&[&ws[0], &ws[1], &other]);
+        let st: Vec<_> = forged.iter().map(|(v, o)| (v, o)).collect();
+        let r = verify_batch(
+            &graph,
+            pcs,
+            std::slice::from_ref(&known.committed),
+            &st,
+            &proof,
+            &mut new_transcript(b"b"),
+        );
+        assert!(matches!(r, Err(GkrError::Pcs(_))), "{r:?}");
     }
 
     /// A product whose operand is named after another node is refused when the graph
@@ -1943,10 +2428,13 @@ mod tests {
         let (proof, _) = prove_bound(
             &graph,
             &pcs,
-            &other,
+            &[&other],
             &[],
             &names,
-            Some(&public.values),
+            Forge {
+                bound: Some(std::slice::from_ref(&public.values)),
+                ..HONEST
+            },
             &mut new_transcript(b"s"),
         )
         .unwrap();

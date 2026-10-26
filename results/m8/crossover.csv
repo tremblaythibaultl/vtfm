@@ -1,0 +1,21 @@
+phase,F,variant,crossover_N,attention_share_1024
+A,10,cost_model.md Table 4,146,0.8622561192127843
+A,30,cost_model.md Table 4,134,0.8638235658466847
+A,10,"deferred, unit, limbs of 12",332,0.7267609542802892
+A,30,"deferred, unit, limbs of 12",317,0.7295241865546381
+A,10,"deferred, unit, limbs of 20",320,0.7365969235580154
+A,30,"deferred, unit, limbs of 20",298,0.7408047194458323
+A,10,"deferred, fitted",408,0.6926734884197695
+A,30,"deferred, fitted",379,0.6985323251923565
+A,10,"deferred, fitted, commitment",318,0.738591281875721
+A,30,"deferred, fitted, commitment",299,0.7421672943242595
+B,10,cost_model.md Table 4,523,0.6589297832167114
+B,30,cost_model.md Table 4,248,0.7945614689644387
+B,10,"deferred, unit, limbs of 12",936,0.5217684420544986
+B,30,"deferred, unit, limbs of 12",432,0.6920543128444452
+B,10,"deferred, unit, limbs of 20",967,0.5140810692150707
+B,30,"deferred, unit, limbs of 20",433,0.6929207538406061
+B,10,"deferred, fitted",398,0.698322569418498
+B,30,"deferred, fitted",332,0.7208350749442253
+B,10,"deferred, fitted, commitment",752,0.5729822810499517
+B,30,"deferred, fitted, commitment",390,0.7075595896050864

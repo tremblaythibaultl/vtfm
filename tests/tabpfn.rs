@@ -744,3 +744,202 @@ fn padded_lane_under_whir() {
         "{result:?}"
     );
 }
+
+/// Two rows of the small case in one proof under WHIR (M8): accepted with the logits
+/// of the export, `com_W` and `com_KV` opened once for both; refused with the rows
+/// in the other order, with the logits of one changed, and as the proof of one row.
+#[test]
+#[ignore]
+fn batched_queries() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let pcs = WhirPcs::default();
+    let settings = Settings::default();
+    let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
+    let com_w = commit_params(&pcs, &params).unwrap();
+    let com_kv = commit_cache(&pcs, cache).unwrap();
+    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+    let (queries, proof, _) = tabpfn::prove_rows(
+        &pcs,
+        &params,
+        &com_w,
+        &com_kv,
+        &run,
+        &[0, 1],
+        &settings,
+        &mut new_transcript(b"zktfm-query"),
+    )
+    .unwrap();
+    assert_eq!(proof.openings.len(), 3);
+    let verdict = |qs: &[Query]| {
+        tabpfn::verify_rows(
+            &pcs,
+            &params,
+            &trusted,
+            qs,
+            &settings,
+            &proof,
+            &mut new_transcript(b"zktfm-query"),
+        )
+    };
+    verdict(&queries).unwrap();
+    assert!(verdict(&[queries[1].clone(), queries[0].clone()]).is_err());
+    let mut changed = queries.clone();
+    changed[1].logits.data[0] += 1;
+    assert!(verdict(&changed).is_err());
+    assert!(verdict(&queries[..1]).is_err());
+}
+
+/// The union bound of whole proofs (M8, `docs/m8.md`): for a query alone and in
+/// batches, each block chunk and the whole one-time phase at N = 1024, the error of
+/// every WHIR opening, one per stack with a claim, as `p3-whir` composes it, and of
+/// every LogUp instance at its challenge α, `2 · leaves / p^2` divided by its grinding,
+/// at 100 and 110 bits per WHIR term and per LogUp instance. Graphs and layouts only,
+/// no proof; it prints the bits.
+#[test]
+#[ignore]
+fn security_budget() {
+    use std::collections::BTreeMap;
+    use zktfm::gkr::Kind;
+    use zktfm::pcs::{Member, WhirParams};
+    use zktfm::tabpfn::chunk::{self, Cut};
+    use zktfm::tabpfn::setup::com_w_groups;
+    use zktfm::tabpfn::{QueryDims, cache_layout, com_w_layouts, offline};
+
+    let Some((params, _)) = load(SMALL) else {
+        return;
+    };
+    let p2 = 2.0 * (0xFFFF_FFFF_0000_0001u64 as f64).log2();
+    let settings = Settings::default();
+    let pcs_at = |bits: usize| {
+        WhirPcs::new(WhirParams {
+            security_level: bits,
+            ..WhirParams::default()
+        })
+    };
+    let pcs = [pcs_at(100), pcs_at(110)];
+    let mut whir_bits: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(), BTreeMap::new()];
+    // The errors of one proof: the stacks of its groups, then its LogUp instances.
+    let mut errors = |graph: &Graph, groups: &[Vec<Member>], k: usize| {
+        let mut advice: Vec<Member> = Vec::new();
+        for _ in 0..k {
+            for n in graph.nodes.iter().filter(|n| n.kind.is_advice()) {
+                advice.push(Member::new(n.layout.clone(), n.kind.zero_padded()));
+            }
+        }
+        let mut stacks = Vec::new();
+        for g in groups.iter().chain([&advice]) {
+            stacks.extend(pcs[0].stack_vars(g).unwrap());
+        }
+        let mut out = [[0f64; 2]; 2];
+        for (w, pcs) in pcs.iter().enumerate() {
+            for &nv in &stacks {
+                let bits = *whir_bits[w]
+                    .entry(nv)
+                    .or_insert_with(|| pcs.security(nv, 1).unwrap().0);
+                out[w][0] += (-bits).exp2();
+            }
+        }
+        let mut pows = [Vec::new(), Vec::new()];
+        for (l, level) in [100, 110].into_iter().enumerate() {
+            for inst in graph.logup.instances() {
+                let joint = inst.repeated(k).with_security(level);
+                let pow = joint.pow_bits();
+                pows[l].push(pow);
+                out[l][1] += (-(p2 - (2.0 * joint.leaves() as f64).log2() + pow as f64)).exp2();
+            }
+        }
+        (stacks.len(), graph.logup.instances().len(), out, pows)
+    };
+    let bits = |e: f64| -e.log2();
+    // Sumcheck rounds of degree 3 at most, 2^18 of them per proof at most (the
+    // messages of the largest chunk are 1.4 · 10^5 elements): below 2^-108.
+    let rounds = 2f64.powi(18) * 3.0 / p2.exp2();
+    let report = |name: &str, s: usize, i: usize, e: [[f64; 2]; 2], pows: &[Vec<usize>; 2]| {
+        let total = |w: usize, l: usize| bits(e[w][0] + e[l][1] + rounds);
+        eprintln!(
+            "{name}: {s} stacks, {i} instances; WHIR alone {:.1} / {:.1} bits, LogUp alone {:.1} / {:.1}; \
+             union at (100, 100) {:.1}, (110, 100) {:.1}, (110, 110) {:.1}; grinding bits at 100: max {}, sum {}; at 110: max {}, sum {}",
+            bits(e[0][0]),
+            bits(e[1][0]),
+            bits(e[0][1]),
+            bits(e[1][1]),
+            total(0, 0),
+            total(1, 0),
+            total(1, 1),
+            pows[0].iter().max().unwrap(),
+            pows[0].iter().sum::<usize>(),
+            pows[1].iter().max().unwrap(),
+            pows[1].iter().sum::<usize>(),
+        );
+    };
+    let member = |l: &zktfm::poly::Layout| Member::new(l.clone(), true);
+    let groups_of = |m: &BTreeMap<String, zktfm::poly::Layout>| -> Vec<Member> {
+        m.values().map(member).collect()
+    };
+    let com_w = com_w_groups(&com_w_layouts(&params).unwrap());
+    for (name, g) in [("cmc", 5), ("PhishingWebsites", 15)] {
+        let dims = QueryDims { n: 1024, g };
+        let cache = vec![member(&cache_layout(&params, 1024, g + 1).unwrap())];
+        let graph = tabpfn::graph(&params, dims, &settings).unwrap();
+        for k in [1, 4, 16] {
+            let (s, i, e, pows) = errors(&graph, &[groups_of(&com_w[0]), cache.clone()], k);
+            report(&format!("{name} N = 1024, {k} queries"), s, i, e, &pows);
+        }
+        for cut in [Cut::Block, Cut::None] {
+            let boundaries = chunk::boundary_layouts(&params, dims, cut).unwrap();
+            let com_x = chunk::com_x_layouts(&params, dims).unwrap();
+            let mut all = [[0f64; 2]; 2];
+            let (mut stacks, mut insts) = (0, 0);
+            let mut pows_all = [Vec::new(), Vec::new()];
+            for c in chunk::plan(&params, dims, cut) {
+                let graph = offline::chunk_graph(&params, dims, cut, c, &settings).unwrap();
+                let reads = |m: &BTreeMap<String, zktfm::poly::Layout>| {
+                    m.keys().any(|n| graph.id(n).is_some())
+                };
+                let mut groups: Vec<Vec<Member>> = com_w[1..]
+                    .iter()
+                    .filter(|g| reads(g))
+                    .map(groups_of)
+                    .collect();
+                groups.push(cache.clone());
+                if reads(&com_x) {
+                    groups.push(groups_of(&com_x));
+                }
+                for (b, l) in &boundaries {
+                    if graph.id(b).is_some()
+                        && matches!(graph.nodes[graph.id(b).unwrap()].kind, Kind::Input)
+                    {
+                        groups.push(vec![member(l)]);
+                    }
+                }
+                let (s, i, e, pows) = errors(&graph, &groups, 1);
+                if cut == Cut::Block {
+                    report(&format!("{name} N = 1024, {}", c.label()), s, i, e, &pows);
+                }
+                stacks += s;
+                insts += i;
+                for w in 0..2 {
+                    for l in 0..2 {
+                        all[w][l] += e[w][l];
+                    }
+                    pows_all[w].extend(pows[w].iter());
+                }
+            }
+            let n = chunk::plan(&params, dims, cut).len() as f64;
+            let mut e = all;
+            // The rounds of every chunk.
+            for row in &mut e {
+                row[1] += (n - 1.0) * rounds;
+            }
+            report(
+                &format!("{name} N = 1024, phase A {cut:?}"),
+                stacks,
+                insts,
+                e,
+                &pows_all,
+            );
+        }
+    }
+}
