@@ -33,7 +33,7 @@ tests keep passing.
 | M5 | done | `fec78b5` | `tabpfn.md` | `tabpfn`: com_W with a digest which binds the metadata, com_KV, the v2 graph of a query, its advice from `model`, `commit-params` and `prove-online`, the six runs verified bit for bit, every advice class mutated |
 | M6 | done on the M3 | `a2da655` | `offline.md` | `tabpfn` offline: com_X with its in-proof input clamps, the phase A graph from the shared relations, the cuts by block, by column and none, the statement digest of the boundaries, the cache pinned to com_KV, `prove-offline`, the full run at N = 1024 and F = 30 cut by blocks on the laptop; the cluster run is deferred to M8 |
 | M7 | done | `59986b9` | `whir.md` | `pcs::whir` over `p3-whir`, the default: groups of tensors, real positions committed as aligned power-of-two boxes, stacks of at most 2²⁴ each batched to one claim and opened once, unique decoding with grinding, com_W in two views with a consistency proof, LogUp grinding, public inputs evaluated by the verifier |
-| M8 | done, cluster runs on the M7 code | the M8 commit | `m8.md` | the grids of a query and a chunk under WHIR and trivial on Rorqual, the whole one-time phase under the three cuts at every N, the settings and the thread count, the constants of the cost model and its crossover N, the decisions of Table 1c; the sites of a LogUp instance stacked into trees of 2²², the claims on committed leaves sent to the opening unbatched, proofs of a query divided by 2.1 to 2.4; several queries in one proof, `prove-online --batch k` |
+| M8 | done, cluster runs on the M7 code | `b608741` | `m8.md` | the grids of a query and a chunk under WHIR and trivial on Rorqual, the whole one-time phase under the three cuts at every N, the settings and the thread count, the constants of the cost model and its crossover N, the decisions of Table 1c; the sites of a LogUp instance stacked into trees of 2²², the claims on committed leaves sent to the opening unbatched, proofs of a query divided by 2.1 to 2.4; several queries in one proof, `prove-online --batch k` |
 | M9 | next | | | |
 | M10 | not started | | | |
 
@@ -130,14 +130,11 @@ alone, proofs have no serialised form, the peak memory of a chunk is three times
 that of the trivial commitment, and the block chunk at N = 1024 was not tried.
 
 *What M8 leaves to M9*, restated from `m8.md`. A query's proof is 1.8 to 2.0 MB alone
-and 0.9 to 1.2 MB per query in a batch of 4 to 8, and the one-time phase at N = 1024
+and 0.9 to 1.05 MB per query in a batch of 8, and the one-time phase at N = 1024
 and F = 30 is about 200 MB cut by blocks, 20 minutes on one process or about 2.5
 minutes as 12 (estimate). The prover is half commitment, and a committed entry, 45 to
 74 ns, is as dear as a lookup or dearer, so that M9 should commit as little new
-advice as it can. The code items of M8 were measured on the laptop only;
-`scripts/m8/batch.sbatch` re-measures them on a node after `scripts/m8/build.sbatch`
-and has not been submitted, so the gains of batching are single laptop runs.
-Processes side by side on a node, the security levels of 110 bits for WHIR and LogUp,
+advice as it can. On a node a query alone takes 3.4 to 6.7 s, and a batch of 8 takes 1.6 to 1.7 times less prover per query, at 7 to 15 GB (`m8.md`, Table 14). Processes side by side on a node, the security levels of 110 bits for WHIR and LogUp,
 the merging of the zero-checks of one layout, and a serialised proof with a `verify`
 subcommand are not done.
 
@@ -181,7 +178,8 @@ Rorqual CPU node with 192 threads.**
 | Best thread count per process | | 16 for a query, 16 to 32 for a chunk; 64 is slower and varies by 2× | `m8.md`, Table 7 |
 | c_lookup, c_range per limb, c_mm, c_mul, c_commit per committed entry, phase A at N = 1024 and F = 30 under WHIR | | 34.5, 47, 0.15, 12.4 and 74 ns at 64 threads; a query's are 8 to 40 times higher | `m8.md`, Table 8 |
 | Crossover N, phase A / phase B, F = 10 and 30: before the deferral at unit constants; deferred at unit constants; deferred at the fitted constants with the commitment | | 146 and 134 / 523 and 248; 320 and 298 / 967 and 433; 318 and 299 / 752 and 390 | `m8.md`, Table 9 |
-| Query after the M8 code items, alone / per query in a batch of 4, one run each | 5.9 to 10.9 s, 1.8 to 2.0 MB; 3.2 to 5.9 s, 1.05 to 1.17 MB | | `m8.md`, Tables 10 and 11 |
+| Query after the M8 code items, alone / per query in a batch of 8, prover / verifier / proof | one run each: 5.9 to 10.9 s / 0.21 to 0.25 s / 1.8 to 2.0 MB; 2.9 s / 0.22 s / 0.93 MB at N = 128 | 3.4 to 6.7 s / 0.37 to 0.46 s / 1.8 to 2.0 MB; 2.0 to 4.2 s / 0.29 to 0.36 s / 0.93 to 1.05 MB, at 16 threads | `m8.md`, Tables 10, 11 and 14 |
+| Block chunk at N = 1024 and F = 30 after the M8 code items | | 80 to 82 s / 0.82 s / 17.95 MB / 58 GB, at 32 threads | `m8.md`, Table 14 |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
 editing, run `git status` and leave alone every file modified by someone else; do
@@ -772,7 +770,7 @@ first.
 | The decoding regime of WHIR: unique decoding, provable, against the Johnson bound, whose openings are 0.6 times the size but which caps a stack at 2²² with 16 bits of grinding | `WhirParams` | unique decoding, rate 1/2, folding 2⁴, 16 bits of grinding | M7 | unique decoding |
 | The size of a stack and the grinding budget | `WhirParams::max_stack` | 2²⁴ | M7 | 2²⁴ and 16 bits; 110 bits per WHIR term and per LogUp instance recommended |
 | The views of com_W: one stack for a query against parts for a chunk, i.e. the size of a query's opening against a chunk's time | the setup of `tabpfn` | two views and a consistency proof | M7 | two views |
-| The batching of several queries in one proof, to share the openings of com_W and com_KV | the query prover | one query per proof | M7 (cache only) | built; batches of 4 to 8 queries |
+| The batching of several queries in one proof, to share the openings of com_W and com_KV | the query prover | one query per proof | M7 (cache only) | built; batches of 8, or 16 when memory allows |
 | Whether the weights are public or hidden, and with them the views of com_W and the table commitment (Section 2) | the setup of `tabpfn` | public | M10 | M10 |
 | The thread count per process | `RAYON_NUM_THREADS` | all cores | M8 | 16 per query, 32 per chunk, several processes per node |
 
@@ -1245,8 +1243,7 @@ A query under WHIR takes 4.5 to 9.3 s at 16 threads, a block chunk at N = 1024 a
 accounts for 71 to 86% of the largest proofs, and the crossover of phase A moves from
 about 140 to about 300, which the deferral does and the fitted constants barely
 change. The stacked LogUp trees and the unbatched leaves divide a query's proof by
-2.1 to 2.4, and a batch of 4 queries roughly halves the prover per query in one
-laptop run; neither is measured on a node yet. The union bound of a whole proof is
+2.1 to 2.4, and on a node a query is a quarter to a third faster and a batch of 8 queries takes 1.6 to 1.7 times less prover per query. The union bound of a whole proof is
 computed from the graphs, 88.5 bits for the phase cut by blocks at the defaults. No
 decision changes the v2 semantics, so no new fidelity run was made.
 

@@ -1,6 +1,12 @@
 job,label,run,cut,threads,chunk,nodes,constraints,sites,instances,pairs,committed,advice_s,limbs_s,prover_s,verifier_s,proof_b
 laptop,laptop-cmc_s0_N128-block3m7,cmc_s0_N128,block,8,block 3,513,89,180,22,617472,23098882,0.148,0.406,6.836,0.227,2710985
 laptop,laptop-cmc_s0_N128-block3m8,cmc_s0_N128,block,8,block 3,513,89,180,22,617472,23098882,0.147,0.408,6.156,0.108,1809913
+m8-batch-25225449,block3-PhishingWebsites_s0_N1024-whir-1,PhishingWebsites_s0_N1024,block,32,block 3,538,101,192,22,102236160,761082370,3.614,13.054,81.457,0.82,17947085
+m8-batch-25225449,block3-PhishingWebsites_s0_N1024-whir-2,PhishingWebsites_s0_N1024,block,32,block 3,538,101,192,22,102236160,761082370,3.081,13.01,81.624,0.832,17947341
+m8-batch-25225449,block3-PhishingWebsites_s0_N1024-whir-3,PhishingWebsites_s0_N1024,block,32,block 3,538,101,192,22,102236160,761082370,3.183,12.969,80.061,0.825,17935405
+m8-batch-25225449,block3-cmc_s0_N1024-whir-1,cmc_s0_N1024,block,32,block 3,513,89,180,22,37969920,375198210,1.489,5.807,39.335,0.482,7846424
+m8-batch-25225449,block3-cmc_s0_N1024-whir-2,cmc_s0_N1024,block,32,block 3,513,89,180,22,37969920,375198210,1.556,5.955,40.326,0.48,7839160
+m8-batch-25225449,block3-cmc_s0_N1024-whir-3,cmc_s0_N1024,block,32,block 3,513,89,180,22,37969920,375198210,1.538,5.891,40.268,0.477,7839672
 m8-chunks-23489888,block3-PhishingWebsites_s0_N1024-trivial-1,PhishingWebsites_s0_N1024,block,64,block 3,538,101,192,22,102236160,761082370,3.48,14.365,51.729,12.603,6311171024
 m8-chunks-23489888,block3-PhishingWebsites_s0_N1024-trivial-2,PhishingWebsites_s0_N1024,block,64,block 3,538,101,192,22,102236160,761082370,3.777,13.746,53.725,13.009,6311171024
 m8-chunks-23489888,block3-PhishingWebsites_s0_N1024-trivial-3,PhishingWebsites_s0_N1024,block,64,block 3,538,101,192,22,102236160,761082370,3.742,15.314,56.123,12.639,6311171024
