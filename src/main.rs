@@ -17,7 +17,7 @@ use zktfm::logup::{self, Grouping, LogupShape, LookupShape, Table};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
 use zktfm::model::{Params, Run, SiteStats, check_one_shot, check_rows, check_run};
-use zktfm::pcs::{Member, Opened, Pcs, TrivialPcs, WhirPcs};
+use zktfm::pcs::{Member, Opened, Pcs, TrivialPcs, WhirPcs, ZkWhirPcs};
 use zktfm::poly::{EF, F, Layout, Tensor, embed};
 use zktfm::sumcheck::matmul::{self, MatmulShape, Operand, Restricted};
 use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
@@ -102,7 +102,7 @@ enum Command {
         /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
         #[arg(long)]
         csv: Option<PathBuf>,
-        /// The commitment: `whir` or `trivial`.
+        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
     },
@@ -115,9 +115,17 @@ enum Command {
         /// Write the commitments as JSON.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// The commitment: `whir` or `trivial`.
+        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
+        /// Hidden weights (M10a): declare the width of every parameter, commit the
+        /// tables apart, and verify with the metadata and the tables alone.
+        #[arg(long)]
+        hidden: bool,
+        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
+        /// parameter of at most 24 bits at 24.
+        #[arg(long, default_value_t = 0)]
+        width_floor: u32,
     },
     /// Prove and verify a query: test row `row` of a run against `com_W` and the
     /// cache of its training set (`com_KV`), and print the times, sizes and costs.
@@ -141,7 +149,7 @@ enum Command {
         /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
         #[arg(long)]
         csv: Option<PathBuf>,
-        /// The commitment: `whir` or `trivial`.
+        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
         /// Also open `com_KV` alone at this many random points in one opening, for
@@ -158,6 +166,14 @@ enum Command {
         /// exports).
         #[arg(long)]
         raw: bool,
+        /// Hidden weights (M10a): declare the width of every parameter, commit the
+        /// tables apart, and verify with the metadata and the tables alone.
+        #[arg(long)]
+        hidden: bool,
+        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
+        /// parameter of at most 24 bits at 24.
+        #[arg(long, default_value_t = 0)]
+        width_floor: u32,
     },
     /// Prove and verify the preprocessing of a run (M9): that the model inputs of its
     /// training rows (`com_X`) and its statistics (`com_S`) are those of its raw rows
@@ -169,7 +185,7 @@ enum Command {
         /// The run, e.g. `cmc_s0_N128`.
         #[arg(long)]
         run: String,
-        /// The commitment: `whir` or `trivial`.
+        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
     },
@@ -210,9 +226,17 @@ enum Command {
         /// `results/p2_cost.csv`.
         #[arg(long)]
         cost_csv: Option<PathBuf>,
-        /// The commitment: `whir` or `trivial`.
+        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
+        /// Hidden weights (M10a): declare the width of every parameter, commit the
+        /// tables apart, and verify with the metadata and the tables alone.
+        #[arg(long)]
+        hidden: bool,
+        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
+        /// parameter of at most 24 bits at 24.
+        #[arg(long, default_value_t = 0)]
+        width_floor: u32,
     },
 }
 
@@ -228,9 +252,45 @@ macro_rules! with_pcs {
                 let $p = &WhirPcs::default();
                 $body
             }
+            "whir-zk" => {
+                let $p = &zk_pcs()?;
+                $body
+            }
             other => anyhow::bail!("unknown commitment {other}"),
         }
     };
+}
+
+/// The hiding WHIR of M10a under the key of the file `$ZKTFM_ZK_KEY`, made from the
+/// operating system's randomness when the file does not exist, or under a fresh key
+/// when the variable is unset. The key fixes the randomness of the commitments, so
+/// that a published `com_W` or `com_KV` is remade by the provers which open it; it is
+/// the prover's secret. The hiding commitment alone is not zero-knowledge: the
+/// claims and the sumchecks of the proofs are in the clear until M11.
+fn zk_pcs() -> anyhow::Result<ZkWhirPcs> {
+    let key = match std::env::var_os("ZKTFM_ZK_KEY") {
+        None => zktfm::pcs::hiding::os_seed(),
+        Some(path) => {
+            let path = PathBuf::from(path);
+            if !path.exists() {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .and_then(|mut f| f.write_all(&zktfm::pcs::hiding::os_seed()))
+                    .with_context(|| format!("writing the key {}", path.display()))?;
+            }
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("reading the key {}", path.display()))?;
+            bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("{}: a key is 32 bytes", path.display()))?
+        }
+    };
+    Ok(ZkWhirPcs::new(zktfm::pcs::WhirParams::default(), key))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -265,9 +325,21 @@ fn main() -> anyhow::Result<()> {
                 p, dims, &policy, &grouping, limb_bits, csv
             ))
         }
-        Command::CommitParams { dir, out, pcs } => {
+        Command::CommitParams {
+            dir,
+            out,
+            pcs,
+            hidden,
+            width_floor,
+        } => {
+            // A published com_W of the hiding commitment must be remade by its provers,
+            // i.e. under a key they hold.
+            if pcs == "whir-zk" && std::env::var_os("ZKTFM_ZK_KEY").is_none() {
+                anyhow::bail!("commit-params --pcs whir-zk needs the key file $ZKTFM_ZK_KEY");
+            }
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
-            with_pcs!(pcs, |p| commit_params(p, dir, out))
+            let hidden = hidden.then_some(width_floor);
+            with_pcs!(pcs, |p| commit_params(p, dir, out, hidden))
         }
         Command::ProveOnline {
             dir,
@@ -281,6 +353,8 @@ fn main() -> anyhow::Result<()> {
             cache_openings,
             batch,
             raw,
+            hidden,
+            width_floor,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -300,7 +374,8 @@ fn main() -> anyhow::Result<()> {
                 &settings,
                 csv,
                 &cache_openings,
-                raw
+                raw,
+                hidden.then_some(width_floor)
             ))
         }
         Command::ProvePrep { dir, run, pcs } => {
@@ -319,6 +394,8 @@ fn main() -> anyhow::Result<()> {
             csv,
             cost_csv,
             pcs,
+            hidden,
+            width_floor,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -341,8 +418,23 @@ fn main() -> anyhow::Result<()> {
                 list,
                 &settings,
                 (csv, cost_csv),
+                hidden.then_some(width_floor),
             ))
         }
+    }
+}
+
+/// The statement of a parameter file and what its verifier holds: under hidden
+/// weights of least width `floor` (M10a), the file with its declared widths, and the
+/// file without its weights.
+fn statement(params: Params, hidden: Option<u32>) -> (Params, Params) {
+    match hidden {
+        Some(floor) => {
+            let params = tabpfn::hidden::declare(&params, floor);
+            let verifier = tabpfn::hidden::without_weights(&params);
+            (params, verifier)
+        }
+        None => (params.clone(), params),
     }
 }
 
@@ -364,9 +456,17 @@ fn parse_grouping(grouping: &str) -> anyhow::Result<Grouping> {
     })
 }
 
-fn commit_params<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
+fn commit_params<P: Pcs<F, EF>>(
+    pcs: &P,
+    dir: PathBuf,
+    out: Option<PathBuf>,
+    hidden: Option<u32>,
+) -> anyhow::Result<()>
+where
+    P::Commitment: PartialEq,
+{
     let start = Instant::now();
-    let params = Params::load(&dir.join("params.safetensors"))?;
+    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
     let load = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let com_w = tabpfn::commit_params(pcs, &params)?;
@@ -385,8 +485,41 @@ fn commit_params<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, out: Option<PathBuf>) -> 
     let start = Instant::now();
     let views = tabpfn::prove_views(pcs, &params, &com_w)?;
     let prove = start.elapsed().as_secs_f64();
+    let widths = match hidden {
+        Some(_) => {
+            let start = Instant::now();
+            let w = tabpfn::hidden::prove_widths(pcs, &params, &com_w)?;
+            println!(
+                "setup proof, every parameter within its declared width: prove {:.3} s, {} B; widest rescale 2^{}",
+                start.elapsed().as_secs_f64(),
+                w.size(pcs).total(),
+                tabpfn::hidden::bounds(&params)?
+                    .linear
+                    .values()
+                    .max()
+                    .copied()
+                    .unwrap_or(0)
+            );
+            Some(w)
+        }
+        None => None,
+    };
     let start = Instant::now();
-    tabpfn::ComW::verified(pcs, &params, com_w.commitments(), com_w.digest(), &views)?;
+    match &widths {
+        Some(w) => {
+            tabpfn::ComW::verified_hidden(
+                pcs,
+                &verifier,
+                com_w.commitments(),
+                com_w.digest(),
+                &views,
+                w,
+            )?;
+        }
+        None => {
+            tabpfn::ComW::verified(pcs, &params, com_w.commitments(), com_w.digest(), &views)?;
+        }
+    }
     let verify = start.elapsed().as_secs_f64();
     let bytes: usize = views
         .openings
@@ -402,6 +535,7 @@ fn commit_params<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, out: Option<PathBuf>) -> 
             "config_name": params.config_name,
             "config_hash": params.config_hash,
             "pcs": pcs.name(),
+            "hidden": params.hidden,
             "digest": com_w.hex_digest(),
             "commitments": com_w.commitments(),
             "tensors": layouts.keys().collect::<Vec<_>>(),
@@ -423,8 +557,9 @@ fn prove_online<P: Pcs<F, EF>>(
     csv: Option<PathBuf>,
     cache_openings: &[usize],
     raw: bool,
+    hidden: Option<u32>,
 ) -> anyhow::Result<()> {
-    let params = Params::load(&dir.join("params.safetensors"))?;
+    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
     let start = Instant::now();
@@ -466,10 +601,12 @@ fn prove_online<P: Pcs<F, EF>>(
         Some((com_s, schema)) => {
             let s = prep::TrustedStats::of(com_s, schema.clone());
             tabpfn::verify_raw_rows(
-                pcs, &params, &trusted, &s, &queries, settings, &proof, &mut tv,
+                pcs, &verifier, &trusted, &s, &queries, settings, &proof, &mut tv,
             )?
         }
-        None => tabpfn::verify_rows(pcs, &params, &trusted, &queries, settings, &proof, &mut tv)?,
+        None => tabpfn::verify_rows(
+            pcs, &verifier, &trusted, &queries, settings, &proof, &mut tv,
+        )?,
     }
     let verifier = start.elapsed().as_secs_f64();
     let graph = tabpfn::graph_from(&params, queries[0].dims, raw, settings)?;
@@ -488,8 +625,13 @@ fn prove_online<P: Pcs<F, EF>>(
         format!("rows {row} to {} in one proof", row + batch - 1)
     };
     println!(
-        "query under {}: {name} {rows_name}{}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        "query under {}{}: {name} {rows_name}{}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
         pcs.name(),
+        if hidden.is_some() {
+            ", hidden weights"
+        } else {
+            ""
+        },
         if raw { " from its raw row" } else { "" },
         run.dims.N,
         run.dims.G,
@@ -682,8 +824,9 @@ fn prove_offline<P: Pcs<F, EF>>(
     list: bool,
     settings: &Settings,
     (csv, cost_csv): (Option<PathBuf>, Option<PathBuf>),
+    hidden: Option<u32>,
 ) -> anyhow::Result<()> {
-    let params = Params::load(&dir.join("params.safetensors"))?;
+    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
     let dims = train_dims(&run);
@@ -718,8 +861,13 @@ fn prove_offline<P: Pcs<F, EF>>(
     off.keep_for(&graphs.iter().collect::<Vec<_>>());
     drop(graphs);
     println!(
-        "phase A under {}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
+        "phase A under {}{}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
         pcs.name(),
+        if hidden.is_some() {
+            ", hidden weights"
+        } else {
+            ""
+        },
         dims.n,
         dims.g,
         dims.columns(),
@@ -745,7 +893,7 @@ fn prove_offline<P: Pcs<F, EF>>(
     let trusted = TrustedTraining::of(&com_w, &com_x, dims);
     let statement = offline::Statement::new(
         pcs,
-        &params,
+        &verifier,
         &trusted,
         cut,
         off.com_kv.commitment(),
@@ -758,7 +906,7 @@ fn prove_offline<P: Pcs<F, EF>>(
         let (proof, report) =
             offline::prove_chunk(pcs, &params, &com_w, &com_x, &off, &run, chunk, settings)?;
         let start = Instant::now();
-        statement.verify_chunk(pcs, &params, settings, chunk, &proof)?;
+        statement.verify_chunk(pcs, &verifier, settings, chunk, &proof)?;
         let verifier = start.elapsed().as_secs_f64();
         let size = proof.size(pcs);
         let prover = report.prove.as_secs_f64();

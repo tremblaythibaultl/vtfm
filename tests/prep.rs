@@ -22,8 +22,8 @@ use zktfm::tabpfn::prep::{
     self, PrepCommitments, RawRows, Schema, Stats, TrustedRaw, TrustedStats,
 };
 use zktfm::tabpfn::{
-    self, ComW, Commitments, Query, Settings, TabpfnError, Trusted, cache_tensor, commit_cache,
-    commit_params, row_witness,
+    self, Commitments, Query, Settings, TabpfnError, cache_tensor, commit_cache, commit_params,
+    row_witness,
 };
 
 mod common;
@@ -42,7 +42,7 @@ fn load(run: &str) -> Option<(Params, Run)> {
         eprintln!("skipping: no v2p export of {run} in {}", dir.display());
         return None;
     }
-    let params = Params::load(&params_path).unwrap();
+    let params = common::statement(Params::load(&params_path).unwrap());
     let run = Run::load(&run_path).unwrap();
     run.check_against(&params).unwrap();
     Some((params, run))
@@ -266,7 +266,7 @@ fn small_case_chain() {
     assert!(report.committed_entries > 0);
 
     let trusted = TrustedTraining {
-        com_w: ComW::of(&ch.com_w),
+        com_w: common::com_w(&pcs, params, &ch.com_w),
         com_x: accepted.com_x.clone(),
         com_x_digest: accepted.com_x_digest,
         dims: train_dims(run),
@@ -284,7 +284,7 @@ fn small_case_chain() {
     assert!(off.cache_checked);
     let com_kv_digest = offline::verify(
         &pcs,
-        params,
+        &common::verifier(params),
         &trusted,
         &settings,
         Some(Cut::Block),
@@ -305,11 +305,21 @@ fn small_case_chain() {
         &mut tp,
     )
     .unwrap();
-    let (trusted, stats) =
-        accepted.trusted_queries(ComW::of(&ch.com_w), off_proof.com_kv.clone(), com_kv_digest);
+    let (trusted, stats) = accepted.trusted_queries(
+        common::com_w(&pcs, params, &ch.com_w),
+        off_proof.com_kv.clone(),
+        com_kv_digest,
+    );
     let mut tv = new_transcript(b"zktfm-query");
     tabpfn::verify_raw_rows(
-        &pcs, params, &trusted, &stats, &queries, &settings, &qproof, &mut tv,
+        &pcs,
+        &common::verifier(params),
+        &trusted,
+        &stats,
+        &queries,
+        &settings,
+        &qproof,
+        &mut tv,
     )
     .unwrap();
     assert_eq!(
@@ -338,11 +348,18 @@ fn small_case_chain() {
         &mut tp,
     )
     .unwrap();
-    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+    let trusted = common::trusted(&whir, params, &com_w, &com_kv).unwrap();
     let stats = TrustedStats::of(&com_s, ch.schema.clone());
     let mut tv = new_transcript(b"zktfm-query");
     tabpfn::verify_raw_rows(
-        &whir, params, &trusted, &stats, &queries, &settings, &qproof, &mut tv,
+        &whir,
+        &common::verifier(params),
+        &trusted,
+        &stats,
+        &queries,
+        &settings,
+        &qproof,
+        &mut tv,
     )
     .unwrap();
 }
@@ -368,7 +385,7 @@ fn raw_row_and_stats_are_bound() {
     )
     .unwrap();
     let com_s = prep::commit_stats(&pcs, &schema, dims, &stats).unwrap();
-    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+    let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
     let trusted_stats = TrustedStats::of(&com_s, schema.clone());
     // A row with a missing cell, so that the imputation is in the proof.
     let row = (0..run.dims.M)
@@ -391,7 +408,7 @@ fn raw_row_and_stats_are_bound() {
         let mut tv = new_transcript(b"zktfm-query");
         tabpfn::verify_raw_rows(
             &pcs,
-            &params,
+            &common::verifier(&params),
             &trusted,
             s,
             std::slice::from_ref(q),
@@ -669,7 +686,7 @@ fn mutations_are_rejected() {
     )
     .unwrap();
     let com_s = prep::commit_stats(&pcs, &schema, dims, &com.stats).unwrap();
-    let trusted = Trusted::of(com_w, &com_kv).unwrap();
+    let trusted = common::trusted(&pcs, params, com_w, &com_kv).unwrap();
     let stats = TrustedStats::of(&com_s, schema.clone());
     let query = Query::raw_of_run(params, run, 0).unwrap();
     let graph = tabpfn::graph_from(params, query.dims, true, &settings).unwrap();
@@ -681,7 +698,7 @@ fn mutations_are_rejected() {
         let mut tv = new_transcript(b"zktfm-query");
         tabpfn::verify_raw_rows(
             &pcs,
-            params,
+            &common::verifier(params),
             &trusted,
             &stats,
             std::slice::from_ref(q),
@@ -904,11 +921,11 @@ fn clamped_rows() {
         &mut tp,
     )
     .unwrap();
-    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+    let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
     let mut tv = new_transcript(b"zktfm-query");
     tabpfn::verify_raw_rows(
         &pcs,
-        &params,
+        &common::verifier(&params),
         &trusted,
         &TrustedStats::of(&com_s, schema),
         &queries,

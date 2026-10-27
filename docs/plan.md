@@ -35,7 +35,8 @@ tests keep passing.
 | M7 | done | `59986b9` | `whir.md` | `pcs::whir` over `p3-whir`, the default: groups of tensors, real positions committed as aligned power-of-two boxes, stacks of at most 2²⁴ each batched to one claim and opened once, unique decoding with grinding, com_W in two views with a consistency proof, LogUp grinding, public inputs evaluated by the verifier |
 | M8 | done, cluster runs on the M7 code | `b608741` | `m8.md` | the grids of a query and a chunk under WHIR and trivial on Rorqual, the whole one-time phase under the three cuts at every N, the settings and the thread count, the constants of the cost model and its crossover N, the decisions of Table 1c; the sites of a LogUp instance stacked into trees of 2²², the claims on committed leaves sent to the opening unbatched, proofs of a query divided by 2.1 to 2.4; several queries in one proof, `prove-online --batch k` |
 | M9 | done | `fc37e09` | `m9.md` | the fixed-point preprocessing `qtab.intprep` at 99.964% on 216 runs (99.959% for the float preprocessing); `com_R` of the raw training rows and `com_S` of the statistics, a preprocessing proof that `com_X` and `com_S` are functions of `com_R` before the unchanged chunks of M6, labels proven class codes with every class present, N ≤ 4096 enforced; queries from the raw row, `prove-online --raw`, `prove-prep`, exports in `exports/v2p` |
-| M10 | next | | | |
+| M10a | done, not zero-knowledge | (see the log) | `m10.md`, `final.md` | `pcs::hiding`, the hiding WHIR behind `--pcs whir-zk`, keyed by `$ZKTFM_ZK_KEY` and tagged per commitment; hidden weights behind `--hidden` and `--width-floor`: declared widths in the digest, the tables in a commitment the verifier remakes, the setup proof of every parameter's width, the bounds of Section 3.8 re-derived (`hidden::bounds`), the embedding's range check restored; the M5 to M9 tests under `ZKTFM_HIDDEN=1`; ensembles of permuted members bound to one com_W and one com_R; the final write-up |
+| M11 | next | | | |
 
 *Repositories.* Two sibling directories. `../quantization_experiments` is the Python
 simulation: the package `qtab` (reference forward pass, fake quantization, strict
@@ -58,15 +59,16 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Export parameters and witnesses | `PYTHONPATH=. .venv/bin/python scripts/export_zktfm.py --config zktfm-v2 --out exports/v2 --small --full-trace --run cmc:0:128 ...`; with the raw rows and the statistics of M9, `--prep int --out exports/v2p` |
 | Prove the preprocessing, then queries from the raw row | `cargo run --release -- prove-prep --run PhishingWebsites_s0_N1024` and `cargo run --release -- prove-online --run cmc_s0_N128 --raw`, on the exports of `ZKTFM_EXPORT_DIR_V2P`, by default `v2p` |
 | Cost a configuration under an arithmetisation | `qtab.cost.phase_a_builder(config, N, G, widths=w, arith="deferred-64")`, as `scripts/field_choice.py` does |
-| Rust unit tests and the small case, the inner loop | `cargo test`, about 2 minutes at M9, to be kept under 3 (see the test budget below) |
-| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 20 minutes at M9, run once per milestone before the commit |
+| Rust unit tests and the small case, the inner loop | `cargo test`, about 2.5 minutes at M10a, to be kept under 3 (see the test budget below) |
+| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 23 minutes at M10a, run once per milestone before the commit |
 | The large tests of one module | `cargo test --release --test <module> -- --ignored` |
 | Every exported run against its trace, with the widths | `cargo run --release -- check-model [--dir ../quantization_experiments/exports/v2] [--widths widths.csv]` |
 | Sumcheck benchmarks | `cargo run --release -- bench [--sizes 20,23,26] [--only zerocheck,matmul] [--csv bench.csv]`; `sbatch scripts/bench_rorqual.sbatch` on a node |
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
+| The hiding commitment and hidden weights | `--pcs whir-zk` on `commit-params` and both provers, with a key file in `$ZKTFM_ZK_KEY` (refused without it); `--hidden [--width-floor w]`; `ZKTFM_HIDDEN=1 [ZKTFM_WIDTH_FLOOR=24] cargo test ...` runs the M5 to M9 tests under hidden weights; `scripts/m10/laptop.sh`, and `scripts/m10/submit.sh` on Rorqual |
 
 *Reading list.* Before a milestone, read this plan, then the note of every milestone
-before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`, `offline.md`, `whir.md`, `m8.md`, `m9.md`), then the quantization notes it
+before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`, `offline.md`, `whir.md`, `m8.md`, `m9.md`, `m10.md`, `final.md`), then the quantization notes it
 cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
 the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
 for the deferred arithmetisation and the field. Each note ends with a paragraph on
@@ -139,7 +141,7 @@ advice as it can. On a node a query alone takes 3.4 to 6.7 s, and a batch of 8 t
 the merging of the zero-checks of one layout, and a serialised proof with a `verify`
 subcommand are not done.
 
-*What M9 leaves to M10*, restated from `m9.md`. A query starts from its raw row, at
+*What M9 leaves to M10a and M11*, restated from `m9.md`. A query starts from its raw row, at
 about 1.5% of its proof and within the noise of its prover, and the one-time phase
 starts from the raw training rows, at under a second and 0.6 MB more. L1 to L3 of
 `sanity.md`, Table 5 (column selection, order, ordinal recoding) stay outside the
@@ -149,6 +151,19 @@ reveals each feature's standard deviation to within a factor of 2, and `com_S` i
 bound but not hidden; under zero-knowledge the exponents are fixed per dataset and
 `com_S` is masked like `com_KV`. The preprocessing proof pays its own range tables
 of 2^19 and 2^20 rows, which merging it into the chunk of block 0 would avoid.
+
+*What M10a leaves to M11*, restated from `m10.md`. The proofs are not zero-knowledge
+under any flag: every claim, every sumcheck round, the multiplicities of a batch and,
+under hidden weights, the values of the views proof are sent in the clear. The hiding
+commitment is argued for one opening of an encoding only, while com_W and com_KV are
+opened once per query and the parts of com_W once per chunk; M11 sizes the randomness
+for Q openings (an upstream knob 0.9.0-rc.1 lacks), recommits com_W and com_KV per
+proof with an equality argument (2 to 3 s and 0.1 to 1.5 s, estimate), or caps the
+openings. The masking of option A touches `zerocheck`, `matmul`, `hadamard`,
+`fraction`, `tree` and `batch` of `src/sumcheck/`, the LogUp instance and the claim
+manager, at 5 to 15% of a query's prover and 0.2 to 0.3 MB of messages (estimate).
+The measurements of `m10.md`, Table 1, at the scale of M8 are scripted
+(`scripts/m10/submit.sh`) and not run.
 
 *Measured so far.* Table 0c gives the constants which exist, for the cost model of
 Section 8 and for sizing the next milestones.
@@ -313,10 +328,11 @@ statement (`tabpfn.md`). The verifier recomputes the digest from the metadata an
 the commitments it is given and rejects on a mismatch; com_KV likewise has a digest
 which binds N and C.
 
-*Hidden weights, an option of M10.* Everything above takes the weights as public: a
+*Hidden weights, an option of M10a and M11.* Everything above takes the weights as public: a
 verifier may recompute com_W from the checkpoint, and the openings of com_W reveal
-evaluations of the weights. M10 adds the variant in which the weights are the
-prover's secret and the verifier sees com_W only. The statement becomes: there are
+evaluations of the weights. M10a and M11 add the variant in which the weights are
+the prover's secret and the verifier sees com_W only, M10a its soundness and M11 its
+hiding. The statement becomes: there are
 integer parameters W, each tensor within the width its metadata declares, committed
 under com_W, such that KV = PhaseA(W, X) and logits = PhaseB(W, KV, x). The
 architecture, the shapes, the shifts, the clamp widths, the formats and the tables
@@ -335,17 +351,22 @@ weights, and the variant replaces each:
    computation modulo p, which no integer model computes. The setup therefore proves
    a range check of every parameter to its declared width, once, at most 1.42 · 10⁷
    entries, the size of com_W (about a second at the constants of M8, estimate), and
-   M10 re-derives the bounds of Section 3.8 from the declared widths rather than from
-   the weights of the checkpoint; a site whose bound then exceeds 2⁶³ gets its range
-   check back under this variant;
+   M10a re-derives the bounds of Section 3.8 from the declared widths rather than from
+   the weights of the checkpoint. At M10a (`m10.md`) a linear layer whose bound then
+   reaches 2⁶³ is refused, the declared widths being the prover's to lower, and the
+   embedding addition, whose bound is below the field but above its public 20 bits,
+   gets its range check back once the embeddings are declared wider than 20 bits;
 3. *The views proof.* It opens both views of com_W at 16 points in the clear, which
-   reveals 16 evaluations of the weights. It is replaced by a zero-knowledge proof
+   reveals evaluations of the weights. M10a keeps it, sound under a hiding com_W, and
+   it carries the declared widths from the whole to the parts the chunks open. At
+   M11 it is replaced by a zero-knowledge proof
    that the two views agree, e.g. one masked opening of their difference at a random
    point per tensor, or the two views are given up for one, at the cost of a chunk
    opening the whole of com_W (Table 1c);
 4. *The openings and the messages.* Every claim on a parameter, in a query or in a
    chunk, is an evaluation of the weights sent in the clear. The hiding WHIR and the
-   masked sumchecks which hide X and KV at M10 must cover com_W and its claims too,
+   masking of the sumchecks and claims which hide X and KV at M11 must cover com_W
+   and its claims too,
    in both statements, and the multiplicities of the lookups, which reveal how often
    each table row is hit.
 
@@ -554,9 +575,18 @@ its target and the selection of the column embeddings, and the column inputs of 
 chunk, are values held by the verifier, bound to the transcript before any
 challenge and evaluated by the verifier itself, under both commitments. The second
 is WHIR, which Plonky3 implements over two-adic prime fields as `p3-whir` with the
-`MultilinearPcs` interface of `p3-commit`, and which has a hiding variant with
-masked sumchecks for a later zero-knowledge version, of the training set and the
-cache and, as an option, of the weights (Section 2). Goldilocks has 2³² roots of
+`MultilinearPcs` interface of `p3-commit`, and which has a hiding variant, `HidingWhirPcs`, honest-verifier zero-knowledge
+behind the same interface. Its masked sumcheck is WHIR's own internal one:
+`p3-sumcheck` masks nothing of our sumchecks, so the zero-knowledge of the training
+set, the cache and, as an option, the weights (Section 2) needs our own masking of
+every sumcheck and claim, at M11, on top of the hiding commitment of M10a. Measured
+at M10a's start on the laptop, one opening of 4 claims: prover time unchanged, the
+opening 0.38 to 0.49 MB larger (218 KB to 599 KB at 2^20, 326 KB to 814 KB at 2^24)
+and about 25 ms slower to verify. At M10a (`m10.md`) the adapter `pcs::hiding` keeps
+our batching and swaps only the final opening; its smallest stack is 2^13, a
+long-lived commitment takes its randomness from a key and a domain tag of its label,
+and the advice fresh randomness. One hiding opening is 97.4 to 98.8 bits as a union,
+and a whole proof loses 0.1 to 0.2 bits against WHIR. Goldilocks has 2³² roots of
 unity, which is enough for every polynomial we commit to.
 
 *The WHIR adapter (M7, `whir.md`).* The trait commits a group of tensors, opened
@@ -790,7 +820,7 @@ first.
 | The size of a stack and the grinding budget | `WhirParams::max_stack` | 2²⁴ | M7 | 2²⁴ and 16 bits; 110 bits per WHIR term and per LogUp instance recommended |
 | The views of com_W: one stack for a query against parts for a chunk, i.e. the size of a query's opening against a chunk's time | the setup of `tabpfn` | two views and a consistency proof | M7 | two views |
 | The batching of several queries in one proof, to share the openings of com_W and com_KV | the query prover | one query per proof | M7 (cache only) | built; batches of 8, or 16 when memory allows |
-| Whether the weights are public or hidden, and with them the views of com_W and the table commitment (Section 2) | the setup of `tabpfn` | public | M10 | M10 |
+| Whether the weights are public or hidden, and with them the views of com_W and the table commitment (Section 2) | the setup of `tabpfn` | public | M10a | M10a, hiding at M11 |
 | The thread count per process | `RAYON_NUM_THREADS` | all cores | M8 | 16 per query, 32 per chunk, several processes per node |
 
 Three provisions make this possible. First, the cut set of Section 3.6 is
@@ -1281,29 +1311,61 @@ present, and N ≤ 4096 is enforced, past which the grid would have to be coarse
 query from its raw row costs 1.1 to 1.7% more proof and one more opening (Table 4),
 and the preprocessing proof under a second and 0.6 MB at N = 1024 (Table 5).
 
-**M10. Zero-knowledge, hidden weights, ensembling, write-up (5 weeks).** The hiding
-WHIR and the masked sumchecks of `p3-sumcheck` make the proofs hide the training
-set and the cache, the privacy goal when the weights are public. As an option,
-they hide the weights as well, under the statement of Section 2, *hidden weights*:
-com_W hiding and recommitted with randomness, the tables split into a public
-commitment the verifier recomputes, a setup proof which range-checks every
-parameter to its declared width, the bounds of Section 3.8, item 3, re-derived
-from the declared widths with a range check restored at any site they no longer
-cover, a zero-knowledge proof that the two views agree in place of the views
-proof, and every claim on com_W masked. The option is a flag of `commit-params`
-and of both provers, and public weights stay the default, so that the proofs of
-M5 to M8 are unchanged. Accepted when, with hidden weights, a query and a chunk at
-N = 128 verify against a published com_W digest and its setup proofs; the
-soundness tests of M5 to M8 pass under the option, and new ones reject a committed
+**M10a. Hiding commitment, hidden weights, ensembling, write-up (2 to 3 weeks,
+estimate).** M10 as first planned counted on the masked sumchecks of `p3-sumcheck`;
+they mask only WHIR's internal sumcheck, while a query's proof sends some 50 to 60
+thousand witness-derived values in the clear (the claims of every derived tensor,
+the fraction-tree layers and the multiplicities). Zero-knowledge is therefore split
+off to M11 (decided by the user, 2026-10-27), and M10a does what does not depend on
+it. `HidingWhirPcs` behind a flag for com_KV, com_S, the advice and com_W, the
+default proofs of M5 to M9 unchanged, and its cost measured; it is not
+zero-knowledge until M11. The soundness side of hidden weights, under the statement
+of Section 2, *hidden weights*: com_W hiding and recommitted with randomness, the
+tables split into a public commitment the verifier recomputes, a setup proof which
+range-checks every parameter to its declared width, and the bounds of Section 3.8,
+item 3, re-derived from the declared widths with a range check restored at any site
+they no longer cover. The option is a flag of `commit-params` and of both provers,
+and public weights stay the default. Accepted when, with hidden weights, a query and
+a chunk at N = 128 verify against a published com_W digest and its setup proofs; the
+soundness tests of M5 to M9 pass under the option, and new ones reject a committed
 parameter outside its width, a table commitment other than the recomputed one and
-two views which disagree; and the note measures the cost of hiding against
-Tables 1 and 3 of `m8.md`. With hidden training data, `com_S` is opened under the
-masks like `com_KV`, and the exponents of the schema are fixed per dataset rather
-than fitted on the training rows, which they would otherwise reveal to within a
-factor of 2. The ensemble of K members which differ by permutations is K caches and K query proofs.
-The final note gathers the prover times, memories, proof sizes and verifier times
-of both phases against N and F, and positions them against zkLLM and zkGPT with the
-caveats of `zkllm.md` and `zkgpt_report.md`.
+two views which disagree; and the note measures the cost of the hiding commitment
+and of hidden weights against Tables 1 and 3 of `m8.md`. The ensemble of K members
+which differ by permutations is K caches and K query proofs. The final note gathers
+the prover times, memories, proof sizes and verifier times of both phases against N
+and F, and positions them against zkLLM and zkGPT with the caveats of `zkllm.md` and
+`zkgpt_report.md`, zero-knowledge pending M11.
+
+*Outcome.* Done, without zero-knowledge (`m10.md`, `final.md`). Under the hiding
+commitment a query's proof grows from 1.8 to 2.0 MB to 3.3 to 3.5 MB, and with hidden
+weights to 3.9 to 4.2 MB, the prover within the noise of single runs and the verifier
+at most 0.11 s slower (Table 1); the setup of hidden weights is about 10 s and 11 MB,
+once (Table 3). With hidden weights, a query and a chunk at N = 128 verify against the
+published digest and the setup proofs, the M5 to M9 tests pass under the option at a
+width floor of 0 and of 24, and the new tests reject a parameter beyond its width, a
+table commitment other than the remade one, two views which disagree and an embedding
+beyond its restored clamp. An ensemble member is a preprocessing proof from the base
+com_R, the group order as public wiring and the class map through the one-hot of M9,
+a one-time phase against the shared com_W and a raw-row query, at the cost of the
+training set's own preprocessing proof (Table 4).
+
+**M11. Zero-knowledge (3 to 4 weeks, estimate).** Libra-style masking written in this
+repository: each sumcheck gets a random mask polynomial of known sum, committed with
+the advice so that no opening is added, each derived tensor's evaluations are
+randomised by a term which vanishes on the hypercube so that every claim sent is
+uniform, and the multiplicities are masked alike. It touches every sumcheck kernel
+(zero-check, matrix product, Hadamard, fraction, tree, batching), the LogUp instance
+and the claim manager, and raises the round degree by one: 20 to 40% more sumcheck
+prover and one more coefficient per round (estimate). Under hidden weights it
+covers com_W and its claims, and the views proof becomes a zero-knowledge proof
+that the two views agree, or one view replaces the two. With hidden training data,
+`com_S` is opened under the masks like `com_KV`, and the exponents of the schema are
+fixed per dataset rather than fitted on the training rows, which they would
+otherwise reveal to within a factor of 2. The encoding budget of repeated openings
+(`m10.md`, *What M10a leaves to M11*) is settled by one of its three remedies, and the
+measurements of `scripts/m10/submit.sh` are run on a node. Accepted with a simulator argument for
+both statements, the proofs of M5 to M10a unchanged without the flag, and the cost
+of zero-knowledge measured against Tables 1 and 3 of `m8.md`.
 
 ## 8. What we measure
 
@@ -1323,6 +1385,13 @@ turns the unit cost model of `cost_model.md` into a predictive one.
 their interfaces may change. We pin the version, keep every use behind our own
 traits in the `sumcheck` and `pcs` modules, and accept rewriting an adapter rather
 than the project.
+
+*Zero-knowledge is our own construction.* Only the commitment's hiding comes from
+Plonky3 (`HidingWhirPcs`, eprint 2026/391); the masking of our sumcheck kernels, the
+claims and the multiplicities is written here at M11, with its own simulator
+argument, and is the part of the project most likely to hide a mistake. It is
+reviewed against Libra's construction and tested by distributional checks of the
+messages, and the non-ZK proofs stay the default until it is.
 
 *Memory of the one-time phase.* The 1 GB per instance of Section 3.3 was an
 estimate; M6 measured 4 to 6 GB per (block, column) chunk and 28 GB of footprint per
@@ -1390,7 +1459,7 @@ We recommend the following, which the milestones above assume:
    pairs and no range check on the residual additions (Section 3.8);
 5. The cut set of the one-time phase as a parameter, with the per-block cut as the
    development default and the single sweep measured on a cluster node;
-6. A trivial commitment until M7, WHIR after, zero-knowledge at M10, with hidden
+6. A trivial commitment until M7, WHIR after, zero-knowledge at M11, with hidden
    weights as an option and public weights the default;
 7. The float preprocessing outside the statement until M9, then in it in fixed point,
    L1 to L3 outside and N at most 4096;

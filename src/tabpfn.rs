@@ -15,6 +15,8 @@ pub mod advice;
 mod arith;
 pub mod chunk;
 pub mod chunk_advice;
+pub mod ensemble;
+pub mod hidden;
 pub mod offline;
 pub mod prep;
 pub mod query;
@@ -292,10 +294,10 @@ pub fn public<C: Clone>(
         .iter()
         .map(|&o| Ok((graph.nodes[o].name.clone(), logits_tensor(query)?)))
         .collect::<Result<_>>()?;
-    let mut groups = setup::com_w_whole(&setup::com_w_committed(
+    let mut groups = setup::com_w_whole(
         params,
-        trusted.com_w.commitments(),
-    )?)
+        &setup::com_w_committed(params, trusted.com_w.commitments())?,
+    )
     .to_vec();
     groups.push(setup::com_kv_committed(params, n, c, &trusted.com_kv)?);
     match (&query.raw, stats) {
@@ -599,7 +601,8 @@ where
     T: Transcript<F, EF>,
 {
     observe_digests(&com_w.digest, &com_kv.digest, com_s.map(|c| &c.digest), t);
-    let known: Vec<&gkr::Known<P>> = setup::com_w_whole(&com_w.groups)
+    let known: Vec<&gkr::Known<P>> = com_w
+        .whole()
         .iter()
         .chain(com_kv.known())
         .chain(com_s.into_iter().flat_map(|c| c.known()))

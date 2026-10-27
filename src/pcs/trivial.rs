@@ -64,6 +64,10 @@ impl<F: PrimeField64, EF: ExtensionField<F>> Pcs<F, EF> for TrivialPcs {
         "trivial"
     }
 
+    fn recomputable(&self) -> Option<Self> {
+        Some(TrivialPcs)
+    }
+
     fn commit(&self, members: &[(&Tensor<F>, bool)]) -> Result<(Vec<Digest>, ())> {
         Ok((members.iter().map(|(t, _)| root(t.evals())).collect(), ()))
     }

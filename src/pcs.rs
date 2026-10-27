@@ -20,6 +20,7 @@
 //! same call, at the same point of the transcript; an opening may use the transcript
 //! after the claims it opens are bound.
 
+pub mod hiding;
 pub mod size;
 pub mod trivial;
 pub mod whir;
@@ -34,6 +35,7 @@ use thiserror::Error;
 use crate::poly::{Layout, Tensor};
 use crate::sumcheck::{Claim, Transcript};
 
+pub use hiding::ZkWhirPcs;
 pub use trivial::{Digest, TrivialPcs};
 pub use whir::{WhirParams, WhirPcs};
 
@@ -97,6 +99,19 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>> {
         members: &[(&Tensor<F>, bool)],
     ) -> Result<(Self::Commitment, Self::ProverData)>;
 
+    /// `commit` under a domain tag, the kind of the commitment, e.g. `com_KV`: a
+    /// scheme whose commitments are randomised derives their randomness from the tag,
+    /// so that a published commitment is remade by its provers and two kinds never
+    /// share it. A deterministic scheme ignores the tag.
+    fn commit_tagged(
+        &self,
+        tag: &str,
+        members: &[(&Tensor<F>, bool)],
+    ) -> Result<(Self::Commitment, Self::ProverData)> {
+        let _ = tag;
+        self.commit(members)
+    }
+
     /// Bind a commitment in the transcript, on both sides.
     fn observe<T: Transcript<F, EF>>(&self, commitment: &Self::Commitment, t: &mut T);
 
@@ -118,6 +133,17 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>> {
         opening: &Self::Opening,
         t: &mut T,
     ) -> Result<()>;
+
+    /// The scheme whose commitments anyone can remake from the tensors, for public
+    /// tensors which a verifier recomputes, e.g. the tables under hidden weights
+    /// (M10a): the scheme itself when its commitments are deterministic, `None` when
+    /// it has no such variant.
+    fn recomputable(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 
     /// Bytes of a commitment and of an opening, for the proof size.
     fn commitment_bytes(&self, commitment: &Self::Commitment) -> usize;

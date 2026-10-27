@@ -1293,6 +1293,7 @@ name = "zktfm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chacha20",
  "clap",
  "criterion",
  "p3-challenger",

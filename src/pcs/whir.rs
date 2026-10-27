@@ -59,8 +59,8 @@ type Perm = Poseidon2Goldilocks<8>;
 type Hash = PaddingFreeSponge<Perm, 8, 4, 4>;
 type Compress = TruncatedPermutation<Perm, 2, 4, 8>;
 type Packed = <F as Field>::Packing;
-type Mmcs = MerkleTreeMmcs<Packed, Packed, Hash, Compress, 2, 4>;
-type Dft = Radix2DFTSmallBatch<F>;
+pub(super) type Mmcs = MerkleTreeMmcs<Packed, Packed, Hash, Compress, 2, 4>;
+pub(super) type Dft = Radix2DFTSmallBatch<F>;
 type Stack = PrefixProver<F, EF>;
 type Prover<T> = WhirProver<EF, F, Dft, Mmcs, T, Stack>;
 
@@ -95,7 +95,7 @@ impl Default for WhirParams {
 }
 
 impl WhirParams {
-    fn protocol(&self) -> ProtocolParameters {
+    pub(super) fn protocol(&self) -> ProtocolParameters {
         ProtocolParameters {
             starting_log_inv_rate: self.starting_log_inv_rate,
             round_log_inv_rates: vec![],
@@ -140,7 +140,7 @@ impl std::fmt::Debug for WhirPcs {
 }
 
 /// The smallest stack WHIR is asked to commit, in variables.
-const MIN_STACK: usize = 10;
+pub(super) const MIN_STACK: usize = 10;
 
 impl WhirPcs {
     pub fn new(params: WhirParams) -> Self {
@@ -335,14 +335,23 @@ struct Slot {
 /// entries, and in each stack laid out the largest first, so that every box is an
 /// aligned slice of the stack, i.e. the stack at a point whose leading coordinates
 /// are the box's selector.
-struct Plan {
+pub(super) struct Plan {
     slots: Vec<Slot>,
     /// The slots and the variables of every stack.
-    parts: Vec<(Vec<usize>, usize)>,
+    pub(super) parts: Vec<(Vec<usize>, usize)>,
 }
 
 impl Plan {
     fn new(members: &[Member], params: &WhirParams) -> Result<Self> {
+        Self::with_min(members, params, MIN_STACK)
+    }
+
+    /// The plan with stacks of at least `2^min_stack` entries.
+    pub(super) fn with_min(
+        members: &[Member],
+        params: &WhirParams,
+        min_stack: usize,
+    ) -> Result<Self> {
         let (folding, max_stack) = (params.folding, params.max_stack);
         let mut slots = Vec::new();
         let mut parts: Vec<(Vec<usize>, usize)> = Vec::new();
@@ -372,7 +381,7 @@ impl Plan {
             let mut order = tables.clone();
             order.sort_by_key(|&t| std::cmp::Reverse(slots[t].arity));
             let total: usize = order.iter().map(|&t| 1usize << slots[t].arity).sum();
-            *nv = log2_ceil(total).max(MIN_STACK).max(folding);
+            *nv = log2_ceil(total).max(min_stack).max(folding);
             let mut offset = 0;
             for t in order {
                 slots[t].selector = offset >> slots[t].arity;
@@ -396,7 +405,7 @@ impl Plan {
     }
 
     /// The stack of a part, every box at its slice.
-    fn stack(&self, part: usize, tensors: &[&Tensor<F>]) -> Vec<F> {
+    pub(super) fn stack(&self, part: usize, tensors: &[&Tensor<F>]) -> Vec<F> {
         let (slots, nv) = &self.parts[part];
         let mut out = vec![F::ZERO; 1 << nv];
         for &t in slots {
@@ -499,6 +508,10 @@ impl Pcs<F, EF> for WhirPcs {
         self.params.describe()
     }
 
+    fn recomputable(&self) -> Option<Self> {
+        Some(self.clone())
+    }
+
     fn commit(&self, members: &[(&Tensor<F>, bool)]) -> Result<(WhirCommitment, Arc<WhirData>)> {
         let ms: Vec<Member> = members
             .iter()
@@ -546,57 +559,27 @@ impl Pcs<F, EF> for WhirPcs {
         t: &mut T,
     ) -> Result<WhirOpening> {
         let plan = Plan::new(members, &self.params)?;
-        if plan.parts.len() != data.parts.len()
-            || plan
-                .parts
-                .iter()
-                .zip(&data.parts)
-                .any(|(a, b)| a.1 != b.0.num_variables())
-        {
-            return Err(PcsError::Commit("the members of another commitment".into()));
-        }
-        let on: Vec<usize> = claims.iter().map(|c| c.member).collect();
-        let mut out = Vec::new();
-        for (part, entries) in plan.order(&on) {
-            let (stack, inner) = &data.parts[part];
-            let mut values = Vec::with_capacity(entries.len());
-            let mut on_stack = Vec::with_capacity(entries.len());
-            for &(slot, c) in &entries {
-                let point = plan.point(slot, claims[c].claim);
-                let s = &plan.slots[slot];
-                // The box's value: the stack on its slice, at its free variables.
-                let slice = &stack.evals()[s.selector << s.arity..(s.selector + 1) << s.arity];
-                let local = &point[point.len() - s.arity..];
-                let v = Tensor::new(
-                    Layout::new(&[("box", 1 << s.arity)])
-                        .map_err(|e| PcsError::Commit(e.to_string()))?,
-                    slice.to_vec(),
-                )
-                .map_err(|e| PcsError::Commit(e.to_string()))?
-                .eval(local);
-                values.push(v);
-                on_stack.push(Claim::new(STACK, point, v));
-            }
-            t.observe_exts(&values);
-            let (batch, claim) =
-                crate::sumcheck::batch::prove::<F, EF, T>(stack, STACK, &on_stack, t)
-                    .map_err(|e| PcsError::Commit(e.to_string()))?;
-            let pcs = self.prover::<T>(stack.num_variables())?;
-            let whir = pcs
+        let stacks: Vec<&Tensor<F>> = data.parts.iter().map(|(s, _)| s).collect();
+        let opened = open_stacks(&plan, &stacks, claims, t, |part, nv, claim, t| {
+            self.prover::<T>(nv)?
                 .open_at(
-                    inner.clone(),
-                    &one_claim(stack.num_variables()),
-                    &[Point::new(claim.point)],
+                    data.parts[part].1.clone(),
+                    &one_claim(nv),
+                    &[Point::new(claim.point.clone())],
                     t,
                 )
-                .map_err(|e| PcsError::Commit(format!("{e:?}")))?;
-            out.push(StackOpening {
-                values,
-                batch,
-                whir,
-            });
-        }
-        Ok(WhirOpening(out))
+                .map_err(|e| PcsError::Commit(format!("{e:?}")))
+        })?;
+        Ok(WhirOpening(
+            opened
+                .into_iter()
+                .map(|(values, batch, whir)| StackOpening {
+                    values,
+                    batch,
+                    whir,
+                })
+                .collect(),
+        ))
     }
 
     fn verify<T: Transcript<F, EF>>(
@@ -608,82 +591,37 @@ impl Pcs<F, EF> for WhirPcs {
         t: &mut T,
     ) -> Result<()> {
         let plan = Plan::new(members, &self.params)?;
-        if commitment.len() != plan.parts.len() {
-            return Err(PcsError::Rejected(format!(
-                "{} roots for {} stacks",
-                commitment.len(),
-                plan.parts.len()
-            )));
-        }
-        for &(m, claim) in claims {
-            if m >= members.len() || claim.point.len() != members[m].layout.num_variables() {
-                return Err(PcsError::Rejected(format!(
-                    "{}: a claim on no member of its point",
-                    claim.tensor
-                )));
-            }
-        }
-        let on: Vec<usize> = claims.iter().map(|&(m, _)| m).collect();
-        let order = plan.order(&on);
-        if opening.0.len() != order.len() {
-            return Err(PcsError::Rejected(format!(
-                "{} openings for {} stacks with claims",
-                opening.0.len(),
-                order.len()
-            )));
-        }
-        // Every claim is the sum over the boxes of its member of the box's value,
-        // weighted by the equality of the box's fixed bits; a member of no real
-        // position has no box, and its claims must be zero.
-        let mut sums = vec![EF::ZERO; claims.len()];
-        for ((_, entries), o) in order.iter().zip(&opening.0) {
-            if o.values.len() != entries.len() {
-                return Err(PcsError::Rejected(
-                    "the openings are not one value per box and claim".into(),
-                ));
-            }
-            for (&(slot, c), &v) in entries.iter().zip(&o.values) {
-                sums[c] += eq_fixed(&plan.slots[slot].b, &claims[c].1.point) * v;
-            }
-        }
-        for (s, &(_, claim)) in sums.iter().zip(claims) {
-            if *s != claim.value {
-                return Err(PcsError::Rejected(format!(
-                    "{}: the claim is not the committed polynomial at its point",
-                    claim.tensor
-                )));
-            }
-        }
-        // Each stack: the values are the stack at the boxes' points, batched into one
-        // claim, which WHIR opens.
-        for ((part, entries), o) in order.iter().zip(&opening.0) {
-            let nv = plan.parts[*part].1;
-            let on_stack: Vec<Claim<EF>> = entries
-                .iter()
-                .zip(&o.values)
-                .map(|(&(slot, c), &v)| Claim::new(STACK, plan.point(slot, claims[c].1), v))
-                .collect();
-            t.observe_exts(&o.values);
-            let claim =
-                crate::sumcheck::batch::verify::<F, EF, T>(nv, STACK, &on_stack, &o.batch, t)
-                    .map_err(|e| PcsError::Rejected(format!("the batch of a stack: {e}")))?;
-            let pcs = self.prover::<T>(nv)?;
-            let evals = pcs
-                .verify_at(
-                    &commitment[*part],
-                    &o.whir,
-                    &one_claim(nv),
-                    &[Point::new(claim.point.clone())],
-                    t,
-                )
-                .map_err(|e| PcsError::Rejected(format!("WHIR: {e:?}")))?;
-            if evals.len() != 1 || evals[0].current() != [claim.value] {
-                return Err(PcsError::Rejected(
-                    "WHIR: the stack's value is not the batched claim".into(),
-                ));
-            }
-        }
-        Ok(())
+        let stacks: Vec<(&[EF], &BatchProof<F, EF>)> = opening
+            .0
+            .iter()
+            .map(|o| (&o.values[..], &o.batch))
+            .collect();
+        verify_stacks(
+            &plan,
+            members,
+            commitment,
+            claims,
+            &stacks,
+            t,
+            |k, part, nv, claim, t| {
+                let evals = self
+                    .prover::<T>(nv)?
+                    .verify_at(
+                        &commitment[part],
+                        &opening.0[k].whir,
+                        &one_claim(nv),
+                        &[Point::new(claim.point.clone())],
+                        t,
+                    )
+                    .map_err(|e| PcsError::Rejected(format!("WHIR: {e:?}")))?;
+                if evals.len() != 1 || evals[0].current() != [claim.value] {
+                    return Err(PcsError::Rejected(
+                        "WHIR: the stack's value is not the batched claim".into(),
+                    ));
+                }
+                Ok(())
+            },
+        )
     }
 
     fn commitment_bytes(&self, commitment: &WhirCommitment) -> usize {
@@ -693,6 +631,139 @@ impl Pcs<F, EF> for WhirPcs {
     fn opening_bytes(&self, opening: &WhirOpening) -> usize {
         super::size::encoded_len(opening)
     }
+}
+
+/// One stack's opening: its boxes' values, their batching and the opening of the
+/// stack at the batched claim.
+pub(super) type StackOpened<W> = (Vec<EF>, BatchProof<F, EF>, W);
+
+/// The prover's side of an opening, either WHIR's: the value of every box of every
+/// claim on each stack with a claim, bound in the transcript, their batching into one
+/// claim on the stack, and `finish`'s opening of the stack at that claim, stack by
+/// stack.
+pub(super) fn open_stacks<T, W>(
+    plan: &Plan,
+    stacks: &[&Tensor<F>],
+    claims: &[Opened<'_, F, EF>],
+    t: &mut T,
+    mut finish: impl FnMut(usize, usize, &Claim<EF>, &mut T) -> Result<W>,
+) -> Result<Vec<StackOpened<W>>>
+where
+    T: Transcript<F, EF>,
+{
+    if plan.parts.len() != stacks.len()
+        || plan
+            .parts
+            .iter()
+            .zip(stacks)
+            .any(|(a, b)| a.1 != b.num_variables())
+    {
+        return Err(PcsError::Commit("the members of another commitment".into()));
+    }
+    let on: Vec<usize> = claims.iter().map(|c| c.member).collect();
+    let mut out = Vec::new();
+    for (part, entries) in plan.order(&on) {
+        let stack = stacks[part];
+        let mut values = Vec::with_capacity(entries.len());
+        let mut on_stack = Vec::with_capacity(entries.len());
+        for &(slot, c) in &entries {
+            let point = plan.point(slot, claims[c].claim);
+            let s = &plan.slots[slot];
+            // The box's value: the stack on its slice, at its free variables.
+            let slice = &stack.evals()[s.selector << s.arity..(s.selector + 1) << s.arity];
+            let local = &point[point.len() - s.arity..];
+            let v = Tensor::new(
+                Layout::new(&[("box", 1 << s.arity)])
+                    .map_err(|e| PcsError::Commit(e.to_string()))?,
+                slice.to_vec(),
+            )
+            .map_err(|e| PcsError::Commit(e.to_string()))?
+            .eval(local);
+            values.push(v);
+            on_stack.push(Claim::new(STACK, point, v));
+        }
+        t.observe_exts(&values);
+        let (batch, claim) = crate::sumcheck::batch::prove::<F, EF, T>(stack, STACK, &on_stack, t)
+            .map_err(|e| PcsError::Commit(e.to_string()))?;
+        let w = finish(part, stack.num_variables(), &claim, t)?;
+        out.push((values, batch, w));
+    }
+    Ok(out)
+}
+
+/// The verifier's side of `open_stacks`: every claim is the sum of its boxes'
+/// values, and on each stack with a claim the values batch to one claim, which
+/// `check` accepts with the `k`-th stack's opening of the stack `part`.
+pub(super) fn verify_stacks<T: Transcript<F, EF>>(
+    plan: &Plan,
+    members: &[Member],
+    commitment: &WhirCommitment,
+    claims: &[(usize, &Claim<EF>)],
+    opening: &[(&[EF], &BatchProof<F, EF>)],
+    t: &mut T,
+    mut check: impl FnMut(usize, usize, usize, &Claim<EF>, &mut T) -> Result<()>,
+) -> Result<()> {
+    if commitment.len() != plan.parts.len() {
+        return Err(PcsError::Rejected(format!(
+            "{} roots for {} stacks",
+            commitment.len(),
+            plan.parts.len()
+        )));
+    }
+    for &(m, claim) in claims {
+        if m >= members.len() || claim.point.len() != members[m].layout.num_variables() {
+            return Err(PcsError::Rejected(format!(
+                "{}: a claim on no member of its point",
+                claim.tensor
+            )));
+        }
+    }
+    let on: Vec<usize> = claims.iter().map(|&(m, _)| m).collect();
+    let order = plan.order(&on);
+    if opening.len() != order.len() {
+        return Err(PcsError::Rejected(format!(
+            "{} openings for {} stacks with claims",
+            opening.len(),
+            order.len()
+        )));
+    }
+    // Every claim is the sum over the boxes of its member of the box's value,
+    // weighted by the equality of the box's fixed bits; a member of no real
+    // position has no box, and its claims must be zero.
+    let mut sums = vec![EF::ZERO; claims.len()];
+    for ((_, entries), (values, _)) in order.iter().zip(opening) {
+        if values.len() != entries.len() {
+            return Err(PcsError::Rejected(
+                "the openings are not one value per box and claim".into(),
+            ));
+        }
+        for (&(slot, c), &v) in entries.iter().zip(values.iter()) {
+            sums[c] += eq_fixed(&plan.slots[slot].b, &claims[c].1.point) * v;
+        }
+    }
+    for (s, &(_, claim)) in sums.iter().zip(claims) {
+        if *s != claim.value {
+            return Err(PcsError::Rejected(format!(
+                "{}: the claim is not the committed polynomial at its point",
+                claim.tensor
+            )));
+        }
+    }
+    // Each stack: the values are the stack at the boxes' points, batched into one
+    // claim, which `check` opens.
+    for (k, ((part, entries), (values, batch))) in order.iter().zip(opening).enumerate() {
+        let nv = plan.parts[*part].1;
+        let on_stack: Vec<Claim<EF>> = entries
+            .iter()
+            .zip(values.iter())
+            .map(|(&(slot, c), &v)| Claim::new(STACK, plan.point(slot, claims[c].1), v))
+            .collect();
+        t.observe_exts(values);
+        let claim = crate::sumcheck::batch::verify::<F, EF, T>(nv, STACK, &on_stack, batch, t)
+            .map_err(|e| PcsError::Rejected(format!("the batch of a stack: {e}")))?;
+        check(k, *part, nv, &claim, t)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

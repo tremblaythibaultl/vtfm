@@ -41,7 +41,7 @@ fn load(run: &str) -> Option<(Params, Run)> {
         eprintln!("skipping: no v2 export of {run} in {}", dir.display());
         return None;
     }
-    let params = Params::load(&params_path).unwrap();
+    let params = common::statement(Params::load(&params_path).unwrap());
     let run = Run::load(&run_path).unwrap();
     run.check_against(&params).unwrap();
     Some((params, run))
@@ -75,8 +75,16 @@ fn run_query(
     let mut tp = new_transcript(b"zktfm-query");
     let (proof, _) = tabpfn::prove_witness(&pcs, &s.com_w, &s.com_kv, graph, witness, &mut tp)?;
     let mut tv = new_transcript(b"zktfm-query");
-    let trusted = Trusted::of(&s.com_w, &s.com_kv)?;
-    tabpfn::verify(&pcs, params, &trusted, query, settings, &proof, &mut tv)?;
+    let trusted = common::trusted(&pcs, params, &s.com_w, &s.com_kv)?;
+    tabpfn::verify(
+        &pcs,
+        &common::verifier(params),
+        &trusted,
+        query,
+        settings,
+        &proof,
+        &mut tv,
+    )?;
     assert_eq!(
         Transcript::<F, EF>::sample_ext(&mut tp),
         Transcript::<F, EF>::sample_ext(&mut tv)
@@ -99,9 +107,17 @@ fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Setti
         run.logits.data[row * n_out..(row + 1) * n_out]
     );
     let mut tv = new_transcript(b"zktfm-query");
-    let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
-    tabpfn::verify(&pcs, params, &trusted, &query, settings, &proof, &mut tv)
-        .unwrap_or_else(|e| panic!("{} row {row}: {e}", run.name));
+    let trusted = common::trusted(&pcs, params, &s.com_w, &s.com_kv).unwrap();
+    tabpfn::verify(
+        &pcs,
+        &common::verifier(params),
+        &trusted,
+        &query,
+        settings,
+        &proof,
+        &mut tv,
+    )
+    .unwrap_or_else(|e| panic!("{} row {row}: {e}", run.name));
     assert_eq!(
         Transcript::<F, EF>::sample_ext(&mut tp),
         Transcript::<F, EF>::sample_ext(&mut tv)
@@ -521,10 +537,10 @@ fn statement_binding() {
         &pcs, &params, &s.com_w, &s.com_kv, &run, row, &settings, &mut tp,
     )
     .unwrap();
-    let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
+    let trusted = common::trusted(&pcs, &params, &s.com_w, &s.com_kv).unwrap();
     let verdict = |q: &Query, t: &Trusted<_>, p: &Params| {
         let mut tv = new_transcript(b"zktfm-query");
-        tabpfn::verify(&pcs, p, t, q, &settings, &proof, &mut tv)
+        tabpfn::verify(&pcs, &common::verifier(p), t, q, &settings, &proof, &mut tv)
     };
     verdict(&query, &trusted, &params).unwrap();
     let mut other = query.clone();
@@ -598,7 +614,7 @@ fn statement_binding() {
     );
     // A verifier which trusted the other checkpoint would accept: the digest is what
     // tells the two statements apart.
-    verdict(&Trusted::of(&com_w, &s.com_kv).unwrap()).unwrap();
+    verdict(&common::trusted(&pcs, &changed, &com_w, &s.com_kv).unwrap()).unwrap();
 }
 
 /// The queries of the small case and of a run at N = 128 under WHIR: the proof
@@ -617,7 +633,7 @@ fn queries_under_whir() {
         let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
         let com_w = commit_params(&pcs, &params).unwrap();
         let com_kv = commit_cache(&pcs, cache).unwrap();
-        let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+        let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
         let prove_at = |row: usize| {
             tabpfn::prove(
                 &pcs,
@@ -637,7 +653,7 @@ fn queries_under_whir() {
         let verdict = |p: &zktfm::gkr::ProofOf<WhirPcs>, t: &Trusted<_>| {
             tabpfn::verify(
                 &pcs,
-                &params,
+                &common::verifier(&params),
                 t,
                 &query,
                 &settings,
@@ -676,7 +692,7 @@ fn queries_under_whir() {
         shifted.cache_values[0].data[0] += 1;
         let cache = cache_tensor(&shifted.cache_keys, &shifted.cache_values, run.dims.C).unwrap();
         let other_kv = commit_cache(&pcs, cache).unwrap();
-        let wrong = Trusted::of(&com_w, &other_kv).unwrap();
+        let wrong = common::trusted(&pcs, &params, &com_w, &other_kv).unwrap();
         assert!(verdict(&proof, &wrong).is_err());
     }
 }
@@ -729,10 +745,10 @@ fn padded_lane_under_whir() {
         &mut new_transcript(b"zktfm-query"),
     )
     .unwrap();
-    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+    let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
     let result = tabpfn::verify(
         &pcs,
-        &params,
+        &common::verifier(&params),
         &trusted,
         &query,
         &settings,
@@ -759,7 +775,7 @@ fn batched_queries() {
     let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
     let com_w = commit_params(&pcs, &params).unwrap();
     let com_kv = commit_cache(&pcs, cache).unwrap();
-    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
+    let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
     let (queries, proof, _) = tabpfn::prove_rows(
         &pcs,
         &params,
@@ -775,7 +791,7 @@ fn batched_queries() {
     let verdict = |qs: &[Query]| {
         tabpfn::verify_rows(
             &pcs,
-            &params,
+            &common::verifier(&params),
             &trusted,
             qs,
             &settings,
@@ -820,6 +836,9 @@ fn security_budget() {
     };
     let pcs = [pcs_at(100), pcs_at(110)];
     let mut whir_bits: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(), BTreeMap::new()];
+    // The hiding WHIR of M10a at 100 bits per term, its stacks of at least 2^13.
+    let zk = zktfm::pcs::ZkWhirPcs::new(WhirParams::default(), [0; 32]);
+    let mut zk_bits: BTreeMap<usize, f64> = BTreeMap::new();
     // The errors of one proof: the stacks of its groups, then its LogUp instances.
     let mut errors = |graph: &Graph, groups: &[Vec<Member>], k: usize| {
         let mut advice: Vec<Member> = Vec::new();
@@ -829,10 +848,18 @@ fn security_budget() {
             }
         }
         let mut stacks = Vec::new();
+        let mut zk_stacks = Vec::new();
         for g in groups.iter().chain([&advice]) {
             stacks.extend(pcs[0].stack_vars(g).unwrap());
+            zk_stacks.extend(zk.stack_vars(g).unwrap());
         }
-        let mut out = [[0f64; 2]; 2];
+        let mut out = [[0f64; 2]; 3];
+        for &nv in &zk_stacks {
+            let bits = *zk_bits
+                .entry(nv)
+                .or_insert_with(|| zk.security(nv).unwrap().0);
+            out[2][0] += (-bits).exp2();
+        }
         for (w, pcs) in pcs.iter().enumerate() {
             for &nv in &stacks {
                 let bits = *whir_bits[w]
@@ -856,11 +883,12 @@ fn security_budget() {
     // Sumcheck rounds of degree 3 at most, 2^18 of them per proof at most (the
     // messages of the largest chunk are 1.4 · 10^5 elements): below 2^-108.
     let rounds = 2f64.powi(18) * 3.0 / p2.exp2();
-    let report = |name: &str, s: usize, i: usize, e: [[f64; 2]; 2], pows: &[Vec<usize>; 2]| {
+    let report = |name: &str, s: usize, i: usize, e: [[f64; 2]; 3], pows: &[Vec<usize>; 2]| {
         let total = |w: usize, l: usize| bits(e[w][0] + e[l][1] + rounds);
         eprintln!(
             "{name}: {s} stacks, {i} instances; WHIR alone {:.1} / {:.1} bits, LogUp alone {:.1} / {:.1}; \
-             union at (100, 100) {:.1}, (110, 100) {:.1}, (110, 110) {:.1}; grinding bits at 100: max {}, sum {}; at 110: max {}, sum {}",
+             union at (100, 100) {:.1}, (110, 100) {:.1}, (110, 110) {:.1}; hiding WHIR alone {:.1}, union with LogUp at 100 {:.1}; \
+             grinding bits at 100: max {}, sum {}; at 110: max {}, sum {}",
             bits(e[0][0]),
             bits(e[1][0]),
             bits(e[0][1]),
@@ -868,6 +896,8 @@ fn security_budget() {
             total(0, 0),
             total(1, 0),
             total(1, 1),
+            bits(e[2][0]),
+            total(2, 0),
             pows[0].iter().max().unwrap(),
             pows[0].iter().sum::<usize>(),
             pows[1].iter().max().unwrap(),
@@ -890,7 +920,7 @@ fn security_budget() {
         for cut in [Cut::Block, Cut::None] {
             let boundaries = chunk::boundary_layouts(&params, dims, cut).unwrap();
             let com_x = chunk::com_x_layouts(&params, dims).unwrap();
-            let mut all = [[0f64; 2]; 2];
+            let mut all = [[0f64; 2]; 3];
             let (mut stacks, mut insts) = (0, 0);
             let mut pows_all = [Vec::new(), Vec::new()];
             for c in chunk::plan(&params, dims, cut) {
@@ -920,10 +950,12 @@ fn security_budget() {
                 }
                 stacks += s;
                 insts += i;
-                for w in 0..2 {
+                for (w, row) in e.iter().enumerate() {
                     for l in 0..2 {
-                        all[w][l] += e[w][l];
+                        all[w][l] += row[l];
                     }
+                }
+                for w in 0..2 {
                     pows_all[w].extend(pows[w].iter());
                 }
             }

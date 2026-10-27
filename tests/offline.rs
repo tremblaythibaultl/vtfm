@@ -38,7 +38,7 @@ fn load(run: &str) -> Option<(Params, Run)> {
         eprintln!("skipping: no v2 export of {run} in {}", dir.display());
         return None;
     }
-    let params = Params::load(&params_path).unwrap();
+    let params = common::statement(Params::load(&params_path).unwrap());
     let run = Run::load(&run_path).unwrap();
     run.check_against(&params).unwrap();
     Some((params, run))
@@ -64,7 +64,13 @@ fn setup(name: &str) -> Option<Setup> {
 
 impl Setup {
     fn trusted(&self) -> TrustedTraining<Vec<Digest>> {
-        TrustedTraining::of(&self.com_w, &self.com_x, train_dims(&self.run))
+        common::training(
+            &TrivialPcs,
+            &self.params,
+            &self.com_w,
+            &self.com_x,
+            train_dims(&self.run),
+        )
     }
 
     fn offline(&self, cut: Cut) -> Offline<TrivialPcs> {
@@ -110,7 +116,13 @@ impl Setup {
             offline::prove_witness(&pcs, &self.com_w, &self.com_x, off, graph, chunk, witness)?;
         let trusted = self.trusted();
         let statement = statement_of(&self.params, &trusted, off)?;
-        statement.verify_chunk(&pcs, &self.params, &Settings::default(), chunk, &proof)
+        statement.verify_chunk(
+            &pcs,
+            &common::verifier(&self.params),
+            &Settings::default(),
+            chunk,
+            &proof,
+        )
     }
 }
 
@@ -121,7 +133,7 @@ fn statement_of<'t>(
 ) -> Result<Statement<'t, Vec<Digest>>, TabpfnError> {
     Statement::new(
         &TrivialPcs,
-        params,
+        &common::verifier(params),
         trusted,
         off.cut,
         off.com_kv.commitment(),
@@ -220,8 +232,15 @@ fn cuts_and_statement() {
             }
         }
         let boundaries = fake(layouts);
-        let statement =
-            Statement::new(&pcs, &params, &trusted, cut, &vec![[1; 32]], &boundaries).unwrap();
+        let statement = Statement::new(
+            &pcs,
+            &common::verifier(&params),
+            &trusted,
+            cut,
+            &vec![[1; 32]],
+            &boundaries,
+        )
+        .unwrap();
         // A chunk of another cut.
         let other = if cut == Cut::Column {
             Chunk::Block(0)
@@ -235,16 +254,40 @@ fn cuts_and_statement() {
         };
         if cut != Cut::None {
             assert!(matches!(
-                statement.verify_chunk(&pcs, &params, &settings, other, &empty()),
+                statement.verify_chunk(
+                    &pcs,
+                    &common::verifier(&params),
+                    &settings,
+                    other,
+                    &empty()
+                ),
                 Err(TabpfnError::Statement(_))
             ));
             let mut extra = boundaries.clone();
             extra.insert("stream99".into(), vec![[3; 32]]);
-            assert!(Statement::new(&pcs, &params, &trusted, cut, &vec![[1; 32]], &extra).is_err());
+            assert!(
+                Statement::new(
+                    &pcs,
+                    &common::verifier(&params),
+                    &trusted,
+                    cut,
+                    &vec![[1; 32]],
+                    &extra
+                )
+                .is_err()
+            );
             let mut missing = boundaries.clone();
             missing.pop_first();
             assert!(
-                Statement::new(&pcs, &params, &trusted, cut, &vec![[1; 32]], &missing).is_err()
+                Statement::new(
+                    &pcs,
+                    &common::verifier(&params),
+                    &trusted,
+                    cut,
+                    &vec![[1; 32]],
+                    &missing
+                )
+                .is_err()
             );
         }
         let proof = offline::OfflineProof {
@@ -258,7 +301,14 @@ fn cuts_and_statement() {
         } else {
             Cut::Block
         };
-        let refused = offline::verify(&pcs, &params, &trusted, &settings, Some(wrong), &proof);
+        let refused = offline::verify(
+            &pcs,
+            &common::verifier(&params),
+            &trusted,
+            &settings,
+            Some(wrong),
+            &proof,
+        );
         assert!(
             matches!(&refused, Err(TabpfnError::Statement(m)) if m.contains("expected")),
             "{refused:?}"
@@ -267,13 +317,27 @@ fn cuts_and_statement() {
             let mut dropped = proof.clone();
             dropped.chunks.pop();
             assert!(matches!(
-                offline::verify(&pcs, &params, &trusted, &settings, None, &dropped),
+                offline::verify(
+                    &pcs,
+                    &common::verifier(&params),
+                    &trusted,
+                    &settings,
+                    None,
+                    &dropped
+                ),
                 Err(TabpfnError::Statement(_))
             ));
             let mut swapped = proof.clone();
             swapped.chunks.swap(0, 1);
             assert!(matches!(
-                offline::verify(&pcs, &params, &trusted, &settings, None, &swapped),
+                offline::verify(
+                    &pcs,
+                    &common::verifier(&params),
+                    &trusted,
+                    &settings,
+                    None,
+                    &swapped
+                ),
                 Err(TabpfnError::Statement(_))
             ));
         }
@@ -321,8 +385,15 @@ fn small_case_cuts() {
         let (proof, off, reports) =
             offline::prove(&pcs, &s.params, &s.com_w, &s.com_x, &s.run, cut, &settings).unwrap();
         assert_eq!(reports.len(), plan(&s.params, off.dims, cut).len());
-        let digest = offline::verify(&pcs, &s.params, &s.trusted(), &settings, Some(cut), &proof)
-            .unwrap_or_else(|e| panic!("{cut:?}: {e}"));
+        let digest = offline::verify(
+            &pcs,
+            &common::verifier(&s.params),
+            &s.trusted(),
+            &settings,
+            Some(cut),
+            &proof,
+        )
+        .unwrap_or_else(|e| panic!("{cut:?}: {e}"));
         assert_eq!(digest, off.com_kv.digest());
         // The cache under com_KV is the export's: the query of M5 against it.
         let mut tp = new_transcript(b"zktfm-query");
@@ -338,13 +409,19 @@ fn small_case_cuts() {
         )
         .unwrap();
         let trusted = Trusted {
-            com_w: ComW::of(&s.com_w),
+            com_w: common::com_w(&pcs, &s.params, &s.com_w),
             com_kv: proof.com_kv,
             com_kv_digest: digest,
         };
         let mut tv = new_transcript(b"zktfm-query");
         tabpfn::verify(
-            &pcs, &s.params, &trusted, &query, &settings, &qproof, &mut tv,
+            &pcs,
+            &common::verifier(&s.params),
+            &trusted,
+            &query,
+            &settings,
+            &qproof,
+            &mut tv,
         )
         .unwrap();
     }
@@ -370,7 +447,7 @@ fn runs_n128() {
             )
             .unwrap();
             statement
-                .verify_chunk(&pcs, &s.params, &settings, chunk, &proof)
+                .verify_chunk(&pcs, &common::verifier(&s.params), &settings, chunk, &proof)
                 .unwrap_or_else(|e| panic!("{name} {chunk:?}: {e}"));
         }
     }
@@ -659,7 +736,7 @@ fn statement_binding() {
     let trusted = s.trusted();
     offline::verify(
         &pcs,
-        &s.params,
+        &common::verifier(&s.params),
         &trusted,
         &settings,
         Some(Cut::Block),
@@ -669,7 +746,14 @@ fn statement_binding() {
 
     // The chunks: each once, in the order of the cut.
     let verdict = |p: &offline::OfflineProofOf<TrivialPcs>| {
-        offline::verify(&pcs, &s.params, &trusted, &settings, None, p)
+        offline::verify(
+            &pcs,
+            &common::verifier(&s.params),
+            &trusted,
+            &settings,
+            None,
+            p,
+        )
     };
     let mut other = proof.clone();
     other.chunks.remove(3);
@@ -687,7 +771,7 @@ fn statement_binding() {
     let statement = statement_of(&s.params, &trusted, &off).unwrap();
     let refused = statement.verify_chunk(
         &pcs,
-        &s.params,
+        &common::verifier(&s.params),
         &settings,
         Chunk::Pre(0),
         &proof.chunks[0].1,
@@ -789,23 +873,36 @@ fn statement_binding() {
     let (p, _) =
         offline::prove_witness(&pcs, &s.com_w, &com_x, &forged, &graph, Chunk::Block(0), &w)
             .unwrap();
-    let trusted_x = TrustedTraining::of(&s.com_w, &com_x, train_dims(&s.run));
+    let trusted_x = common::training(&pcs, &s.params, &s.com_w, &com_x, train_dims(&s.run));
     let result = statement_of(&s.params, &trusted_x, &forged)
         .unwrap()
-        .verify_chunk(&pcs, &s.params, &settings, Chunk::Block(0), &p);
+        .verify_chunk(
+            &pcs,
+            &common::verifier(&s.params),
+            &settings,
+            Chunk::Block(0),
+            &p,
+        );
     assert!(rejected_at(&result, "lookup srange"), "{result:?}");
 
     // The digests.
     let mut wrong = trusted.clone();
     wrong.com_x_digest[0] ^= 1;
     assert!(matches!(
-        offline::verify(&pcs, &s.params, &wrong, &settings, None, &proof),
+        offline::verify(&pcs, &common::verifier(&s.params), &wrong, &settings, None, &proof),
         Err(TabpfnError::Statement(m)) if m.contains("com_X")
     ));
     let mut wrong = trusted.clone();
     wrong.dims.n += 1;
     assert!(matches!(
-        offline::verify(&pcs, &s.params, &wrong, &settings, None, &proof),
+        offline::verify(
+            &pcs,
+            &common::verifier(&s.params),
+            &wrong,
+            &settings,
+            None,
+            &proof
+        ),
         Err(TabpfnError::Statement(_))
     ));
     let mut changed = s.params.clone();
@@ -865,11 +962,11 @@ fn column_cut_binding() {
     let trusted = s.trusted();
     statement_of(&s.params, &trusted, &by_column)
         .unwrap()
-        .verify_chunk(&pcs, &s.params, &settings, last, &proof)
+        .verify_chunk(&pcs, &common::verifier(&s.params), &settings, last, &proof)
         .unwrap();
     let replayed = statement_of(&s.params, &trusted, &by_block)
         .unwrap()
-        .verify_chunk(&pcs, &s.params, &settings, last, &proof);
+        .verify_chunk(&pcs, &common::verifier(&s.params), &settings, last, &proof);
     assert!(matches!(replayed, Err(TabpfnError::Gkr(_))), "{replayed:?}");
 
     // A padded head of the exponentials of a column.
@@ -919,10 +1016,10 @@ fn inputs_and_cache_are_bound() {
         let w = forge(&graph, bad);
         let (p, _) =
             offline::prove_witness(&pcs, &s.com_w, &com_x, &forged, &graph, first, &w).unwrap();
-        let trusted = TrustedTraining::of(&s.com_w, &com_x, train_dims(&s.run));
+        let trusted = common::training(&pcs, &s.params, &s.com_w, &com_x, train_dims(&s.run));
         statement_of(&s.params, &trusted, &forged)
             .unwrap()
-            .verify_chunk(&pcs, &s.params, &settings, first, &p)
+            .verify_chunk(&pcs, &common::verifier(&s.params), &settings, first, &p)
     };
     let mut bad = given.clone();
     let at = first_real(&graph, "in.targets");
@@ -964,7 +1061,7 @@ fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
     let settings = Settings::default();
     let com_w = commit_params(&pcs, params).unwrap();
     let com_x = commit_inputs(&pcs, run).unwrap();
-    let trusted = TrustedTraining::of(&com_w, &com_x, train_dims(run));
+    let trusted = common::training(&pcs, params, &com_w, &com_x, train_dims(run));
     let start = std::time::Instant::now();
     let (proof, off, _) =
         offline::prove(&pcs, params, &com_w, &com_x, run, cut, &settings).unwrap();
@@ -979,7 +1076,14 @@ fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
         size.openings
     );
     let verdict = |p: &offline::OfflineProofOf<WhirPcs>| {
-        offline::verify(&pcs, params, &trusted, &settings, Some(cut), p)
+        offline::verify(
+            &pcs,
+            &common::verifier(params),
+            &trusted,
+            &settings,
+            Some(cut),
+            p,
+        )
     };
     let digest = verdict(&proof).unwrap_or_else(|e| panic!("{} {cut:?}: {e}", run.name));
     assert_eq!(digest, off.com_kv.digest());
@@ -1011,13 +1115,13 @@ fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
     )
     .unwrap();
     let t = Trusted {
-        com_w: ComW::of(&com_w),
+        com_w: common::com_w(&pcs, params, &com_w),
         com_kv: proof.com_kv.clone(),
         com_kv_digest: digest,
     };
     tabpfn::verify(
         &pcs,
-        params,
+        &common::verifier(params),
         &t,
         &q,
         &settings,
@@ -1033,11 +1137,11 @@ fn chunks_under_whir(params: &Params, run: &Run, cut: Cut, chunks: &[Chunk]) {
     let settings = Settings::default();
     let com_w = commit_params(&pcs, params).unwrap();
     let com_x = commit_inputs(&pcs, run).unwrap();
-    let trusted = TrustedTraining::of(&com_w, &com_x, train_dims(run));
+    let trusted = common::training(&pcs, params, &com_w, &com_x, train_dims(run));
     let off = Offline::new(&pcs, params, &com_w, &com_x, run, cut).unwrap();
     let statement = Statement::new(
         &pcs,
-        params,
+        &common::verifier(params),
         &trusted,
         cut,
         off.com_kv.commitment(),
@@ -1049,7 +1153,7 @@ fn chunks_under_whir(params: &Params, run: &Run, cut: Cut, chunks: &[Chunk]) {
             offline::prove_chunk(&pcs, params, &com_w, &com_x, &off, run, chunk, &settings)
                 .unwrap();
         statement
-            .verify_chunk(&pcs, params, &settings, chunk, &p)
+            .verify_chunk(&pcs, &common::verifier(params), &settings, chunk, &p)
             .unwrap_or_else(|e| panic!("{} {chunk:?}: {e}", run.name));
     }
 }

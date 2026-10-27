@@ -213,6 +213,11 @@ pub struct Params {
     pub gelu: Vec<i64>,
     /// Calibrated clamp width per `site:op` key.
     pub clamp_bits: BTreeMap<String, u32>,
+    /// Under hidden weights (M10a), the declared signed width of every committed
+    /// parameter, by the name `com_W` commits it under; `None` for public weights.
+    /// The statement binds the widths, and the setup proves every parameter within
+    /// its width, so that a verifier reads the widths here and never the weights.
+    pub hidden: Option<BTreeMap<String, u32>>,
 }
 
 impl Params {
@@ -332,6 +337,7 @@ impl Params {
             exp_head,
             gelu,
             clamp_bits,
+            hidden: None,
         })
     }
 
@@ -371,6 +377,13 @@ pub struct PrepMeta {
     pub raw_bits: u32,
     pub sigma_bits: u32,
     pub div_shift: u32,
+    /// For a member of an ensemble (M10a), the run's group at each position and the
+    /// label of each class of the run, whose raw rows these are the image of; empty
+    /// for a run of its own.
+    #[serde(default)]
+    pub order: Vec<usize>,
+    #[serde(default)]
+    pub relabel: Vec<usize>,
 }
 
 /// What a run exported under `--prep int` carries besides its model inputs: the raw

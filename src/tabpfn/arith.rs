@@ -116,6 +116,11 @@ impl<'a> Arith<'a> {
                 "heads do not split the lanes".into(),
             ));
         }
+        // Under hidden weights, the declared widths must bound every rescale below
+        // the field (M10a).
+        if params.hidden.is_some() {
+            super::hidden::bounds(params)?;
+        }
         let mut b = Builder::new(policy, limb_bits);
         b.scope("proof: tables", "tables");
         if exp {
@@ -127,6 +132,16 @@ impl<'a> Arith<'a> {
         b.table(lnpow_table()?)?;
         b.table(lnrem_table(params))?;
         Ok(Self { params, b })
+    }
+
+    /// The embedding's addition `embed`, range-checked to its clamp when hidden
+    /// weights declare column embeddings wider than its other terms (M10a).
+    pub fn embed_checked(&mut self, embed: Id) -> Result<Id> {
+        if super::hidden::restores_embed(self.params)? {
+            let bits = self.clamp(super::hidden::EMBED_ADD)?;
+            self.b.range_check(embed, bits, true)?;
+        }
+        Ok(embed)
     }
 
     pub fn clamp(&self, key: &str) -> Result<u32> {

@@ -135,7 +135,24 @@ impl<P: Pcs<F, EF>> Known<P> {
     /// One commitment to named tensors, each zero off its real positions.
     pub fn commit(pcs: &P, tensors: &[(&str, &Tensor<F>)]) -> crate::pcs::Result<Self> {
         let members: Vec<(&Tensor<F>, bool)> = tensors.iter().map(|&(_, t)| (t, true)).collect();
-        let (commitment, data) = pcs.commit(&members)?;
+        Self::named(tensors, pcs.commit(&members)?)
+    }
+
+    /// `commit` under the domain tag `tag` (`Pcs::commit_tagged`), for a commitment
+    /// made once and remade by the provers which open it.
+    pub fn commit_tagged(
+        pcs: &P,
+        tag: &str,
+        tensors: &[(&str, &Tensor<F>)],
+    ) -> crate::pcs::Result<Self> {
+        let members: Vec<(&Tensor<F>, bool)> = tensors.iter().map(|&(_, t)| (t, true)).collect();
+        Self::named(tensors, pcs.commit_tagged(tag, &members)?)
+    }
+
+    fn named(
+        tensors: &[(&str, &Tensor<F>)],
+        (commitment, data): (P::Commitment, P::ProverData),
+    ) -> crate::pcs::Result<Self> {
         Ok(Self {
             committed: Committed {
                 commitment,
