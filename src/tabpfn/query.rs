@@ -54,6 +54,8 @@ impl QueryDims {
 pub struct QueryGraph<'a> {
     a: Arith<'a>,
     dims: QueryDims,
+    /// Whether the row's model inputs are derived from its raw row (M9).
+    raw: bool,
 }
 
 /// The tokens of a query: the columns, renamed or not.
@@ -254,16 +256,23 @@ impl<'a> QueryGraph<'a> {
             .ok_or_else(|| TabpfnError::Statement("no layer embed.target".into()))?
             .weight
             .shape[1];
+        let (features, targets) = if self.raw {
+            super::prep::query_inputs(&mut self.a.b, self.a.params, self.dims)?
+        } else {
+            let b = &mut self.a.b;
+            b.scope("proof: input", "input");
+            let features = b.input(
+                "in.features",
+                &Arith::layout(&[("column", c), ("feature", fpg)])?,
+            )?;
+            let targets = b.input(
+                "in.targets",
+                &Arith::layout(&[("column", c), ("target", n_target)])?,
+            )?;
+            (features, targets)
+        };
         let b = &mut self.a.b;
         b.scope("proof: input", "input");
-        let features = b.input(
-            "in.features",
-            &Arith::layout(&[("column", c), ("feature", fpg)])?,
-        )?;
-        let targets = b.input(
-            "in.targets",
-            &Arith::layout(&[("column", c), ("target", n_target)])?,
-        )?;
         let onehot = b.input("in.target_row", &Arith::layout(&[("column", c)])?)?;
         let select = b.input(
             "in.columns",
@@ -320,6 +329,19 @@ impl<'a> QueryGraph<'a> {
         limb_bits: u32,
         grouping: Grouping,
     ) -> Result<Graph> {
+        Self::build_from(params, dims, false, policy, limb_bits, grouping)
+    }
+
+    /// The graph of a query whose model inputs are derived from its public raw row and
+    /// the statistics under `com_S`, or are public themselves.
+    pub fn build_from(
+        params: &'a Params,
+        dims: QueryDims,
+        raw: bool,
+        policy: CommitPolicy,
+        limb_bits: u32,
+        grouping: Grouping,
+    ) -> Result<Graph> {
         let arch = &params.arch;
         if dims.g == 0 || dims.g > arch.max_groups {
             return Err(TabpfnError::Statement(format!("dimensions {dims:?}")));
@@ -327,6 +349,7 @@ impl<'a> QueryGraph<'a> {
         let mut q = Self {
             a: Arith::new(params, policy, limb_bits, (true, true))?,
             dims,
+            raw,
         };
         let c = dims.columns();
         let mut x = q.embed()?;

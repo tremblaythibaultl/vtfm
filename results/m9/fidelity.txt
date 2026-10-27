@@ -1,0 +1,8 @@
+zktfm_v2_intprep: 216 runs
+| N | Test rows | Agreement, fixed-point preprocessing | Agreement, float preprocessing | Predictions changed |
+|---|---|---|---|---|
+| 128 | 27,459 | 99.956% (12) | 99.953% (13) | 3 |
+| 256 | 27,459 | 99.964% (10) | 99.956% (12) | 8 |
+| 512 | 27,459 | 99.967% (9) | 99.960% (11) | 6 |
+| 1024 | 27,459 | 99.967% (9) | 99.967% (9) | 4 |
+| all | 109,836 | 99.964% (40) | 99.959% (45) | 21 |

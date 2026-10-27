@@ -362,6 +362,35 @@ pub struct Dims {
     pub L: usize,
 }
 
+/// The schema of the raw rows and the constants of the fixed-point preprocessing
+/// which produced a run's model inputs (`qtab.intprep`, M9).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct PrepMeta {
+    /// The exponent of the raw grid of each feature.
+    pub exponents: Vec<i64>,
+    pub raw_bits: u32,
+    pub sigma_bits: u32,
+    pub div_shift: u32,
+}
+
+/// What a run exported under `--prep int` carries besides its model inputs: the raw
+/// rows on their grid, `(rows, G, 2)` with the indicator codes, the training labels
+/// and the statistics of the training rows, `(G, 2)` per slot.
+#[derive(Clone, Debug)]
+pub struct Prep {
+    pub meta: PrepMeta,
+    pub train_values: IntTensor,
+    pub train_codes: IntTensor,
+    pub labels: IntTensor,
+    pub test_values: IntTensor,
+    pub test_codes: IntTensor,
+    pub impute: IntTensor,
+    pub mean: IntTensor,
+    pub squares: IntTensor,
+    pub divisor: IntTensor,
+    pub test_target: i64,
+}
+
 /// One traced operation: site key, shape and SHA-256 of the integer output.
 #[derive(Clone, Debug, Deserialize)]
 pub struct TraceEntry(pub String, pub Vec<usize>, pub String);
@@ -387,6 +416,8 @@ pub struct Run {
     pub trace_b: Vec<TraceEntry>,
     /// The traced tensors, keyed `trace_<phase>/<index>/<site:op>`, when exported.
     pub trace_tensors: BTreeMap<String, IntTensor>,
+    /// The raw rows and the statistics, when the model inputs come from them.
+    pub prep: Option<Prep>,
 }
 
 impl Run {
@@ -404,6 +435,22 @@ impl Run {
                 cache_values.push(take(&mut tensors, &format!("cache/values/{i}"))?);
             }
         }
+        let prep = match file.meta.get("prep") {
+            None => None,
+            Some(_) => Some(Prep {
+                meta: file.json("prep")?,
+                train_values: take(&mut tensors, "raw/train/values")?,
+                train_codes: take(&mut tensors, "raw/train/codes")?,
+                labels: take(&mut tensors, "raw/train/labels")?,
+                test_values: take(&mut tensors, "raw/test/values")?,
+                test_codes: take(&mut tensors, "raw/test/codes")?,
+                impute: take(&mut tensors, "prep/impute")?,
+                mean: take(&mut tensors, "prep/mean")?,
+                squares: take(&mut tensors, "prep/squares")?,
+                divisor: take(&mut tensors, "prep/divisor")?,
+                test_target: take(&mut tensors, "prep/test_target")?.data[0],
+            }),
+        };
         let run = Self {
             name: file.string("run")?.to_string(),
             config_hash: file.string("config_hash")?.to_string(),
@@ -420,6 +467,7 @@ impl Run {
             trace_a: file.json("trace_a")?,
             trace_b: file.json("trace_b")?,
             trace_tensors: tensors,
+            prep,
             dims,
         };
         run.check_shapes()?;
@@ -445,6 +493,28 @@ impl Run {
         expect("y_test", &self.y_test.shape, &[d.M])?;
         if d.C != d.G + 1 {
             return Err(ExportError::Invalid(format!("C = {} but G = {}", d.C, d.G)));
+        }
+        if let Some(p) = &self.prep {
+            expect("raw train values", &p.train_values.shape, &[d.N, d.G, 2])?;
+            expect("raw train codes", &p.train_codes.shape, &[d.N, d.G, 2])?;
+            expect("labels", &p.labels.shape, &[d.N])?;
+            expect("raw test values", &p.test_values.shape, &[d.M, d.G, 2])?;
+            expect("raw test codes", &p.test_codes.shape, &[d.M, d.G, 2])?;
+            for (name, t) in [
+                ("impute", &p.impute),
+                ("mean", &p.mean),
+                ("squares", &p.squares),
+                ("divisor", &p.divisor),
+            ] {
+                expect(name, &t.shape, &[d.G, 2])?;
+            }
+            if p.meta.exponents.len().div_ceil(2) != d.G {
+                return Err(ExportError::Invalid(format!(
+                    "{} raw features for {} groups",
+                    p.meta.exponents.len(),
+                    d.G
+                )));
+            }
         }
         if let Some(stray) = self
             .trace_tensors
@@ -545,6 +615,16 @@ pub fn export_dir_v2() -> PathBuf {
         return dir.into();
     }
     default_export_dir().join("v2")
+}
+
+/// The directory of the v2 exports whose model inputs come from the fixed-point
+/// preprocessing, with their raw rows (M9): `$ZKTFM_EXPORT_DIR_V2P`, else the `v2p`
+/// subdirectory of the default export directory.
+pub fn export_dir_v2p() -> PathBuf {
+    if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR_V2P") {
+        return dir.into();
+    }
+    default_export_dir().join("v2p")
 }
 
 /// The run files of an export directory, `run_<name>.safetensors`, as `(name, path)`

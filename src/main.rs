@@ -25,6 +25,7 @@ use zktfm::sumcheck::{Claim, new_transcript};
 use zktfm::tabpfn::chunk::{Chunk, Cut, plan as offline_plan};
 use zktfm::tabpfn::chunk_advice::train_dims;
 use zktfm::tabpfn::offline::{self, Offline, TrustedTraining};
+use zktfm::tabpfn::prep;
 use zktfm::tabpfn::{self, Settings};
 
 #[derive(Parser)]
@@ -152,6 +153,25 @@ enum Command {
         /// `com_W` and `com_KV` once for all of them.
         #[arg(long, default_value_t = 1)]
         batch: usize,
+        /// Prove the rows from their raw rows (M9), against the statistics of the
+        /// training set under `com_S`; the run must carry its raw rows (the v2p
+        /// exports).
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Prove and verify the preprocessing of a run (M9): that the model inputs of its
+    /// training rows (`com_X`) and its statistics (`com_S`) are those of its raw rows
+    /// and labels (`com_R`); print the times, sizes and costs.
+    ProvePrep {
+        /// The export directory (default: the v2p exports).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The run, e.g. `cmc_s0_N128`.
+        #[arg(long)]
+        run: String,
+        /// The commitment: `whir` or `trivial`.
+        #[arg(long, default_value = "whir")]
+        pcs: String,
     },
     /// Prove phase A of a run, `KV = PhaseA(W, X)`, under a cut: commit to the
     /// training rows (`com_X`), run the model once for the cache and the boundaries,
@@ -260,13 +280,18 @@ fn main() -> anyhow::Result<()> {
             pcs,
             cache_openings,
             batch,
+            raw,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
                 limb_bits,
                 grouping: parse_grouping(&grouping)?,
             };
-            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
+            let dir = dir.unwrap_or_else(if raw {
+                zktfm::model::export::export_dir_v2p
+            } else {
+                zktfm::model::export::export_dir_v2
+            });
             with_pcs!(pcs, |p| prove_online(
                 p,
                 dir,
@@ -274,8 +299,13 @@ fn main() -> anyhow::Result<()> {
                 row..row + batch,
                 &settings,
                 csv,
-                &cache_openings
+                &cache_openings,
+                raw
             ))
+        }
+        Command::ProvePrep { dir, run, pcs } => {
+            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2p);
+            with_pcs!(pcs, |p| prove_prep(p, dir, &run))
         }
         Command::ProveOffline {
             dir,
@@ -383,6 +413,7 @@ fn commit_params<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, out: Option<PathBuf>) -> 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prove_online<P: Pcs<F, EF>>(
     pcs: &P,
     dir: PathBuf,
@@ -391,6 +422,7 @@ fn prove_online<P: Pcs<F, EF>>(
     settings: &Settings,
     csv: Option<PathBuf>,
     cache_openings: &[usize],
+    raw: bool,
 ) -> anyhow::Result<()> {
     let params = Params::load(&dir.join("params.safetensors"))?;
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
@@ -405,15 +437,42 @@ fn prove_online<P: Pcs<F, EF>>(
     let mut tp = new_transcript(b"zktfm-query");
     let (row, batch) = (rows.start, rows.len());
     let rows: Vec<usize> = rows.collect();
-    let (queries, proof, report) = tabpfn::prove_rows(
-        pcs, &params, &com_w, &com_kv, &run, &rows, settings, &mut tp,
-    )?;
+    // A benchmark shortcut: com_S is committed from the export's statistics, without
+    // the preprocessing proof which a verifier of the training set would require
+    // (`prove-prep`); the query's proof is the same either way.
+    let stats = if raw {
+        let schema = prep::Schema::of_run(&params, &run)?;
+        let dims = tabpfn::QueryDims {
+            n: run.dims.N,
+            g: run.dims.G,
+        };
+        let com_s = prep::commit_stats(pcs, &schema, dims, &prep::Stats::of_run(&run)?)?;
+        Some((com_s, schema))
+    } else {
+        None
+    };
+    let (queries, proof, report) = match &stats {
+        Some((com_s, _)) => tabpfn::prove_raw_rows(
+            pcs, &params, &com_w, &com_kv, com_s, &run, &rows, settings, &mut tp,
+        )?,
+        None => tabpfn::prove_rows(
+            pcs, &params, &com_w, &com_kv, &run, &rows, settings, &mut tp,
+        )?,
+    };
     let trusted = tabpfn::Trusted::of(&com_w, &com_kv)?;
     let start = Instant::now();
     let mut tv = new_transcript(b"zktfm-query");
-    tabpfn::verify_rows(pcs, &params, &trusted, &queries, settings, &proof, &mut tv)?;
+    match &stats {
+        Some((com_s, schema)) => {
+            let s = prep::TrustedStats::of(com_s, schema.clone());
+            tabpfn::verify_raw_rows(
+                pcs, &params, &trusted, &s, &queries, settings, &proof, &mut tv,
+            )?
+        }
+        None => tabpfn::verify_rows(pcs, &params, &trusted, &queries, settings, &proof, &mut tv)?,
+    }
     let verifier = start.elapsed().as_secs_f64();
-    let graph = tabpfn::graph(&params, queries[0].dims, settings)?;
+    let graph = tabpfn::graph_from(&params, queries[0].dims, raw, settings)?;
     let pairs: usize = batch
         * graph
             .sites
@@ -429,8 +488,9 @@ fn prove_online<P: Pcs<F, EF>>(
         format!("rows {row} to {} in one proof", row + batch - 1)
     };
     println!(
-        "query under {}: {name} {rows_name}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        "query under {}: {name} {rows_name}{}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
         pcs.name(),
+        if raw { " from its raw row" } else { "" },
         run.dims.N,
         run.dims.G,
         run.dims.C,
@@ -486,6 +546,59 @@ fn prove_online<P: Pcs<F, EF>>(
     for &k in cache_openings {
         open_cache(pcs, &com_kv, &cache, k)?;
     }
+    Ok(())
+}
+
+/// The preprocessing proof of a run: commit to its raw rows, then prove and verify.
+fn prove_prep<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, name: &str) -> anyhow::Result<()> {
+    let params = Params::load(&dir.join("params.safetensors"))?;
+    let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
+    run.check_against(&params)?;
+    let settings = Settings::default();
+    let start = Instant::now();
+    let com_r = prep::commit_raw(pcs, &params, &run)?;
+    let commit_r = start.elapsed().as_secs_f64();
+    let (proof, com, report) = prep::prove(pcs, &params, &com_r, &run, &settings)?;
+    let schema = prep::Schema::of_run(&params, &run)?;
+    let dims = tabpfn::QueryDims {
+        n: run.dims.N,
+        g: run.dims.G,
+    };
+    let trusted = prep::TrustedRaw::of(&com_r, dims, schema);
+    let start = Instant::now();
+    let accepted = prep::verify(pcs, &params, &trusted, &settings, &proof)?;
+    let verifier = start.elapsed().as_secs_f64();
+    anyhow::ensure!(accepted.com_x_digest == com.com_x.digest());
+    let size = prep::proof_size(pcs, &proof);
+    let prover = report.prove.as_secs_f64();
+    println!(
+        "preprocessing under {}: {name}, N = {}, G = {}, {} features, {} nodes, {} committed entries",
+        pcs.name(),
+        run.dims.N,
+        run.dims.G,
+        trusted.schema.features(),
+        report.nodes,
+        report.committed_entries
+    );
+    println!(
+        "time: com_R {commit_r:.3} s once; graph {:.3} s, com_X and com_S {:.3} s, witness {:.3} s, prover {prover:.3} s, verifier {verifier:.3} s",
+        report.graph.as_secs_f64(),
+        report.commit.as_secs_f64(),
+        report.complete.as_secs_f64()
+    );
+    println!(
+        "proof: {} steps, messages {} B, commitments {} B, openings {} B, total {} B",
+        proof.proof.steps.len(),
+        size.messages,
+        size.commitments,
+        size.openings,
+        size.total()
+    );
+    if let Some(mb) = peak_rss_mb() {
+        println!("peak RSS {mb:.0} MB");
+    }
+    print_commitment_share(&report.sheet, prover);
+    print_sheet("prover, node type", &report.sheet.by_kind());
     Ok(())
 }
 

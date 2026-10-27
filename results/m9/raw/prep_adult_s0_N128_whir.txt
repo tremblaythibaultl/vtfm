@@ -1,0 +1,36 @@
+preprocessing under whir: adult_s0_N128, N = 128, G = 7, 14 features, 96 nodes, 1591322 committed entries
+time: com_R 0.002 s once; graph 0.001 s, com_X and com_S 0.001 s, witness 0.002 s, prover 0.625 s, verifier 0.019 s
+proof: 73 steps, messages 63328 B, commitments 96 B, openings 381721 B, total 445145 B
+commitment: commit 0.151 s, open 0.397 s, 87.7% of the prover
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                   0.0017        14466          0          0          0            0          0      0.3%
+commit                  0.1512            0          0    1591322          0            0          0     24.2%
+evaluate                0.0015            0          0          0          0            0          0      0.2%
+hadamard                0.0010        12882          0          0          0            0      11336      0.2%
+limbs                   0.0001            0          0          0          0            0          0      0.0%
+linear                  0.0000            0          0          0          0            0          0      0.0%
+lookup                  0.0013         2047          0          0       1792        12816          0      0.2%
+multiplicity            0.0008            0          0          0          0            0          0      0.1%
+open                    0.3967            0          0          0          0            0          0     63.4%
+range                   0.0035        14617          0          0          0            0          0      0.6%
+table                   0.0667      1574380          0          0          0            0          0     10.7%
+zerocheck               0.0010        11172          0          0          0            0          0      0.2%
+        0.67 real         4.25 user         0.25 sys
+           509689856  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               31486  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   2  voluntary context switches
+               16931  involuntary context switches
+         55256002376  instructions retired
+         14485038857  cycles elapsed
+           505938712  peak memory footprint

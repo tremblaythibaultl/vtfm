@@ -34,8 +34,8 @@ tests keep passing.
 | M6 | done on the M3 | `a2da655` | `offline.md` | `tabpfn` offline: com_X with its in-proof input clamps, the phase A graph from the shared relations, the cuts by block, by column and none, the statement digest of the boundaries, the cache pinned to com_KV, `prove-offline`, the full run at N = 1024 and F = 30 cut by blocks on the laptop; the cluster run is deferred to M8 |
 | M7 | done | `59986b9` | `whir.md` | `pcs::whir` over `p3-whir`, the default: groups of tensors, real positions committed as aligned power-of-two boxes, stacks of at most 2²⁴ each batched to one claim and opened once, unique decoding with grinding, com_W in two views with a consistency proof, LogUp grinding, public inputs evaluated by the verifier |
 | M8 | done, cluster runs on the M7 code | `b608741` | `m8.md` | the grids of a query and a chunk under WHIR and trivial on Rorqual, the whole one-time phase under the three cuts at every N, the settings and the thread count, the constants of the cost model and its crossover N, the decisions of Table 1c; the sites of a LogUp instance stacked into trees of 2²², the claims on committed leaves sent to the opening unbatched, proofs of a query divided by 2.1 to 2.4; several queries in one proof, `prove-online --batch k` |
-| M9 | next | | | |
-| M10 | not started | | | |
+| M9 | done | (see the log) | `m9.md` | the fixed-point preprocessing `qtab.intprep` at 99.964% on 216 runs (99.959% for the float preprocessing); `com_R` of the raw training rows and `com_S` of the statistics, a preprocessing proof that `com_X` and `com_S` are functions of `com_R` before the unchanged chunks of M6, labels proven class codes with every class present, N ≤ 4096 enforced; queries from the raw row, `prove-online --raw`, `prove-prep`, exports in `exports/v2p` |
+| M10 | next | | | |
 
 *Repositories.* Two sibling directories. `../quantization_experiments` is the Python
 simulation: the package `qtab` (reference forward pass, fake quantization, strict
@@ -55,17 +55,18 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Task | Command |
 |---|---|
 | Evaluate a configuration on the 216 runs | `PYTHONPATH=. .venv/bin/python scripts/run_experiment.py configs/<name>.yaml --device cpu --shard i/n --save-rows`, one process per shard, then `scripts/merge_parts.py <name>`; about 20 minutes per configuration in 4 shards of 2 threads on the M3, or `cluster/run_experiment.sbatch` on Rorqual |
-| Export parameters and witnesses | `PYTHONPATH=. .venv/bin/python scripts/export_zktfm.py --config zktfm-v2 --out exports/v2 --small --full-trace --run cmc:0:128 ...` |
+| Export parameters and witnesses | `PYTHONPATH=. .venv/bin/python scripts/export_zktfm.py --config zktfm-v2 --out exports/v2 --small --full-trace --run cmc:0:128 ...`; with the raw rows and the statistics of M9, `--prep int --out exports/v2p` |
+| Prove the preprocessing, then queries from the raw row | `cargo run --release -- prove-prep --run PhishingWebsites_s0_N1024` and `cargo run --release -- prove-online --run cmc_s0_N128 --raw`, on the exports of `ZKTFM_EXPORT_DIR_V2P`, by default `v2p` |
 | Cost a configuration under an arithmetisation | `qtab.cost.phase_a_builder(config, N, G, widths=w, arith="deferred-64")`, as `scripts/field_choice.py` does |
-| Rust unit tests and the small case, the inner loop | `cargo test`, about 2 minutes at M8, to be kept under 3 (see the test budget below) |
-| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 18 minutes at M8, run once per milestone before the commit |
+| Rust unit tests and the small case, the inner loop | `cargo test`, about 2 minutes at M9, to be kept under 3 (see the test budget below) |
+| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 20 minutes at M9, run once per milestone before the commit |
 | The large tests of one module | `cargo test --release --test <module> -- --ignored` |
 | Every exported run against its trace, with the widths | `cargo run --release -- check-model [--dir ../quantization_experiments/exports/v2] [--widths widths.csv]` |
 | Sumcheck benchmarks | `cargo run --release -- bench [--sizes 20,23,26] [--only zerocheck,matmul] [--csv bench.csv]`; `sbatch scripts/bench_rorqual.sbatch` on a node |
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 
 *Reading list.* Before a milestone, read this plan, then the note of every milestone
-before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`, `offline.md`, `whir.md`, `m8.md`), then the quantization notes it
+before it (`semantics.md`, `model.md`, `sumcheck.md`, `logup.md`, `gkr.md`, `tabpfn.md`, `offline.md`, `whir.md`, `m8.md`, `m9.md`), then the quantization notes it
 cites: `fixed_point.md` for the integer semantics, `two_phase.md` for the split and
 the cache, `cost_model.md` for the counts and the two cost models, `field_choice.md`
 for the deferred arithmetisation and the field. Each note ends with a paragraph on
@@ -138,6 +139,17 @@ advice as it can. On a node a query alone takes 3.4 to 6.7 s, and a batch of 8 t
 the merging of the zero-checks of one layout, and a serialised proof with a `verify`
 subcommand are not done.
 
+*What M9 leaves to M10*, restated from `m9.md`. A query starts from its raw row, at
+about 1.5% of its proof and within the noise of its prover, and the one-time phase
+starts from the raw training rows, at under a second and 0.6 MB more. L1 to L3 of
+`sanity.md`, Table 5 (column selection, order, ordinal recoding) stay outside the
+statement. N is at most 4096, below the 10,000 rows TabPFN v2 accepts: larger N needs
+a coarser grid of the schema, a change of semantics, not wider checks. The schema
+reveals each feature's standard deviation to within a factor of 2, and `com_S` is
+bound but not hidden; under zero-knowledge the exponents are fixed per dataset and
+`com_S` is masked like `com_KV`. The preprocessing proof pays its own range tables
+of 2^19 and 2^20 rows, which merging it into the chunk of block 0 would avoid.
+
 *Measured so far.* Table 0c gives the constants which exist, for the cost model of
 Section 8 and for sizing the next milestones.
 
@@ -180,6 +192,8 @@ Rorqual CPU node with 192 threads.**
 | Crossover N, phase A / phase B, F = 10 and 30: before the deferral at unit constants; deferred at unit constants; deferred at the fitted constants with the commitment | | 146 and 134 / 523 and 248; 320 and 298 / 967 and 433; 318 and 299 / 752 and 390 | `m8.md`, Table 9 |
 | Query after the M8 code items, alone / per query in a batch of 8, prover / verifier / proof | one run each: 5.9 to 10.9 s / 0.21 to 0.25 s / 1.8 to 2.0 MB; 2.9 s / 0.22 s / 0.93 MB at N = 128 | 3.4 to 6.7 s / 0.37 to 0.46 s / 1.8 to 2.0 MB; 2.0 to 4.2 s / 0.29 to 0.36 s / 0.93 to 1.05 MB, at 16 threads | `m8.md`, Tables 10, 11 and 14 |
 | Block chunk at N = 1024 and F = 30 after the M8 code items | | 80 to 82 s / 0.82 s / 17.95 MB / 58 GB, at 32 threads | `m8.md`, Table 14 |
+| Query from the raw row against from the model inputs, WHIR | proof +20 to 29 KB (1.1 to 1.7%), one more opening, 208 to 416 more committed entries, prover within single-run noise | | `m9.md`, Table 4 |
+| Preprocessing proof, WHIR, prover / verifier / proof / peak | 0.58 to 0.66 s / 19 to 25 ms / 445 to 597 KB / 0.5 to 0.7 GB, N = 128 to 1024 | | `m9.md`, Table 5 |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
 editing, run `git status` and leave alone every file modified by someone else; do
@@ -359,10 +373,15 @@ predicted class is the argmax of the logits, which the verifier computes itself.
 class probabilities, which need an output softmax, are not part of the statement in
 the first version.
 
-Two things are deliberately left outside the statement at first. The float
-preprocessing stays outside, as in the simulation: the statement starts at the
-integers fed to the first linear layer, and the statistics which produce them are
-not committed. Section 7 brings them in at milestone M9. Zero-knowledge is not a
+Two things were deliberately left outside the statement at first. The float
+preprocessing stayed outside until M9, as in the simulation. Since M9 it is in, in
+fixed point (`m9.md`): a query's public input is its raw row on the public grid of
+the schema, the one-time phase commits to the raw training rows as `com_R`, and a
+preprocessing proof shows that the model inputs `com_X` and the statistics `com_S`
+are functions of `com_R`; a query derives its model inputs from its raw row and
+`com_S`. The selection, order and ordinal recoding of the columns which the library
+does first (L1 to L3 of `sanity.md`, Table 5) stay outside, and N is at most 4096.
+Zero-knowledge is not a
 goal of the first version: the proof is a proof of correct computation, and nothing
 in it hides the training set or the weights. The choice of commitment keeps the door open, see
 Section 3.5.
@@ -1254,6 +1273,14 @@ per-feature statistics and the per-query phase derives the model inputs from the
 test row, the statistics and the target code. Accepted when the statement of a query
 starts from the raw row.
 
+*Outcome.* Done (`m9.md`). The fixed-point preprocessing agrees with float on 99.964%
+of the 109,836 test predictions of the 216 runs, against 99.959% for the float
+preprocessing, and its model inputs differ from float-then-round in 0.13% of the cells,
+by one unit (Tables 2 and 3). The labels are proven class codes with every class
+present, and N ≤ 4096 is enforced, past which the grid would have to be coarser. A
+query from its raw row costs 1.1 to 1.7% more proof and one more opening (Table 4),
+and the preprocessing proof under a second and 0.6 MB at N = 1024 (Table 5).
+
 **M10. Zero-knowledge, hidden weights, ensembling, write-up (5 weeks).** The hiding
 WHIR and the masked sumchecks of `p3-sumcheck` make the proofs hide the training
 set and the cache, the privacy goal when the weights are public. As an option,
@@ -1270,7 +1297,10 @@ N = 128 verify against a published com_W digest and its setup proofs; the
 soundness tests of M5 to M8 pass under the option, and new ones reject a committed
 parameter outside its width, a table commitment other than the recomputed one and
 two views which disagree; and the note measures the cost of hiding against
-Tables 1 and 3 of `m8.md`. The ensemble of K members which differ by permutations is K caches and K query proofs.
+Tables 1 and 3 of `m8.md`. With hidden training data, `com_S` is opened under the
+masks like `com_KV`, and the exponents of the schema are fixed per dataset rather
+than fitted on the training rows, which they would otherwise reveal to within a
+factor of 2. The ensemble of K members which differ by permutations is K caches and K query proofs.
 The final note gathers the prover times, memories, proof sizes and verifier times
 of both phases against N and F, and positions them against zkLLM and zkGPT with the
 caveats of `zkllm.md` and `zkgpt_report.md`.
@@ -1341,8 +1371,9 @@ unclamped sites rest on the widths of the parameters, which become a proven clai
 of the setup rather than a fact the verifier checks (Section 2). If the declared
 widths give bounds above the field at some site, that site needs its range check
 back under hidden weights, and the cost of a query or a chunk rises with it
-(estimate: at most the share of the range checks in Table 6 of `m8.md`). Until M9, a proof says
-that the logits follow from committed model inputs, not from raw rows.
+(estimate: at most the share of the range checks in Table 6 of `m8.md`). Since M9, a proof says
+that the logits follow from the raw rows, after the column selection, order and
+recoding of the library (L1 to L3), which stay outside.
 
 ## 10. Decisions to take now
 
@@ -1361,7 +1392,8 @@ We recommend the following, which the milestones above assume:
    development default and the single sweep measured on a cluster node;
 6. A trivial commitment until M7, WHIR after, zero-knowledge at M10, with hidden
    weights as an option and public weights the default;
-7. The float preprocessing outside the statement until M9;
+7. The float preprocessing outside the statement until M9, then in it in fixed point,
+   L1 to L3 outside and N at most 4096;
 8. The decisions of Table 1c are not taken now: each is a parameter with the default
    of the table, measured at M5 to M7 and decided at M8.
 

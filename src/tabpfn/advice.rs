@@ -150,6 +150,8 @@ pub(super) struct Advice<'a> {
     pub policy: &'a CommitPolicy,
     pub trace: Capture,
     pub out: BTreeMap<String, (Vec<&'static str>, IntTensor)>,
+    /// Advice already under its layout, e.g. that of the preprocessing.
+    pub fields: BTreeMap<String, Tensor<F>>,
 }
 
 impl<'a> Advice<'a> {
@@ -159,7 +161,12 @@ impl<'a> Advice<'a> {
             policy,
             trace,
             out: BTreeMap::new(),
+            fields: BTreeMap::new(),
         }
+    }
+
+    pub fn put_field(&mut self, name: &str, t: Tensor<F>) {
+        self.fields.insert(name.to_string(), t);
     }
 
     pub fn put(&mut self, name: &str, axes: &[&'static str], t: IntTensor) {
@@ -444,10 +451,28 @@ pub fn row_witness(
     }
     let mut adv = Advice::new(params, policy, trace);
 
-    // The public inputs, as the verifier builds them.
-    let inputs = public_inputs(params, &Query::of_run(params, run, row)?)?;
-    let feat = inputs["in.features"].to_int()?;
-    let tgt = inputs["in.targets"].to_int()?;
+    // The public inputs, as the verifier builds them, and the model inputs, which
+    // are among them unless the graph derives them from the raw row (M9).
+    let raw = graph.id("in.raw").is_some();
+    let model = public_inputs(params, &Query::of_run(params, run, row)?)?;
+    let feat = model["in.features"].to_int()?;
+    let tgt = model["in.targets"].to_int()?;
+    let (inputs, stats) = if raw {
+        let stats = super::prep::Stats::of_run(run)?;
+        let query = Query::raw_of_run(params, run, row)?;
+        let w = super::prep::query_advice(
+            params,
+            &stats,
+            query.raw.as_ref().expect("a raw query"),
+            &run.test_features.select(0, row),
+        )?;
+        for (name, t) in w.values {
+            adv.put_field(&name, t);
+        }
+        (public_inputs(params, &query)?, Some(stats))
+    } else {
+        (model, None)
+    };
 
     // The embedding.
     let xf_model = adv.trace.one("embed.features:linear")?;
@@ -666,7 +691,8 @@ pub fn row_witness(
         &[0],
     )?;
 
-    // Every advice, input, parameter and the cache, under the graph's layouts.
+    // Every advice, input, parameter, the cache and the statistics, under the
+    // graph's layouts.
     let mut w = adv.witness()?;
     for (name, t) in inputs {
         w.insert(&name, t);
@@ -676,6 +702,12 @@ pub fn row_witness(
         "cache".to_string(),
         cache_tensor(&run.cache_keys, &run.cache_values, c)?,
     );
+    if let Some(stats) = stats {
+        setup.insert("stats".to_string(), stats.tensor()?);
+    }
+    for (name, t) in std::mem::take(&mut adv.fields) {
+        w.insert(&name, t);
+    }
     fill_committed(graph, &mut w, setup)?;
     Ok((w, logits))
 }

@@ -9,6 +9,9 @@ for them in `$ZKTFM_EXPORT_DIR`, by default `../quantization_experiments/exports
 The v2 exports (`export_zktfm.py --config zktfm-v2 --out exports/v2`, the deferred
 semantics of `docs/plan.md`, Section 3.8) are looked for in `$ZKTFM_EXPORT_DIR_V2`,
 by default the `v2` subdirectory of the above; the tests run on both when present.
+The v2 exports of M9, whose model inputs come from the fixed-point preprocessing and
+which carry their raw rows (`export_zktfm.py --config zktfm-v2 --prep int --out
+exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
 
     cargo test                               # unit tests and the small case against its trace
     cargo test --release -- --ignored        # the six evaluation runs against their traces
@@ -38,6 +41,10 @@ by default the `v2` subdirectory of the above; the tests run on both when presen
     cargo test --release --lib pcs::whir -- --ignored   # WHIR's cost against its tables
     cargo run --release -- prove-online --run cmc_s0_N128 --batch 4   # four rows in one proof
     bash scripts/m8/submit.sh                # the M8 jobs on Rorqual, outputs in m8/
+    cargo run --release -- prove-online --run cmc_s0_N128 --raw   # from the raw row (v2p exports, M9)
+    cargo run --release -- prove-prep --run PhishingWebsites_s0_N1024   # the preprocessing proof (M9)
+    bash scripts/m9/laptop.sh                # the measurements of docs/m9.md, in results/m9/raw
+    bash scripts/m9/fidelity.sh              # the fidelity run of M9 on Rorqual
     python3 scripts/m8/summarise.py          # the tables of docs/m8.md from results/m8
     (cd ../quantization_experiments && PYTHONPATH=. .venv/bin/python ../zktfm/scripts/m8/fit.py)
     sbatch --array=0-24 scripts/prove_offline_rorqual.sbatch   # phase A at N = 1024 on Rorqual

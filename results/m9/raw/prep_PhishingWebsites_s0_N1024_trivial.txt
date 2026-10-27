@@ -1,0 +1,36 @@
+preprocessing under trivial: PhishingWebsites_s0_N1024, N = 1024, G = 15, 30 features, 95 nodes, 1840826 committed entries
+time: com_R 0.002 s once; graph 0.000 s, com_X and com_S 0.001 s, witness 0.009 s, prover 0.135 s, verifier 0.049 s
+proof: 72 steps, messages 80128 B, commitments 1312 B, openings 15800784 B, total 15882224 B
+commitment: commit 0.021 s, open 0.001 s, 16.1% of the prover
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                   0.0065       229634          0          0          0            0          0      4.6%
+commit                  0.0213            0          0    1840826          0            0          0     15.0%
+evaluate                0.0026            0          0          0          0            0          0      1.8%
+hadamard                0.0058       200866          0          0          0            0     188568      4.1%
+limbs                   0.0009            0          0          0          0            0          0      0.6%
+linear                  0.0003            0          0          0          0            0          0      0.2%
+lookup                  0.0043        32767          0          0      30720       215616          0      3.0%
+multiplicity            0.0068            0          0          0          0            0          0      4.8%
+open                    0.0005            0          0          0          0            0          0      0.4%
+range                   0.0165       229961          0          0          0            0          0     11.6%
+table                   0.0721      1576045          0          0          0            0          0     50.5%
+zerocheck               0.0051       170308          0          0          0            0          0      3.6%
+        0.23 real         0.75 user         0.33 sys
+           528596992  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               32551  page reclaims
+                   8  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+               27266  involuntary context switches
+         10829223544  instructions retired
+          3578654281  cycles elapsed
+           525009688  peak memory footprint
