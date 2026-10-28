@@ -20,7 +20,7 @@ use crate::sumcheck::Transcript;
 /// How the sites of a proof are grouped into instances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Grouping {
-    /// One instance per table, the default until M8.
+    /// One instance per table, the default.
     #[default]
     PerTable,
     /// One instance per table and site.

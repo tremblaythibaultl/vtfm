@@ -9,7 +9,6 @@
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field, PrimeCharacteristicRing};
 use p3_sumcheck::SumcheckData;
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
@@ -89,16 +88,6 @@ fn combination<F: Field>(shape: &ZeroCheckShape<F>, tensors: &[&Tensor<F>], x: u
         .zip(&shape.terms)
         .map(|(t, &(_, c))| t.evals()[x] * c)
         .sum()
-}
-
-/// `Σ_j c_j T_j` over the padded positions, for the tests.
-pub fn combine<F: Field>(shape: &ZeroCheckShape<F>, tensors: &[&Tensor<F>]) -> Result<Vec<F>> {
-    check_tensors(shape, tensors)?;
-    Ok((0..shape.layout.len())
-        .into_par_iter()
-        .with_min_len(1 << 10)
-        .map(|x| combination(shape, tensors, x))
-        .collect())
 }
 
 pub fn prove<F, EF, T>(
@@ -204,10 +193,21 @@ mod tests {
     use p3_field::PrimeCharacteristicRing;
     use rand::rngs::SmallRng;
     use rand::{RngExt, SeedableRng};
+    use rayon::prelude::*;
 
     use super::*;
     use crate::poly::{EF, F, embed};
     use crate::sumcheck::new_transcript;
+
+    /// `Σ_j c_j T_j` over the padded positions, for the tests.
+    fn combine<F: Field>(shape: &ZeroCheckShape<F>, tensors: &[&Tensor<F>]) -> Result<Vec<F>> {
+        check_tensors(shape, tensors)?;
+        Ok((0..shape.layout.len())
+            .into_par_iter()
+            .with_min_len(1 << 10)
+            .map(|x| combination(shape, tensors, x))
+            .collect())
+    }
 
     /// `acc = 2^s q + r` on a padded (5, 6) tensor: completeness, the naive check of
     /// the three claims, and the rejection of a mutated remainder and of a mutated

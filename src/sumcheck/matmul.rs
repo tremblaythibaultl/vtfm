@@ -18,7 +18,7 @@
 //! axis must precede the contraction axis in both operands. The output has axes
 //! (instance, free of `A`, free of `B`), under the caller's names. An instance count
 //! which is not a power of two is padded with zero instances, which the sum
-//! ignores; the grouping by powers of two of the plan is left to M4.
+//! ignores.
 
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field, PrimeCharacteristicRing};
@@ -135,20 +135,6 @@ impl MatmulShape {
             log_instance,
             log_contract: a_contract,
         })
-    }
-
-    /// Rounds of degree three, over the instance variables.
-    pub fn instance_rounds(&self) -> usize {
-        self.log_instance
-    }
-
-    /// Rounds of degree two, over the contraction variables.
-    pub fn contract_rounds(&self) -> usize {
-        self.log_contract
-    }
-
-    pub fn output(&self) -> &Layout {
-        &self.output
     }
 
     /// `(r_i, r_t, r_m)` from a point of the output.
@@ -270,8 +256,8 @@ where
     shape.check_operand(Side::A, a)?;
     shape.check_operand(Side::B, b)?;
     let (r_i, r_t, r_m) = shape.split(&claim.point)?;
-    let a_r = a.restrict(&[(shape.a_op.free.as_str(), r_t)])?;
-    let b_r = b.restrict(&[(shape.b_op.free.as_str(), r_m)])?;
+    let a_r = a.restrict(&shape.a_op.free, r_t)?;
+    let b_r = b.restrict(&shape.b_op.free, r_m)?;
     let li = shape.log_instance;
     let lk = shape.log_contract;
     let b_evals = if shape.b_op.instance.is_some() || li == 0 {
@@ -467,6 +453,18 @@ mod tests {
     use crate::model::IntTensor;
     use crate::poly::{EF, F};
     use crate::sumcheck::new_transcript;
+
+    impl MatmulShape {
+        /// Rounds of degree three, over the instance variables.
+        fn instance_rounds(&self) -> usize {
+            self.log_instance
+        }
+
+        /// Rounds of degree two, over the contraction variables.
+        fn contract_rounds(&self) -> usize {
+            self.log_contract
+        }
+    }
 
     fn ext(rng: &mut SmallRng) -> EF {
         EF::from_basis_coefficients_fn(|_| rng.random::<F>())

@@ -1,7 +1,8 @@
 //! Multilinear polynomial commitments (plan, Sections 3.5 and 6, item 4): one trait
 //! for the commitments to the parameters, the inputs and the advice of a proof, and
-//! its two implementations, the trivial commitment of `trivial`, a Merkle root over
-//! the values opened by sending the values, and WHIR (`whir`).
+//! its implementations: the trivial commitment of `trivial`, a Merkle root over the
+//! values opened by sending the values, WHIR (`whir`) and the hiding WHIR of
+//! `hiding`.
 //!
 //! A commitment is to a group of tensors, its members, each a multilinear polynomial
 //! over its padded layout, so that WHIR pays its fixed cost once per group rather
@@ -121,13 +122,6 @@ impl Stacks {
         [&gamma[k..], &gamma[..k]].concat()
     }
 
-    /// The physical point of a logical point.
-    pub fn physical_point<A: Copy>(&self, point: &[A]) -> Vec<A> {
-        let k = self.rotate;
-        let n = point.len();
-        [&point[n - k..], &point[..n - k]].concat()
-    }
-
     /// The boxes of member `m`, which are consecutive.
     pub fn slots_of(&self, m: usize) -> &[StackSlot] {
         let start = self.slots.partition_point(|s| s.member < m);
@@ -149,21 +143,6 @@ impl Stacks {
                 .product();
             (s, e)
         })
-    }
-
-    /// `coef` times the weights of the claim on member `m` at `point`, added to the
-    /// tables of the stacks, in the physical order.
-    pub fn add_claim<EF: Field>(&self, tables: &mut [Vec<EF>], m: usize, point: &[EF], coef: EF) {
-        for (s, e) in self.boxes_of(m, point) {
-            let nv = self.parts[s.part];
-            let local: Vec<EF> = s.free.iter().map(|&v| point[v]).collect();
-            let eq = crate::poly::eq_table(&local);
-            let w = coef * e;
-            let table = &mut tables[s.part];
-            for (t, &x) in eq.iter().enumerate() {
-                table[self.physical(nv, s.offset + t)] += w * x;
-            }
-        }
     }
 
     /// `coef` times the weights of the claim on member `m` at `point` on stack `part`

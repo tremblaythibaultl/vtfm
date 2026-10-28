@@ -11,13 +11,13 @@ use thiserror::Error;
 
 use super::tensor::IntTensor;
 
-pub const FORMAT: &str = "zktfm-export-1";
+const FORMAT: &str = "zktfm-export-1";
 /// The configurations this crate implements; `Params::load` refuses any other. v2 is
 /// v1 with the deferred arithmetisation of the plan, Section 3.8: the queries and
 /// keys at `qk_frac_bits` fractional bits, no score rescale, an exponential table
 /// indexed by the input shifted right by `tables.exp_body.shift`, and the softmax
 /// division deferred to the attention output.
-pub const CONFIG_NAMES: [&str; 2] = ["zktfm-v1", "zktfm-v2"];
+const CONFIG_NAMES: [&str; 2] = ["zktfm-v1", "zktfm-v2"];
 
 #[derive(Debug, Error)]
 pub enum ExportError {

@@ -17,7 +17,7 @@
 //! range check is lookups of limbs and, for several limbs, a zero-check of their
 //! recomposition. The builder appends nodes in topological order, so that a node's
 //! inputs precede it, and records the structural counts of every operation in the
-//! columns of `qtab.cost` for the cost table.
+//! columns of `qtab.cost`, see `cost`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +26,7 @@ use p3_field::{Field, PrimeCharacteristicRing};
 use super::cost::{Cost, CostSheet};
 use super::{GkrError, Result};
 use crate::logup::{Grouping, LogupShape, LookupShape, Narrow, RangeCheck, Table};
-use crate::poly::{F, Layout, Tensor};
+use crate::poly::{F, Layout};
 use crate::sumcheck::matmul::{MatmulShape, Operand};
 
 pub type Id = usize;
@@ -258,14 +258,6 @@ impl Graph {
             .iter()
             .find(|&&(_, x, c)| x == t && c == column)
             .map(|&(id, _, _)| id)
-    }
-
-    /// The values of the committed table columns, by node name, for the witness.
-    pub fn table_columns(&self) -> Vec<(String, Tensor<F>)> {
-        self.table_params
-            .iter()
-            .map(|&(id, t, c)| (self.nodes[id].name.clone(), self.tables[t].column_tensor(c)))
-            .collect()
     }
 
     /// One line per node, constraint and instance, which binds the statement.

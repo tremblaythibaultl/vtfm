@@ -34,11 +34,6 @@ impl<'a, T: Transcript<F, EF>> Masked<'a, T> {
             pows: Vec::new(),
         }
     }
-
-    /// The pads used so far.
-    pub fn used(&self) -> usize {
-        self.sent.len()
-    }
 }
 
 impl<T: Transcript<F, EF>> CanObserve<F> for Masked<'_, T> {

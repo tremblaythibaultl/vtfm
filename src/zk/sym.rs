@@ -54,10 +54,6 @@ impl Sym {
         }
     }
 
-    pub fn is_constant(&self) -> bool {
-        self.terms.is_empty()
-    }
-
     pub fn scale(&self, k: EF) -> Self {
         Self {
             c: self.c * k,

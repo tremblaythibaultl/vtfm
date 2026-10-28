@@ -56,23 +56,6 @@ impl TraceSink for NullSink {
     }
 }
 
-/// Keeps the key, the shape and the digest of every operation, as the export does.
-#[derive(Default)]
-pub struct DigestSink {
-    pub entries: Vec<TraceEntry>,
-}
-
-impl TraceSink for DigestSink {
-    fn record(&mut self, key: &str, tensor: &IntTensor) -> TraceResult<()> {
-        self.entries.push(TraceEntry(
-            key.to_string(),
-            tensor.shape.clone(),
-            tensor.digest(),
-        ));
-        Ok(())
-    }
-}
-
 /// Compares every operation with the expected trace of one phase and fails at the
 /// first difference. When the run stores the traced tensors, the error names the
 /// first differing value.

@@ -33,10 +33,6 @@ pub trait Transcript<F: Field, EF: ExtensionField<F>>:
         self.observe(x);
     }
 
-    fn observe_bases(&mut self, xs: &[F]) {
-        self.observe_slice(xs);
-    }
-
     fn observe_ext(&mut self, x: EF) {
         self.observe_algebra_element(x);
     }

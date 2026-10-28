@@ -29,11 +29,9 @@
 
 use p3_field::Field;
 
-use super::instance::LookupShape;
 use super::{LogupError, Result};
-use crate::poly::Layout;
 
-/// The limb width of the range table until M8 decides it (plan, Table 1c).
+/// The default limb width of the range table (plan, Table 1c).
 pub const DEFAULT_LIMB_BITS: u32 = 20;
 
 /// How a limb narrower than the range table is looked up.
@@ -170,29 +168,6 @@ impl RangeCheck {
             .collect())
     }
 
-    /// One site per limb, `site.limb<k>`, looking up the named limb tensors of a
-    /// common layout; one limb is the value itself.
-    pub fn lookups<F: Field>(
-        &self,
-        site: &str,
-        layout: &Layout,
-        limbs: &[&str],
-    ) -> Vec<LookupShape<F>> {
-        assert_eq!(limbs.len(), self.limbs());
-        limbs
-            .iter()
-            .enumerate()
-            .map(|(k, &name)| {
-                let site = if self.limbs() == 1 {
-                    site.to_string()
-                } else {
-                    format!("{site}.limb{k}")
-                };
-                LookupShape::new(&site, &self.table_name(k), layout, &[(name, self.scale(k))])
-            })
-            .collect()
-    }
-
     /// The terms of `v + 2^(bits − 1) · mask − Σ_k 2^(limb_bits · k) limb_k = 0`, for
     /// a `ZeroCheckShape`. `mask` names the public mask of the layout, a term of a
     /// signed check only, whose claim the verifier evaluates itself.
@@ -248,14 +223,7 @@ mod tests {
         let terms = r.recomposition::<F>("v", &["l0", "l1", "l2"], "mask");
         assert_eq!(terms.len(), 4);
         assert_eq!(terms[2], ("l1".to_string(), -F::from_u64(1 << 20)));
-        let layout = Layout::new(&[("x", 5)]).unwrap();
-        let sites = r.lookups::<F>("acc", &layout, &["l0", "l1", "l2"]);
-        assert_eq!(sites[2].site(), "acc.limb2");
-        assert_eq!(sites[2].table(), "range6");
-        assert_eq!(
-            RangeCheck::of(20).lookups::<F>("q", &layout, &["q"])[0].site(),
-            "q"
-        );
+        assert_eq!(r.table_name(2), "range6");
         // Signed: one limb is the value in srange<b>, several are those of v + 2^(b − 1).
         let s = RangeCheck::of(13).signed();
         assert_eq!(s.split(&[-4096, 4095]).unwrap(), vec![vec![-4096, 4095]]);

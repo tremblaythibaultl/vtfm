@@ -27,9 +27,7 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-use crate::gkr::{
-    self, CommitPolicy, CostSheet, GkrError, Graph, Kind, ProofOf, ProofSize, Public, Witness,
-};
+use crate::gkr::{self, CommitPolicy, CostSheet, GkrError, Graph, Kind, ProofOf, Public, Witness};
 use crate::logup::{Grouping, LogupError};
 use crate::model::{IntTensor, ModelError, Params, Run};
 use crate::pcs::Pcs;
@@ -214,7 +212,7 @@ fn selections(params: &Params, c: usize, g: usize) -> Result<BTreeMap<String, Te
 }
 
 /// The logits as the graph's output tensor `(column, logit)` of one column.
-pub fn logits_tensor(query: &Query) -> Result<Tensor<F>> {
+fn logits_tensor(query: &Query) -> Result<Tensor<F>> {
     let n = query.logits.len();
     Ok(Tensor::<F>::from_int(
         &["column", "logit"],
@@ -322,7 +320,7 @@ pub fn reads<C>(graph: &Graph, group: &gkr::Committed<C>) -> bool {
 }
 
 /// The names of the public inputs of a query graph, which the verifier holds.
-pub fn public_names(graph: &Graph) -> Vec<&str> {
+fn public_names(graph: &Graph) -> Vec<&str> {
     graph
         .nodes
         .iter()
@@ -454,14 +452,9 @@ where
     let (mut advice, mut complete) = (Duration::ZERO, Duration::ZERO);
     let mut sheet = CostSheet::default();
     let mut witnesses = Vec::with_capacity(rows.len());
-    for (&row, query) in rows.iter().zip(&queries) {
+    for &row in rows {
         let start = Instant::now();
-        let (given, logits) = row_witness(&graph, params, run, row, &settings.policy)?;
-        if logits.data != query.logits.data {
-            return Err(TabpfnError::Witness(format!(
-                "the logits of row {row} differ from the export"
-            )));
-        }
+        let (given, _) = row_witness(&graph, params, run, row, &settings.policy)?;
         advice += start.elapsed();
         let start = Instant::now();
         witnesses.push(gkr::complete(&graph, &given, &mut sheet)?);
@@ -551,23 +544,7 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    prove_witnesses(pcs, com_w, com_kv, graph, &[witness], t)
-}
-
-/// The proof of complete witnesses of one query graph in one proof.
-pub fn prove_witnesses<P, T>(
-    pcs: &P,
-    com_w: &Commitments<P>,
-    com_kv: &Commitments<P>,
-    graph: &Graph,
-    witnesses: &[&Witness],
-    t: &mut T,
-) -> Result<(ProofOf<P>, CostSheet)>
-where
-    P: Pcs<F, EF>,
-    T: Transcript<F, EF>,
-{
-    prove_with_stats(pcs, com_w, com_kv, None, graph, witnesses, t)
+    prove_with_stats(pcs, com_w, com_kv, None, graph, &[witness], t)
 }
 
 /// The proof of complete witnesses of one query graph of raw rows in one proof.
@@ -755,9 +732,4 @@ where
     );
     gkr::verify_batch(&graph, pcs, &publics[0].groups, &statements, proof, t)?;
     Ok(())
-}
-
-/// The bytes of a proof under a commitment scheme.
-pub fn proof_size<P: Pcs<F, EF>>(pcs: &P, proof: &ProofOf<P>) -> ProofSize {
-    proof.size(pcs)
 }

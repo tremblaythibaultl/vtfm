@@ -676,8 +676,26 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::model::export::TraceEntry;
     use crate::model::export::{Arch, Formats, LayerNorm, TableMeta, Tables};
-    use crate::model::trace::{DigestSink, NullSink};
+    use crate::model::trace::{NullSink, TraceResult};
+
+    /// Keeps the key, the shape and the digest of every operation, as the export does.
+    #[derive(Default)]
+    struct DigestSink {
+        entries: Vec<TraceEntry>,
+    }
+
+    impl TraceSink for DigestSink {
+        fn record(&mut self, key: &str, tensor: &IntTensor) -> TraceResult<()> {
+            self.entries.push(TraceEntry(
+                key.to_string(),
+                tensor.shape.clone(),
+                tensor.digest(),
+            ));
+            Ok(())
+        }
+    }
 
     /// Parameters of a toy model: one linear layer of 3 → 2 with a bias and a shift
     /// of 1, a LayerNorm of width 4, an exponential table of 4 entries and a GELU

@@ -165,7 +165,7 @@ impl<'a> Advice<'a> {
         }
     }
 
-    pub fn put_field(&mut self, name: &str, t: Tensor<F>) {
+    fn put_field(&mut self, name: &str, t: Tensor<F>) {
         self.fields.insert(name.to_string(), t);
     }
 
@@ -401,11 +401,6 @@ impl<'a> Advice<'a> {
     }
 }
 
-/// `(.., S, H · D)` from `(.., H, S, D)`.
-fn merge(t: &IntTensor) -> IntTensor {
-    t.merge_heads()
-}
-
 /// The `(K, D)` slices of one block of the cache for its columns.
 fn cache_columns(t: &IntTensor) -> Vec<IntTensor> {
     let (n, cols, d) = (t.shape[0], t.shape[1], t.shape[2]);
@@ -568,7 +563,7 @@ pub fn row_witness(
             ["head", "column", "kcol"],
             [a.H, queries],
         )?;
-        let merged = merge(&y);
+        let merged = y.merge_heads();
         let out_model = adv.trace.one(&format!("{fs}.out:linear"))?;
         adv.linear(
             &format!("{fs}.out"),
@@ -631,7 +626,7 @@ pub fn row_witness(
             ["column", "head", "key"],
             [queries, a.H],
         )?;
-        let merged: Vec<IntTensor> = y_c.iter().map(merge).collect();
+        let merged: Vec<IntTensor> = y_c.iter().map(IntTensor::merge_heads).collect();
         let refs: Vec<&IntTensor> = merged.iter().collect();
         let attn = IntTensor::concat(0, &refs);
         let out_model = adv.trace.one(&format!("{site}.item.out:linear"))?;

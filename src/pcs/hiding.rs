@@ -938,7 +938,9 @@ mod masked_layouts {
                     .iter()
                     .map(|&nv| vec![EF::ZERO; 1 << nv])
                     .collect();
-                stacks.add_claim(&mut w, m, &point, EF::ONE);
+                for (p, w) in w.iter_mut().enumerate() {
+                    stacks.add_claim_on(w, p, m, &point, EF::ONE);
+                }
                 let value: EF = w
                     .iter()
                     .zip(&tables)

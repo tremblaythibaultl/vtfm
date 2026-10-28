@@ -237,26 +237,6 @@ impl<F: Field, EF: ExtensionField<F>> TripleProver<F, EF> {
         self.n
     }
 
-    /// The sum over the hypercube, what an honest claim equals.
-    pub fn sum(&self) -> EF {
-        let shift = self.n - self.eq_vars;
-        let eq = &self.eq;
-        match &self.pair {
-            Pair::Base(a, b) => a
-                .par_iter()
-                .zip(b.par_iter())
-                .enumerate()
-                .map(|(i, (&x, &y))| eq[i >> shift] * (x * y))
-                .sum(),
-            Pair::Ext(a, b) => a
-                .par_iter()
-                .zip(b.par_iter())
-                .enumerate()
-                .map(|(i, (&x, &y))| eq[i >> shift] * (x * y))
-                .sum(),
-        }
-    }
-
     /// After the rounds over the variables of `eq`: its value at the challenges,
     /// and the two tables over the remaining variables.
     pub fn finish(self) -> (EF, Vec<EF>, Vec<EF>) {
@@ -312,38 +292,24 @@ pub struct FractionProver<EF> {
 }
 
 impl<EF: Field> FractionProver<EF> {
-    /// `p` and `q` have `n + 1` variables; `var` is the one the layer sums out.
-    pub fn new(eq: Vec<EF>, p: &[EF], q: &[EF], var: usize, lambda: EF) -> Self {
+    /// `p` and `q` have `n + 1` variables; the layer sums out the first.
+    pub fn new(eq: Vec<EF>, p: &[EF], q: &[EF], lambda: EF) -> Self {
         let n = log2(p.len()) - 1;
         assert_eq!(eq.len(), 1 << n);
         assert_eq!(q.len(), p.len());
         Self {
             n,
             eq,
-            p0: fix_var_bit(p, n + 1, var, 0),
-            p1: fix_var_bit(p, n + 1, var, 1),
-            q0: fix_var_bit(q, n + 1, var, 0),
-            q1: fix_var_bit(q, n + 1, var, 1),
+            p0: fix_var_bit(p, n + 1, 0, 0),
+            p1: fix_var_bit(p, n + 1, 0, 1),
+            q0: fix_var_bit(q, n + 1, 0, 0),
+            q1: fix_var_bit(q, n + 1, 0, 1),
             lambda,
         }
     }
 
     pub fn num_variables(&self) -> usize {
         self.n
-    }
-
-    /// The sum over the hypercube, what an honest claim equals.
-    pub fn sum(&self) -> EF {
-        let l = self.lambda;
-        (0..self.eq.len())
-            .into_par_iter()
-            .map(|i| {
-                self.eq[i]
-                    * (self.p0[i] * self.q1[i]
-                        + self.p1[i] * self.q0[i]
-                        + l * self.q0[i] * self.q1[i])
-            })
-            .sum()
     }
 
     /// After every round: `eq(r, ρ)` and the four values at `ρ`.
@@ -408,6 +374,44 @@ mod tests {
         EF::from_basis_coefficients_fn(|_| rng.random::<F>())
     }
 
+    impl TripleProver<F, EF> {
+        /// The sum over the hypercube, what an honest claim equals.
+        fn sum(&self) -> EF {
+            let shift = self.n - self.eq_vars;
+            let eq = &self.eq;
+            match &self.pair {
+                Pair::Base(a, b) => a
+                    .par_iter()
+                    .zip(b.par_iter())
+                    .enumerate()
+                    .map(|(i, (&x, &y))| eq[i >> shift] * (x * y))
+                    .sum(),
+                Pair::Ext(a, b) => a
+                    .par_iter()
+                    .zip(b.par_iter())
+                    .enumerate()
+                    .map(|(i, (&x, &y))| eq[i >> shift] * (x * y))
+                    .sum(),
+            }
+        }
+    }
+
+    impl FractionProver<EF> {
+        /// The sum over the hypercube, what an honest claim equals.
+        fn sum(&self) -> EF {
+            let l = self.lambda;
+            (0..self.eq.len())
+                .into_par_iter()
+                .map(|i| {
+                    self.eq[i]
+                        * (self.p0[i] * self.q1[i]
+                            + self.p1[i] * self.q0[i]
+                            + l * self.q0[i] * self.q1[i])
+                })
+                .sum()
+        }
+    }
+
     #[test]
     fn fix_and_fold() {
         let t: Vec<F> = (0..8).map(F::from_u64).collect();
@@ -463,7 +467,7 @@ mod tests {
         let p: Vec<EF> = (0..2 << n).map(|_| ext(&mut rng)).collect();
         let q: Vec<EF> = (0..2 << n).map(|_| ext(&mut rng)).collect();
         let lambda = ext(&mut rng);
-        let mut prover = FractionProver::new(eq_table(&r), &p, &q, 2, lambda);
+        let mut prover = FractionProver::new(eq_table(&r), &p, &q, lambda);
         let mut claim = prover.sum();
         let interp = RoundPolyInterpolator::new(DEGREE);
         let mut rho = vec![];

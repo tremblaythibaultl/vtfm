@@ -54,28 +54,28 @@ use crate::poly::{EF, F, Layout, Tensor, embed};
 use crate::sumcheck::{PoseidonTranscript, Transcript, new_transcript};
 
 /// The raw values have at most this many signed bits.
-pub const RAW_BITS: u32 = 40;
+const RAW_BITS: u32 = 40;
 /// `h`: the divisor carries `h` bits more than the standard deviation on the raw grid.
-pub const DIV_SHIFT: u32 = 5;
+const DIV_SHIFT: u32 = 5;
 /// The training rows the widths below hold for. The schema puts the deviations at up
 /// to `2^19 sqrt(N)` and the divisor near `2^24`, so that a larger `N` needs a
 /// coarser grid, i.e. another semantics, rather than wider checks.
 pub const MAX_ROWS: usize = 4096;
 /// The deviations of the training rows, signed, so that `N` squares of them stay
 /// below `2^62`; the schema puts them at about 24 bits.
-pub const DEV_BITS: u32 = 26;
-pub const SQUARES_BITS: u32 = 50;
+const DEV_BITS: u32 = 26;
+const SQUARES_BITS: u32 = 50;
 /// The divisor `D' < 2^25`, so that `(D + 1)² (N − 1) κ < 2^63`.
-pub const DIVISOR_BITS: u32 = 25;
+const DIVISOR_BITS: u32 = 25;
 /// The remainder of a cell's division, in `[0, 2D')`.
-pub const REM_BITS: u32 = 26;
+const REM_BITS: u32 = 26;
 /// The two gaps of the divisor's inequalities, each below `(2D + 1)(N − 1) κ`.
-pub const GAP_BITS: u32 = 40;
+const GAP_BITS: u32 = 40;
 /// What a clamp takes off a value of a query, which the division bounds by
 /// `2^RAW_BITS · 2^(13+h) / 2` over a divisor of at least `2^(h+17)` on the schema.
-pub const EXCESS_BITS: u32 = 36;
+const EXCESS_BITS: u32 = 36;
 /// The test target code, a class code below 16.
-pub const LABEL_BITS: u32 = 4;
+const LABEL_BITS: u32 = 4;
 
 // No relation of the preprocessing proof wraps past p for N ≤ MAX_ROWS: the sum of the
 // squares of the deviations, and the two sides of the divisor's inequalities, `κ ≤ 2`.
@@ -83,10 +83,10 @@ const _: () = assert!((MAX_ROWS as u128) << (2 * DEV_BITS - 2) < 1 << 63);
 const _: () = assert!(((MAX_ROWS as u128 - 1) * 2) << (2 * DIVISOR_BITS) < 1 << 63);
 const _: () = assert!((1u128 << SQUARES_BITS) << (2 * DIV_SHIFT) < 1 << 63);
 /// The rows of the statistics tensor.
-pub const IMPUTE: usize = 0;
-pub const MEAN: usize = 1;
-pub const DIVISOR: usize = 2;
-pub const TARGET: usize = 3;
+const IMPUTE: usize = 0;
+const MEAN: usize = 1;
+const DIVISOR: usize = 2;
+const TARGET: usize = 3;
 const STATS: usize = 4;
 const SLOTS: usize = 2;
 
@@ -213,7 +213,7 @@ impl Schema {
     }
 
     /// `(G, 2)`: `κ = 2 / u`, the square of the scale of a group of `u` features.
-    pub fn kappa(&self) -> IntTensor {
+    fn kappa(&self) -> IntTensor {
         let real = self.real();
         let data = (0..real.len())
             .map(|k| {
@@ -579,7 +579,7 @@ pub fn input_format(params: &Params) -> Result<(u32, u32)> {
 // -------------------------------------------------------------------------------------
 
 /// The layouts of `com_R`: the raw training rows and their labels.
-pub fn com_r_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
+fn com_r_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
     let rows = Layout::new(&[("row", dims.n), ("group", dims.g), ("slot", SLOTS)])?;
     Ok([
         ("raw.values".to_string(), rows.clone()),
@@ -590,7 +590,7 @@ pub fn com_r_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
 }
 
 /// The layout of `com_S`.
-pub fn com_s_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
+fn com_s_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
     Ok([(
         "stats".to_string(),
         Layout::new(&[("stat", STATS), ("group", dims.g), ("slot", SLOTS)])?,
@@ -768,7 +768,7 @@ pub fn commit_stats<P: Pcs<F, EF>>(
 // -------------------------------------------------------------------------------------
 
 /// The indicator codes halved, `[−1, 2]`, and the finite flag of each.
-pub fn indicator_table() -> Result<Table<F>> {
+fn indicator_table() -> Result<Table<F>> {
     Ok(Table::new(
         "indicator",
         4,
@@ -1365,7 +1365,7 @@ fn prep_public(schema: &Schema) -> Result<BTreeMap<String, Tensor<F>>> {
 
 /// The advice of the preprocessing proof of a run: the finite flags, the remainders
 /// of the divisions and the inverses of the sums of squares.
-pub fn prep_witness(params: &Params, run: &Run, stats: &Stats) -> Result<Witness> {
+fn prep_witness(params: &Params, run: &Run, stats: &Stats) -> Result<Witness> {
     let schema = Schema::of_run(params, run)?;
     let p = prep_of(run)?;
     let raw = RawRows::train(run)?;

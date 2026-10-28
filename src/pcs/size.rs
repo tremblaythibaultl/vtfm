@@ -3,7 +3,7 @@
 //! four, nothing for a struct or a tuple. A field element is its `u64`.
 
 use serde::Serialize;
-use serde::ser::{self, Impossible};
+use serde::ser;
 
 /// The bytes of `value` in that encoding.
 pub fn encoded_len<T: Serialize + ?Sized>(value: &T) -> usize {
@@ -196,9 +196,6 @@ macro_rules! fields {
 }
 
 fields!(SerializeStruct, SerializeStructVariant);
-
-#[allow(dead_code)]
-type Unused = Impossible<(), Never>;
 
 #[cfg(test)]
 mod tests {

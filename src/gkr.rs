@@ -21,7 +21,7 @@ use crate::pcs::PcsError;
 use crate::poly::PolyError;
 use crate::sumcheck::SumcheckError;
 
-pub use cost::{CSV_HEADER, Cost, CostSheet};
+pub use cost::{Cost, CostSheet};
 pub use graph::{Builder, CommitPolicy, Constraint, Edge, Graph, Id, Kind, Node, Term};
 pub use proof::{
     Committed, Known, Proof, ProofOf, ProofSize, Public, Statement, Step, Values, prove,

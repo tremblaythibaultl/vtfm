@@ -33,24 +33,24 @@ use crate::poly::{EF, F, Layout, Tensor, eq_eval, eq_table, log2_ceil};
 use crate::sumcheck::Transcript;
 
 /// The rows of unused pads which pad the tables of the products.
-pub const SLACK_ROWS: usize = 16;
+const SLACK_ROWS: usize = 16;
 
 /// The rounds of the masks of each stack proven apart, those of the largest stack.
-pub const SPLIT_ROUNDS: usize = 24;
+const SPLIT_ROUNDS: usize = 24;
 
 /// The relations one end batches at most.
-pub const MAX_RELATIONS: usize = 1 << 28;
+const MAX_RELATIONS: usize = 1 << 28;
 
 /// The stacks a proof over commitments of `members` members in all may share its
 /// linear relation over, each with a pad: one per member, a member spanning
 /// several stacks only past `2^24` entries, and as many again.
-pub fn splits(members: usize) -> usize {
+fn splits(members: usize) -> usize {
     64 + members
 }
 
 /// The pads of a proof of `messages` messages: one per message, one per stack of the
 /// split, and the slack rows of the products.
-pub fn pad_count(messages: usize, splits: usize) -> usize {
+fn pad_count(messages: usize, splits: usize) -> usize {
     messages + splits + 2 * SLACK_ROWS
 }
 
@@ -62,19 +62,19 @@ fn product_rows(quad: usize) -> usize {
 /// The masks committed with the pads, as elements of the extension: those of the
 /// products' sumcheck and of the sumchecks of at most `stacks` stacks proven apart,
 /// `SPLIT_ROUNDS` rounds each, four coefficients per round.
-pub fn end_masks(quad: usize, stacks: usize) -> usize {
+fn end_masks(quad: usize, stacks: usize) -> usize {
     4 * (log2_ceil(product_rows(quad)) + SPLIT_ROUNDS * stacks)
 }
 
 /// The member of the pads and the masks: the pads, then the masks, two base-field
 /// entries per element of the extension, its coordinates.
-pub fn hidden_layout(pads: usize, masks: usize) -> Layout {
+fn hidden_layout(pads: usize, masks: usize) -> Layout {
     Layout::new(&[("hidden", (2 * (pads + masks)).next_power_of_two())]).expect("a power of two")
 }
 
 /// The stacks a proof may prove apart: every stack of its commitments, those of the
 /// advice counted without the masks, which add one at most.
-pub fn end_stacks<P: Pcs<F, EF>>(
+fn end_stacks<P: Pcs<F, EF>>(
     pcs: &P,
     groups: &[(&[Member], Role)],
     advice: &[Member],
@@ -120,7 +120,7 @@ pub fn hidden_member<P: Pcs<F, EF>>(
 }
 
 /// The products of pads in a book.
-pub fn quad_count(book: &Book) -> usize {
+fn quad_count(book: &Book) -> usize {
     book.relations.iter().map(|r| r.quad.len()).sum()
 }
 
@@ -928,62 +928,6 @@ fn open_value(book: &Book, advice: usize, tables: &[Vec<&[F]>], stacks: &[Stacks
         On::Advice(m) => (advice, m),
     };
     stacks[c].claim_value(&tables[c], m, &o.point)
-}
-
-/// The first relation of the book which the prover's values break, for the tests.
-pub fn check_book<P: Pcs<F, EF>>(
-    pcs: &P,
-    coms: &[Com<'_, P>],
-    hidden: &Hidden<'_>,
-    book: &Book,
-) -> Result<(), String> {
-    let stacks: Vec<Stacks> = coms
-        .iter()
-        .map(|c| {
-            pcs.masked_stacks(&c.members, c.role)
-                .map_err(|e| e.to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    let tables: Vec<Vec<&[F]>> = coms
-        .iter()
-        .map(|c| {
-            pcs.masked_tables(c.data.ok_or("the prover's data")?)
-                .map_err(|e| e.to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    let pads = hidden.pad_values.ok_or("the prover's pads")?;
-    let advice = coms.len() - 1;
-    let opens: Vec<EF> = (0..book.opens.len())
-        .map(|j| open_value(book, advice, &tables, &stacks, j))
-        .collect();
-    let (c, m) = (hidden.com, hidden.member);
-    for (i, &p) in pads
-        .iter()
-        .enumerate()
-        .take(pad_count(hidden.messages, hidden.splits))
-    {
-        let (q0, x0) = stacks[c].entry(m, 2 * i);
-        let (q1, x1) = stacks[c].entry(m, 2 * i + 1);
-        let read = EF::from_basis_coefficients_slice(&[tables[c][q0][x0], tables[c][q1][x1]])
-            .expect("two coordinates");
-        if read != p {
-            return Err(format!("pad {i} is not committed where the stacks say"));
-        }
-    }
-    for (k, r) in book.relations.iter().enumerate() {
-        let v = r.lin.eval(|i| pads[i], |j| opens[j])
-            + r.quad
-                .iter()
-                .map(|&(i, j, w)| w * pads[i] * pads[j])
-                .sum::<EF>();
-        if v != EF::ZERO {
-            return Err(format!(
-                "relation {k} of {} does not hold",
-                book.relations.len()
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The end of a masked proof, on the prover's side.

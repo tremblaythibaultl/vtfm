@@ -204,20 +204,9 @@ fn pow2(k: usize) -> EF {
 }
 
 /// The masked rounds of `plain` from `claimed`, under `masks`, one per round: sends
-/// `G`, draws `ε`, sends the rounds, and returns what the verifier derives from
-/// them, `plain` folded at the challenges.
-pub fn prove<T: Transcript<F, EF>>(
-    plain: &mut impl Plain,
-    masks: &[Mask],
-    claimed: EF,
-    sent: &mut Sent,
-    t: &mut T,
-) -> Rounds {
-    prove_shifted(plain, masks, claimed, false, EF::ZERO, sent, t)
-}
-
-/// `prove`, with `G` sent only when not `hidden`, by a prover whose first round
-/// sums `shift` off its true sum, for the soundness tests.
+/// `G` unless `hidden`, draws `ε`, sends the rounds, and returns what the verifier
+/// derives from them, `plain` folded at the challenges. A nonzero `shift` is a prover
+/// whose first round sums `shift` off its true sum, for the soundness tests.
 pub fn prove_shifted<T: Transcript<F, EF>>(
     plain: &mut impl Plain,
     masks: &[Mask],
@@ -291,9 +280,9 @@ pub fn prove_shifted<T: Transcript<F, EF>>(
     }
 }
 
-/// The verifier of `prove` for `n` rounds of degree `d`: the challenges, `ε`, the
-/// running sum after the last round, `ε f(γ) + Σ_l s_l(γ_l)`, and the first round's
-/// sum and `G`, which `ε S + G` must equal.
+/// What the verifier derives: the challenges, `ε`, the running sum after the last
+/// round, `ε f(γ) + Σ_l s_l(γ_l)`, and the first round's sum and `G`, which `ε S + G`
+/// must equal.
 pub struct Rounds {
     pub rho: Vec<EF>,
     pub eps: EF,
@@ -302,17 +291,8 @@ pub struct Rounds {
     pub first: (EF, EF),
 }
 
-pub fn verify<T: Transcript<F, EF>>(
-    n: usize,
-    d: usize,
-    received: &mut Received<'_>,
-    t: &mut T,
-) -> Result<Rounds, String> {
-    verify_hidden(n, d, false, received, t)
-}
-
-/// `verify`, with `G` read only when not `hidden`; when hidden, `first.1` is zero
-/// and `G` the caller's form of the masks.
+/// The verifier of `prove_shifted` for `n` rounds of degree `d`, with `G` read only when
+/// not `hidden`; when hidden, `first.1` is zero and `G` the caller's form of the masks.
 pub fn verify_hidden<T: Transcript<F, EF>>(
     n: usize,
     d: usize,
@@ -441,10 +421,12 @@ mod tests {
             let mut sent = Sent::default();
             let mut tp = new_transcript(b"masked");
             let rho = if degree == 2 {
-                prove(
+                prove_shifted(
                     &mut Pair::new(u.clone(), &v),
                     &masks,
                     claimed,
+                    false,
+                    EF::ZERO,
                     &mut sent,
                     &mut tp,
                 )
@@ -455,11 +437,11 @@ mod tests {
                     x: x.clone(),
                     y: y.clone(),
                 };
-                prove(&mut p, &masks, claimed, &mut sent, &mut tp).rho
+                prove_shifted(&mut p, &masks, claimed, false, EF::ZERO, &mut sent, &mut tp).rho
             };
             let mut tv = new_transcript(b"masked");
             let mut rec = Received::new(&sent.messages);
-            let out = verify(n, degree, &mut rec, &mut tv).unwrap();
+            let out = verify_hidden(n, degree, false, &mut rec, &mut tv).unwrap();
             assert!(rec.done());
             assert_eq!(out.rho, rho);
             assert_eq!(out.first.0, out.eps * claimed + out.first.1);

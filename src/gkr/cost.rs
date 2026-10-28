@@ -4,7 +4,7 @@
 //!
 //! The columns `mults_wa` to `range_limbs` are those of `qtab.cost.summarize`, with
 //! its meanings, so that the rows of a category summed over their sites and node
-//! types compare with the row of that category in `results/p2_cost.csv`:
+//! types compare with the row of that category in its output:
 //!
 //! - `mults_wa`, `mults_aa`: the multiplications of a matrix product,
 //!   `instances · a · n · b` on the real sizes, weight by activation when an operand

@@ -19,6 +19,31 @@ use zktfm::poly::{EF, F, Layout, Tensor, embed};
 use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
 use zktfm::sumcheck::{Transcript, new_transcript};
 
+/// One site per limb, `site.limb<k>`, looking up the named limb tensors of a
+/// common layout; one limb is the value itself.
+fn limb_lookups(
+    check: &RangeCheck,
+    site: &str,
+    layout: &Layout,
+    limbs: &[&str],
+) -> Vec<LookupShape<F>> {
+    assert_eq!(limbs.len(), check.limbs());
+    let site = |k: usize| match check.limbs() {
+        1 => site.to_string(),
+        _ => format!("{site}.limb{k}"),
+    };
+    (0..limbs.len())
+        .map(|k| {
+            LookupShape::new(
+                &site(k),
+                &check.table_name(k),
+                layout,
+                &[(limbs[k], check.scale(k))],
+            )
+        })
+        .collect()
+}
+
 fn tensor(layout: &Layout, values: &[i64]) -> Tensor<F> {
     let f: Vec<F> = values.iter().map(|&z| embed(z)).collect();
     Tensor::from_values(layout.clone(), &f).unwrap()
@@ -109,7 +134,7 @@ fn remainder_in_limbs() {
     let l1 = tensor(&layout, &limbs[1]);
     let tables = [Table::range(20), Table::range(1)];
     let tables: Vec<&Table<F>> = tables.iter().collect();
-    let lookups = check.lookups::<F>("rescale", &layout, &["l0", "l1"]);
+    let lookups = limb_lookups(&check, "rescale", &layout, &["l0", "l1"]);
     assert_eq!(lookups[1].table(), "range1");
     let columns = vec![vec![&l0], vec![&l1]];
     let (shape, _, _) =
@@ -155,7 +180,7 @@ fn signed_values() {
     let q_t = tensor(&layout, &q);
     let narrow = RangeCheck::of(13).signed();
     let srange = Table::signed_range(13);
-    let lookups = narrow.lookups::<F>("q", &layout, &["q"]);
+    let lookups = limb_lookups(&narrow, "q", &layout, &["q"]);
     assert_eq!(lookups[0].table(), "srange13");
     prove_and_check(
         &[&srange],
@@ -183,7 +208,7 @@ fn signed_values() {
     let mask = Tensor::new(layout.clone(), layout.mask_table::<F>()).unwrap();
     let tables = [Table::range(20), Table::range(10)];
     let tables: Vec<&Table<F>> = tables.iter().collect();
-    let lookups = wide.lookups::<F>("acc", &layout, &["l0", "l1"]);
+    let lookups = limb_lookups(&wide, "acc", &layout, &["l0", "l1"]);
     prove_and_check(
         &tables,
         &lookups,
@@ -223,7 +248,7 @@ fn exponential_remainder() {
     let rho: Vec<i64> = (0..60).map(|_| rng.random_range(0..128)).collect();
     let rho_t = tensor(&layout, &rho);
     let range20 = Table::range(20);
-    let lookups = scaled.lookups::<F>("item.softmax.rho", &layout, &["rho"]);
+    let lookups = limb_lookups(&scaled, "item.softmax.rho", &layout, &["rho"]);
     let (_, len, claims) = prove_and_check(
         &[&range20],
         &lookups,
@@ -267,7 +292,7 @@ fn exponential_remainder() {
     );
     let own = RangeCheck::of(7);
     let range7 = Table::range(7);
-    let lookups = own.lookups::<F>("item.softmax.rho", &layout, &["rho"]);
+    let lookups = limb_lookups(&own, "item.softmax.rho", &layout, &["rho"]);
     assert!(
         prove_and_check(
             &[&range7],

@@ -177,7 +177,9 @@ impl<P: Pcs<F, EF>> Commitments<P> {
         )
     }
 
-    /// No commitment, for a statement which binds a digest alone.
+    /// For the tests only: a digest with no commitment behind it, for a statement
+    /// which binds a digest alone.
+    #[doc(hidden)]
     pub fn placeholder(digest: [u8; 32]) -> Self {
         Self {
             groups: Vec::new(),
@@ -279,7 +281,7 @@ impl<P: Pcs<F, EF>> Commitments<P> {
     }
 
     /// The layout of every tensor of `com_W`'s whole, its first commitment.
-    pub fn whole_layouts(&self) -> BTreeMap<String, Layout> {
+    fn whole_layouts(&self) -> BTreeMap<String, Layout> {
         self.groups[0]
             .committed
             .members
@@ -484,7 +486,7 @@ pub fn com_w_groups<T: Clone>(tensors: &BTreeMap<String, T>) -> Vec<BTreeMap<Str
 /// of `com_w_groups` for public weights. Under hidden weights (M10a) the whole holds
 /// the parameters alone, and the tables are a commitment of their own, second, which
 /// the verifier recomputes: the whole, the tables, then the other parts.
-pub fn com_w_groups_of<T: Clone>(
+fn com_w_groups_of<T: Clone>(
     params: &Params,
     tensors: &BTreeMap<String, T>,
 ) -> Vec<BTreeMap<String, T>> {
@@ -510,7 +512,7 @@ pub fn com_w_whole<'a, T>(params: &Params, groups: &'a [T]) -> &'a [T] {
 
 /// The commitments of `com_W` whose consistency the views proof shows: every one but
 /// the tables under hidden weights, which the verifier recomputes.
-pub fn com_w_views<'a, T>(params: &Params, groups: &'a [T]) -> Vec<&'a T> {
+fn com_w_views<'a, T>(params: &Params, groups: &'a [T]) -> Vec<&'a T> {
     groups
         .iter()
         .enumerate()
@@ -585,7 +587,7 @@ pub fn param_tensors(params: &Params) -> Result<BTreeMap<String, Tensor<F>>> {
 }
 
 /// The value columns of the large tables, by the names `com_W` commits them under.
-pub fn table_tensors(params: &Params) -> Result<BTreeMap<String, Tensor<F>>> {
+fn table_tensors(params: &Params) -> Result<BTreeMap<String, Tensor<F>>> {
     let mut out = BTreeMap::new();
     for table in [exp_table(params)?, gelu_table(params)?] {
         for (c, name) in table.shape().column_names().into_iter().enumerate() {
@@ -603,8 +605,8 @@ pub fn commit_params<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<Commitme
     commit_params_as_given(pcs, params)
 }
 
-/// `commit_params` without the prover's check of the declared widths of hidden
-/// weights, for the tests of a setup which declares widths its parameters exceed.
+/// For the tests only: `commit_params` without the prover's check of the declared
+/// widths of hidden weights, for a setup which declares widths its parameters exceed.
 #[doc(hidden)]
 pub fn commit_params_as_given<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<Commitments<P>> {
     let tensors = param_tensors(params)?;
@@ -805,8 +807,10 @@ impl<C: Clone + serde::Serialize> ComW<C> {
         })
     }
 
-    /// Commitments the caller vouches for, both views computed from the checkpoint,
+    /// For the tests only: commitments taken without any check of `verified` or
+    /// `verified_hidden` (the digest, the remade tables, the views and widths proofs),
     /// e.g. a statement which a test makes up and no proof reaches.
+    #[doc(hidden)]
     pub fn assume_consistent(commitments: Vec<C>, digest: [u8; 32]) -> Self {
         Self {
             commitments,

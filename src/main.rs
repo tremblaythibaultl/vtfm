@@ -1,6 +1,6 @@
-//! Command-line tools of zktfm. At M7: `check-export`, `check-model`, `bench`, `prove-toy`,
-//! `commit-params`, `prove-online` and `prove-offline`, the last four under the trivial
-//! commitment or WHIR (`--pcs`).
+//! Command-line tools of zktfm: `check-export`, `check-model`, `bench`, `prove-toy`,
+//! `commit-params`, `prove-online`, `prove-prep` and `prove-offline`, the last five under
+//! the trivial commitment or WHIR (`--pcs`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -109,7 +109,7 @@ enum Command {
         grouping: String,
         #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
         limb_bits: u32,
-        /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
+        /// Write the cost sheet as CSV, in the columns of `gkr::cost`.
         #[arg(long)]
         csv: Option<PathBuf>,
         /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
@@ -156,7 +156,7 @@ enum Command {
         grouping: String,
         #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
         limb_bits: u32,
-        /// Write the cost sheet as CSV, in the columns of `results/p2_cost.csv`.
+        /// Write the cost sheet as CSV, in the columns of `gkr::cost`.
         #[arg(long)]
         csv: Option<PathBuf>,
         /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
@@ -233,7 +233,7 @@ enum Command {
         #[arg(long)]
         csv: Option<PathBuf>,
         /// Write the cost sheet of the chunks, summed, as CSV, in the columns of
-        /// `results/p2_cost.csv`.
+        /// `gkr::cost`.
         #[arg(long)]
         cost_csv: Option<PathBuf>,
         /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.

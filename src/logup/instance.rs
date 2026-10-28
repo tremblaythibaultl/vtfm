@@ -25,8 +25,8 @@
 //! `1 − Σ_s eq(sel_s, r_hi)` on the denominators, as the boxes of `pcs::whir` are
 //! recombined. The reduction returns a claim on every tuple column, one on the
 //! multiplicities and one on every value column of the table; the index column is
-//! evaluated by the verifier. One tree per site, as before M8, sends a tree of
-//! messages per site, which were most of a query's proof.
+//! evaluated by the verifier. The stacks spare a tree of messages per site, which
+//! one tree per site would send.
 //!
 //! The challenges `α` and `β` are sampled from the transcript after the shape of
 //! the instance, so the caller must observe the commitments to the looked-up
@@ -240,7 +240,6 @@ impl<F: Field> InstanceShape<F> {
         )
     }
 
-    /// One line which binds the instance in a transcript.
     /// The leaves of every tree of the instance, the sites' and the table's: the
     /// degree in `α` of the identity of LogUp.
     pub fn leaves(&self) -> usize {
@@ -269,12 +268,7 @@ impl<F: Field> InstanceShape<F> {
         out
     }
 
-    /// The same instance in stacks of `2^vars` leaves at most, for the tests.
-    pub fn with_stack_vars(mut self, vars: usize) -> Self {
-        self.stack_vars = vars;
-        self
-    }
-
+    /// One line which binds the instance in a transcript.
     pub fn describe(&self) -> String {
         let sites: Vec<String> = self.lookups.iter().map(|l| l.describe()).collect();
         format!(
@@ -333,14 +327,10 @@ pub struct InstanceProof<F, EF> {
 
 impl<F, EF> InstanceProof<F, EF> {
     /// Extension elements the proof carries.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         2 * self.roots.len()
             + self.trees.iter().map(FractionProof::len).sum::<usize>()
             + self.values.iter().map(Vec::len).sum::<usize>()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        false
     }
 }
 
@@ -582,11 +572,20 @@ where
     EF: ExtensionField<F>,
     T: Transcript<F, EF>,
 {
-    prove_leaves(shape, table, columns, multiplicities, &|_, _, _, _| {}, t)
+    prove_leaves(
+        shape,
+        table,
+        columns,
+        multiplicities,
+        #[cfg(test)]
+        &|_, _, _, _| {},
+        t,
+    )
 }
 
 /// A change to the leaves of a stack, given its index, `α`, and the numerators and
 /// denominators: a forging prover for the tests.
+#[cfg(test)]
 type Leaves<'a, EF> = &'a dyn Fn(usize, EF, &mut [EF], &mut [EF]);
 
 fn prove_leaves<F, EF, T>(
@@ -594,7 +593,7 @@ fn prove_leaves<F, EF, T>(
     table: &Table<F>,
     columns: &[Vec<&Tensor<F>>],
     multiplicities: &[F],
-    tamper: Leaves<'_, EF>,
+    #[cfg(test)] tamper: Leaves<'_, EF>,
     t: &mut T,
 ) -> Reduced<InstanceProof<F, EF>, InstanceClaims<EF>>
 where
@@ -629,6 +628,7 @@ where
             p[start..start + sp.len()].copy_from_slice(&sp);
             q[start..start + sq.len()].copy_from_slice(&sq);
         }
+        #[cfg(test)]
         tamper(k, alpha, &mut p, &mut q);
         let tree = FractionTree::new(p, q);
         let (p, q) = tree.root();
@@ -955,6 +955,14 @@ mod tests {
     use super::*;
     use crate::poly::{EF, F, embed};
     use crate::sumcheck::new_transcript;
+
+    impl InstanceShape<F> {
+        /// The same instance in stacks of `2^vars` leaves at most, for the tests.
+        fn with_stack_vars(mut self, vars: usize) -> Self {
+            self.stack_vars = vars;
+            self
+        }
+    }
 
     /// A pair table of 13 rows at offset −3, and the pair columns of two sites, of
     /// layouts (5, 3) and (7), with random rows.

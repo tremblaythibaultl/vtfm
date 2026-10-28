@@ -97,7 +97,7 @@ pub fn without_weights(params: &Params) -> Params {
 
 /// The widths a parameter may be declared at: a signed range check needs one bit,
 /// and the field identities bound every value below `2^63`.
-pub const WIDTHS: std::ops::RangeInclusive<u32> = 1..=62;
+const WIDTHS: std::ops::RangeInclusive<u32> = 1..=62;
 
 /// The declared widths of a statement of hidden weights, each within `WIDTHS`.
 fn declared(params: &Params) -> Result<&BTreeMap<String, u32>> {

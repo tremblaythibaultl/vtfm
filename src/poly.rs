@@ -1,7 +1,7 @@
 //! Tensors as multilinear polynomials with named axes (plan, Section 6, item 1):
 //! padding, masks, the embedding of the integers in the field, the restriction of a
-//! tensor to a point on some of its axes, its evaluation, and the relabelings of
-//! variables which a reshape, a head split or an axis merge are.
+//! tensor to a point on one of its axes, its evaluation, and the relabelings of
+//! variables which the graph's reshapes and transposes are.
 //!
 //! The variable order is fixed here and used everywhere. A tensor with axes
 //! `(a, b, c)`, each padded to a power of two, is the multilinear polynomial in the
@@ -29,7 +29,7 @@ use p3_field::extension::BinomialExtensionField;
 use p3_goldilocks::Goldilocks;
 
 pub use eq::{eq_eval, eq_table, restrict_vars};
-pub use layout::{Axis, Layout, PolyError, Projection, log2_ceil};
+pub use layout::{Axis, Layout, PolyError, log2_ceil};
 pub use tensor::{Tensor, embed, unembed};
 
 /// The base field of the witnesses and tables.

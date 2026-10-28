@@ -5,8 +5,8 @@
 //! are `[0, size)`. Its mask is the multilinear extension of the indicator of
 //! `[0, size)`, which the verifier evaluates in `log` field operations from the bits
 //! of `size`, never from a table. Two layouts describe the same real positions when
-//! their canonical forms agree, which is what `reshape` checks before it relabels
-//! the variables of a tensor.
+//! their canonical forms agree, which is what the graph's `reshape` checks before it
+//! relabels the variables of a tensor.
 
 use std::ops::Range;
 
@@ -166,15 +166,6 @@ impl Layout {
         Self::from_axes(axes.iter().map(|&(n, s)| Axis::new(n, s)).collect())
     }
 
-    /// Axes with an explicit padded log size.
-    pub fn padded(axes: &[(&str, usize, usize)]) -> Result<Self> {
-        Self::from_axes(
-            axes.iter()
-                .map(|&(n, s, l)| Axis::padded(n, s, l))
-                .collect(),
-        )
-    }
-
     pub fn from_axes(axes: Vec<Axis>) -> Result<Self> {
         for (i, a) in axes.iter().enumerate() {
             if axes[..i].iter().any(|b| b.name == a.name) {
@@ -305,85 +296,6 @@ impl Layout {
         self.num_variables() == other.num_variables() && self.canonical() == other.canonical()
     }
 
-    /// The same variables under new axes, when the real positions agree.
-    pub fn reshape(&self, axes: &[(&str, usize)]) -> Result<Self> {
-        let new = Self::new(axes)?;
-        self.check_relabel(new)
-    }
-
-    /// Like `reshape` with explicit padded log sizes.
-    pub fn reshape_padded(&self, axes: &[(&str, usize, usize)]) -> Result<Self> {
-        let new = Self::padded(axes)?;
-        self.check_relabel(new)
-    }
-
-    fn check_relabel(&self, new: Self) -> Result<Self> {
-        if new.num_variables() != self.num_variables() {
-            return Err(PolyError::Shape(format!(
-                "reshape of {} variables to {}",
-                self.num_variables(),
-                new.num_variables()
-            )));
-        }
-        if !self.same_real_positions(&new) {
-            return Err(PolyError::Shape(format!(
-                "reshape {:?} to {:?} changes the real positions",
-                self.describe(),
-                new.describe()
-            )));
-        }
-        Ok(new)
-    }
-
-    /// One axis split into two, the first taking its most significant variables:
-    /// the head split of 256 lanes into (8 heads, 32 lanes).
-    pub fn split_axis(
-        &self,
-        name: &str,
-        outer: (&str, usize),
-        inner: (&str, usize),
-    ) -> Result<Self> {
-        let i = self.index_of(name)?;
-        let (outer, inner) = (Axis::new(outer.0, outer.1), Axis::new(inner.0, inner.1));
-        if outer.log + inner.log != self.axes[i].log {
-            return Err(PolyError::Shape(format!(
-                "split of {name} ({} variables) into {} and {} variables",
-                self.axes[i].log, outer.log, inner.log
-            )));
-        }
-        let mut axes = self.axes.clone();
-        axes.splice(i..=i, [outer, inner]);
-        self.check_relabel(Self::from_axes(axes)?)
-    }
-
-    /// Two adjacent axes merged into one, the inverse of `split_axis`.
-    pub fn merge_axes(&self, outer: &str, inner: &str, name: &str) -> Result<Self> {
-        let i = self.index_of(outer)?;
-        if self.index_of(inner)? != i + 1 {
-            return Err(PolyError::Shape(format!(
-                "{outer} and {inner} are not adjacent"
-            )));
-        }
-        let (o, n) = (&self.axes[i], &self.axes[i + 1]);
-        let size = if n.is_full() {
-            o.size << n.log
-        } else if o.size == 1 {
-            n.size
-        } else {
-            return Err(PolyError::Shape(format!(
-                "merge of {outer} ({} of {}) and {inner} ({} of {}) is not a rectangle",
-                o.size,
-                o.padded_size(),
-                n.size,
-                n.padded_size()
-            )));
-        };
-        let merged = Axis::padded(name, size, o.log + n.log);
-        let mut axes = self.axes.clone();
-        axes.splice(i..=i + 1, [merged]);
-        self.check_relabel(Self::from_axes(axes)?)
-    }
-
     pub fn rename_axis(&self, name: &str, new_name: &str) -> Result<Self> {
         let i = self.index_of(name)?;
         let mut axes = self.axes.clone();
@@ -405,7 +317,7 @@ impl Layout {
         )
     }
 
-    /// The axes in another order; the data must then move, see `Tensor::transpose_copy`.
+    /// The axes in another order; the data must then move.
     pub fn permuted(&self, order: &[&str]) -> Result<Self> {
         if order.len() != self.ndim() {
             return Err(PolyError::Shape(format!(
@@ -560,30 +472,26 @@ mod tests {
     fn relabelings() {
         // The head split of E = 192 padded to 256 into 6 heads of 32 lanes.
         let e = Layout::new(&[("t", 40), ("e", 192)]).unwrap();
-        let split = e.split_axis("e", ("head", 6), ("lane", 32)).unwrap();
-        assert_eq!(split.axes()[1], Axis::new("head", 6));
-        assert_eq!(split.axes()[2], Axis::new("lane", 32));
-        assert_eq!(split.merge_axes("head", "lane", "e").unwrap(), e);
-        assert_eq!(
-            e.reshape(&[("t", 40), ("head", 6), ("lane", 32)]).unwrap(),
-            split
-        );
+        let split = Layout::new(&[("t", 40), ("head", 6), ("lane", 32)]).unwrap();
+        assert!(e.same_real_positions(&split));
         // 40 = 5 · 8: the split (5, 8) keeps the real positions, the split (10, 4) too,
         // but a split of 6 lanes into (2, 3) does not.
-        assert!(e.split_axis("t", ("a", 5), ("b", 8)).is_ok());
-        assert!(e.split_axis("t", ("a", 10), ("b", 4)).is_ok());
-        assert!(e.split_axis("t", ("a", 3), ("b", 16)).is_err());
+        let t = |a: usize, b: usize| Layout::new(&[("a", a), ("b", b), ("e", 192)]).unwrap();
+        assert!(e.same_real_positions(&t(5, 8)));
+        assert!(e.same_real_positions(&t(10, 4)));
+        assert!(!e.same_real_positions(&t(3, 16)));
         let six = Layout::new(&[("x", 6)]).unwrap();
-        assert!(six.split_axis("x", ("a", 2), ("b", 3)).is_err());
-        assert!(six.split_axis("x", ("a", 3), ("b", 2)).is_ok());
+        assert!(!six.same_real_positions(&Layout::new(&[("a", 2), ("b", 3)]).unwrap()));
+        assert!(six.same_real_positions(&Layout::new(&[("a", 3), ("b", 2)]).unwrap()));
         // Padding beyond the next power of two is a leading zero variable.
-        let wide = Layout::padded(&[("x", 6, 4)]).unwrap();
-        assert_eq!(
-            wide.reshape_padded(&[("z", 1, 1), ("x", 6, 3)]).unwrap(),
-            Layout::padded(&[("z", 1, 1), ("x", 6, 3)]).unwrap()
-        );
-        assert!(wide.reshape_padded(&[("x", 6, 3), ("z", 1, 1)]).is_err());
-        assert!(wide.reshape(&[("z", 1), ("x", 6)]).is_err());
+        let wide = Layout::from_axes(vec![Axis::padded("x", 6, 4)]).unwrap();
+        let z = |first: bool| {
+            let (z, x) = (Axis::padded("z", 1, 1), Axis::padded("x", 6, 3));
+            Layout::from_axes(if first { vec![z, x] } else { vec![x, z] }).unwrap()
+        };
+        assert!(wide.same_real_positions(&z(true)));
+        assert!(!wide.same_real_positions(&z(false)));
+        assert!(!wide.same_real_positions(&Layout::new(&[("z", 1), ("x", 6)]).unwrap()));
         assert_eq!(
             e.without(&["e"]).unwrap(),
             Layout::new(&[("t", 40)]).unwrap()

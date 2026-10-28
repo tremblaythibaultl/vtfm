@@ -1760,6 +1760,20 @@ mod tests {
         Tensor::from_values(layout.clone(), &v).unwrap()
     }
 
+    /// The values of the committed table columns, by node name, for the witness.
+    fn table_columns(graph: &Graph) -> Vec<(String, Tensor<F>)> {
+        graph
+            .table_params
+            .iter()
+            .map(|&(id, t, c)| {
+                (
+                    graph.nodes[id].name.clone(),
+                    graph.tables[t].column_tensor(c),
+                )
+            })
+            .collect()
+    }
+
     fn run(graph: &Graph, witness: &Witness) -> Result<()> {
         let pcs = TrivialPcs;
         let public = statement(graph, &pcs, witness)?;
@@ -2364,7 +2378,7 @@ mod tests {
             let mut given = Witness::default();
             given.insert("a", Tensor::from_i64("n", &[3, 7, 0, 11, 7]).unwrap());
             given.insert("y", Tensor::from_i64("n", ys).unwrap());
-            for (name, t) in graph.table_columns() {
+            for (name, t) in table_columns(graph) {
                 given.insert(&name, t);
             }
             complete(graph, &given, &mut CostSheet::default()).unwrap()
@@ -2394,7 +2408,7 @@ mod tests {
         let forged_graph = graph_of(&changed);
         assert_eq!(forged_graph.describe(), graph.describe());
         let forged = witness_of(&forged_graph, &[9, 50, 0, 121, 50]);
-        let true_column = graph.table_columns().into_iter().next().unwrap().1;
+        let true_column = table_columns(&graph).into_iter().next().unwrap().1;
         let known = Known::commit(pcs, &[("sq/y", &true_column)]).unwrap();
         let mut tp = new_transcript(b"gkr-test");
         let (proof, _) = prove_with(&forged_graph, pcs, &forged, &[&known], &[], &mut tp).unwrap();

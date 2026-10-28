@@ -24,4 +24,4 @@ pub use forward::{
 };
 pub use ops::{LayerNormStats, ModelError, Ops, SiteStats, layernorm_stats};
 pub use tensor::IntTensor;
-pub use trace::{CheckSink, DigestSink, NullSink, TraceError, TraceSink};
+pub use trace::{CheckSink, NullSink, TraceError, TraceSink};

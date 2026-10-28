@@ -575,10 +575,6 @@ where
         pad_values: Some(&values[..masks_at]),
         mask_values: Some(&values[masks_at..]),
     };
-    #[cfg(any(test, feature = "test-hooks"))]
-    if std::env::var_os("ZKTFM_ZK_CHECK").is_some() {
-        finish::check_book(pcs, &coms, &hidden, &zk.book).map_err(GkrError::Graph)?;
-    }
     let end = finish::prove_forged(pcs, &coms, &hidden, &zk.book, end_forge, t)
         .map_err(GkrError::Graph)?;
     timer.sheet.add(

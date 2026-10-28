@@ -1,5 +1,5 @@
 //! The degree-three layer of a fraction tree (plan, Section 3.2), the circuit of
-//! LogUp-GKR which M3 consumes. From pairs `(p, q)` over variables `(b, x)`, the
+//! LogUp-GKR (`logup`). From pairs `(p, q)` over variables `(b, x)`, the
 //! next layer is `p'(x) = p(0,x) q(1,x) + p(1,x) q(0,x)` and `q'(x) = q(0,x) q(1,x)`,
 //! so that `p'/q'` summed over `x` is `Σ p/q` summed over `(b, x)`; the root of a
 //! tree of `n` layers is the fraction `Σ_i p_i / q_i`. Claims `p'(r)` and `q'(r)`
@@ -63,15 +63,6 @@ impl<EF: Field> FractionTree<EF> {
 
     pub fn layer(&self, j: usize) -> (&[EF], &[EF]) {
         (&self.p[j], &self.q[j])
-    }
-
-    /// The leaves mutated, for the soundness tests: the layers are recomputed.
-    pub fn with_leaf(&self, index: usize, p: EF, q: EF) -> Self {
-        let mut leaves_p = self.p[0].clone();
-        let mut leaves_q = self.q[0].clone();
-        leaves_p[index] = p;
-        leaves_q[index] = q;
-        Self::new(leaves_p, leaves_q)
     }
 }
 
@@ -185,7 +176,7 @@ where
     let lambda = t.sample_ext();
     let (p, q) = tree.layer(j - 1);
     let r = &claims[0].point;
-    let mut prover = FractionProver::new(eq_table(r), p, q, 0, lambda);
+    let mut prover = FractionProver::new(eq_table(r), p, q, lambda);
     let claimed = claims[0].value + lambda * claims[1].value;
     let (sumcheck, rho) = rounds::generic(&mut prover, t, shape.depth - j, claimed);
     let (_, values) = prover.finish();
@@ -366,6 +357,17 @@ mod tests {
     use super::*;
     use crate::poly::{EF, F, Layout, Tensor};
     use crate::sumcheck::new_transcript;
+
+    impl FractionTree<EF> {
+        /// The leaves mutated, for the soundness tests: the layers are recomputed.
+        fn with_leaf(&self, index: usize, p: EF, q: EF) -> Self {
+            let mut leaves_p = self.p[0].clone();
+            let mut leaves_q = self.q[0].clone();
+            leaves_p[index] = p;
+            leaves_q[index] = q;
+            Self::new(leaves_p, leaves_q)
+        }
+    }
 
     fn ext(rng: &mut SmallRng) -> EF {
         EF::from_basis_coefficients_fn(|_| rng.random::<F>())

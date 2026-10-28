@@ -1,10 +1,10 @@
 //! The trivial commitment (plan, Section 3.5): a Merkle root under Keccak-256 over
 //! the values of each tensor of a group, eight base-field elements per leaf, opened
-//! by sending every value of a claimed tensor. The verifier rebuilds the root from the values, checks that the
-//! padded positions hold zeros when it is asked to and evaluates the polynomial at
-//! the claim's point itself. It is sound, the opening is of the size of the tensor, and it costs the
-//! prover one hash per eight values, so that the milestones up to M7 measure the
-//! sumchecks and the lookups alone.
+//! by sending every value of a claimed tensor. The verifier rebuilds the root from
+//! the values, checks that the padded positions hold zeros when it is asked to and
+//! evaluates the polynomial at the claim's point itself. It is sound, the opening is
+//! of the size of the tensor, and it costs the prover one hash per eight values, so
+//! that a proof under it measures the sumchecks and the lookups alone.
 
 use p3_field::{ExtensionField, PrimeField64};
 use p3_keccak::Keccak256Hash;

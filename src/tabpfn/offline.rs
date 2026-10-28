@@ -156,8 +156,10 @@ impl<P: Pcs<F, EF>> Offline<P> {
         })
     }
 
-    /// Commit again to the cache and the boundaries as they now are, and bind the
-    /// statement to them: what a prover which changed them would publish.
+    /// For the tests only: commit again to the cache and the boundaries as they now
+    /// are, without the pass which derives them, and bind the statement to them: what
+    /// a prover which changed them would publish.
+    #[doc(hidden)]
     pub fn recommit(
         &mut self,
         pcs: &P,
@@ -177,7 +179,7 @@ impl<P: Pcs<F, EF>> Offline<P> {
     }
 
     /// The commitments the verifier is given.
-    pub fn proof_of(&self, chunks: Vec<(Chunk, ProofOf<P>)>) -> OfflineProofOf<P> {
+    fn proof_of(&self, chunks: Vec<(Chunk, ProofOf<P>)>) -> OfflineProofOf<P> {
         OfflineProof {
             cut: self.cut,
             com_kv: self.com_kv.commitment().clone(),
@@ -349,7 +351,7 @@ pub fn pairs(graph: &Graph) -> usize {
 
 /// The witness of a chunk, completed, and the times it took.
 #[allow(clippy::too_many_arguments)]
-pub fn chunk_complete<P: Pcs<F, EF>>(
+fn chunk_complete<P: Pcs<F, EF>>(
     graph: &Graph,
     params: &Params,
     off: &Offline<P>,

@@ -32,7 +32,9 @@ impl Witness {
         self.values.insert(name.to_string(), tensor);
     }
 
-    /// The witness with one entry of one tensor changed by `delta`, for the tests.
+    /// For the tests only: the witness with one entry of one tensor changed by
+    /// `delta`.
+    #[doc(hidden)]
     pub fn mutated(&self, name: &str, index: usize, delta: F) -> Result<Self> {
         let mut out = self.clone();
         let t = out

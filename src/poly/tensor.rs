@@ -1,8 +1,8 @@
 //! A tensor as a dense multilinear polynomial over its padded axes: the embedding
-//! of the integers, the restriction to a point on any axes, the evaluation and the
-//! relabelings. The variable order is the one of the module documentation.
+//! of the integers, the restriction to a point on one axis, the evaluation and the
+//! broadcast. The variable order is the one of the module documentation.
 
-use p3_field::{Algebra, ExtensionField, Field, PrimeField64};
+use p3_field::{Algebra, Field, PrimeField64};
 use rayon::prelude::*;
 
 use super::eq::{eq_table, restrict_vars};
@@ -130,53 +130,25 @@ impl<A: Field> Tensor<A> {
         out
     }
 
-    /// The polynomial with the named axes fixed to the given points, over the
-    /// remaining axes in their order. The axes may be leading, trailing or in the
-    /// middle; a middle axis is a strided fold. Cost: one multiply-add per entry for
-    /// the first axis, then the same on the folded table.
-    pub fn restrict<EF>(&self, bindings: &[(&str, &[EF])]) -> Result<Tensor<EF>>
+    /// The polynomial with the named axis fixed to the given point, over the
+    /// remaining axes in their order. The axis may be leading, trailing or in the
+    /// middle; a middle axis is a strided fold. Cost: one multiply-add per entry.
+    pub fn restrict<EF>(&self, name: &str, point: &[EF]) -> Result<Tensor<EF>>
     where
         EF: Field + Algebra<A>,
     {
-        let mut indices: Vec<(usize, &[EF])> = bindings
-            .iter()
-            .map(|&(name, point)| Ok((self.layout.index_of(name)?, point)))
-            .collect::<Result<_>>()?;
-        indices.sort_by_key(|&(i, _)| i);
-        for w in indices.windows(2) {
-            if w[0].0 == w[1].0 {
-                return Err(PolyError::DuplicateAxis(
-                    self.layout.axes()[w[0].0].name.clone(),
-                ));
-            }
+        let i = self.layout.index_of(name)?;
+        let vars = self.layout.vars(i);
+        if point.len() != vars.len() {
+            return Err(PolyError::Shape(format!(
+                "axis {} has {} variables, point has {}",
+                name,
+                vars.len(),
+                point.len()
+            )));
         }
-        let mut layout = self.layout.clone();
-        let mut evals: Option<Vec<EF>> = None;
-        // Restrict from the last named axis to the first, so that the variable
-        // positions of the axes still to do are unchanged.
-        for &(i, point) in indices.iter().rev() {
-            let vars = layout.vars(i);
-            if point.len() != vars.len() {
-                return Err(PolyError::Shape(format!(
-                    "axis {} has {} variables, point has {}",
-                    layout.axes()[i].name,
-                    vars.len(),
-                    point.len()
-                )));
-            }
-            let n = layout.num_variables();
-            evals = Some(match &evals {
-                None => restrict_vars(&self.evals, n, vars, point),
-                Some(e) => restrict_vars(e, n, vars, point),
-            });
-            let name = layout.axes()[i].name.clone();
-            layout = layout.without(&[&name])?;
-        }
-        let evals = match evals {
-            Some(e) => e,
-            None => self.evals.iter().map(|&v| EF::from(v)).collect(),
-        };
-        Tensor::new(layout, evals)
+        let evals = restrict_vars(&self.evals, self.layout.num_variables(), vars, point);
+        Tensor::new(self.layout.without(&[name])?, evals)
     }
 
     /// The evaluation at a point of all the variables, most significant first.
@@ -201,32 +173,6 @@ impl<A: Field> Tensor<A> {
         eq.iter().zip(&self.evals).map(|(&e, &v)| e * v).sum()
     }
 
-    /// The same data under new axes, see `Layout::reshape`.
-    pub fn reshape(self, axes: &[(&str, usize)]) -> Result<Self> {
-        let layout = self.layout.reshape(axes)?;
-        Ok(Self { layout, ..self })
-    }
-
-    pub fn split_axis(
-        self,
-        name: &str,
-        outer: (&str, usize),
-        inner: (&str, usize),
-    ) -> Result<Self> {
-        let layout = self.layout.split_axis(name, outer, inner)?;
-        Ok(Self { layout, ..self })
-    }
-
-    pub fn merge_axes(self, outer: &str, inner: &str, name: &str) -> Result<Self> {
-        let layout = self.layout.merge_axes(outer, inner, name)?;
-        Ok(Self { layout, ..self })
-    }
-
-    pub fn rename_axis(self, name: &str, new_name: &str) -> Result<Self> {
-        let layout = self.layout.rename_axis(name, new_name)?;
-        Ok(Self { layout, ..self })
-    }
-
     /// This tensor repeated over the other axes of a layout which contains its own.
     pub fn broadcast(&self, to: &Layout) -> Result<Self> {
         if to == &self.layout {
@@ -239,40 +185,6 @@ impl<A: Field> Tensor<A> {
             .map(|x| self.evals[proj.apply(x)])
             .collect();
         Tensor::new(to.clone(), evals)
-    }
-
-    /// The axes in another order. This moves every entry; the drivers address axes
-    /// by name so that it is rarely needed.
-    pub fn transpose_copy(&self, order: &[&str]) -> Result<Self> {
-        let layout = self.layout.permuted(order)?;
-        let perm: Vec<usize> = order
-            .iter()
-            .map(|n| self.layout.index_of(n))
-            .collect::<Result<_>>()?;
-        let old_logs: Vec<usize> = self.layout.axes().iter().map(|a| a.log).collect();
-        // Stride of each old axis in the old flat index.
-        let mut old_strides = vec![0usize; old_logs.len()];
-        let mut shift = 0;
-        for d in (0..old_logs.len()).rev() {
-            old_strides[d] = shift;
-            shift += old_logs[d];
-        }
-        let new_logs: Vec<usize> = perm.iter().map(|&d| old_logs[d]).collect();
-        let n = layout.num_variables();
-        let evals: Vec<A> = (0..1usize << n)
-            .into_par_iter()
-            .map(|new_flat| {
-                let mut rem = new_flat;
-                let mut old_flat = 0;
-                for d in (0..perm.len()).rev() {
-                    let i = rem & ((1 << new_logs[d]) - 1);
-                    rem >>= new_logs[d];
-                    old_flat |= i << old_strides[perm[d]];
-                }
-                self.evals[old_flat]
-            })
-            .collect();
-        Tensor::new(layout, evals)
     }
 }
 
@@ -307,16 +219,6 @@ impl<F: PrimeField64> Tensor<F> {
             .map(unembed)
             .collect::<Result<Vec<i64>>>()?;
         Ok(IntTensor::new(self.layout.real_sizes(), data))
-    }
-}
-
-impl<F: Field> Tensor<F> {
-    /// The evaluations lifted into an extension field.
-    pub fn lift<EF: ExtensionField<F>>(&self) -> Tensor<EF> {
-        Tensor {
-            layout: self.layout.clone(),
-            evals: self.evals.par_iter().map(|&v| EF::from(v)).collect(),
-        }
     }
 }
 
@@ -385,9 +287,9 @@ mod tests {
         let full = point(&mut rng, n);
         assert_eq!(t.eval(&full), t.eval_naive(&full));
 
-        // Each axis alone, then the restricted tensor evaluated at the rest of the point.
+        // Each axis, then the restricted tensor evaluated at the rest of the point.
         for (name, range) in [("a", 0..2), ("b", 2..5), ("c", 5..6)] {
-            let r = t.restrict(&[(name, &full[range.clone()])]).unwrap();
+            let r = t.restrict(name, &full[range.clone()]).unwrap();
             assert_eq!(r.layout().ndim(), 2);
             let rest: Vec<EF> = full
                 .iter()
@@ -399,24 +301,13 @@ mod tests {
             // A restricted tensor restricted again on a middle or trailing axis.
             let other = r.layout().axes()[0].name.clone();
             let ov = r.layout().vars(0);
-            let rr = r.restrict(&[(&other, &rest[ov.clone()])]).unwrap();
+            let rr = r.restrict(&other, &rest[ov.clone()]).unwrap();
             let rest2: Vec<EF> = rest[ov.end..].to_vec();
             assert_eq!(rr.eval_naive(&rest2), t.eval_naive(&full));
         }
-        // Two axes at once, leading and trailing, leaving the middle one.
-        let r = t
-            .restrict(&[("c", &full[5..6]), ("a", &full[0..2])])
-            .unwrap();
-        assert_eq!(r.layout().axes()[0].name, "b");
-        assert_eq!(r.eval_naive(&full[2..5]), t.eval_naive(&full));
-        // Every axis: the constant is the evaluation.
-        let all = t
-            .restrict(&[("a", &full[0..2]), ("b", &full[2..5]), ("c", &full[5..6])])
-            .unwrap();
-        assert_eq!(all.evals(), &[t.eval_naive(&full)]);
         // A wrong point length and an unknown axis are errors.
-        assert!(t.restrict(&[("a", &full[0..1])]).is_err());
-        assert!(t.restrict(&[("z", &full[0..1])]).is_err());
+        assert!(t.restrict("a", &full[0..1]).is_err());
+        assert!(t.restrict("z", &full[0..1]).is_err());
     }
 
     /// A restriction of an extension-field tensor, as the prover's working tables need.
@@ -427,38 +318,9 @@ mod tests {
         let values: Vec<EF> = (0..32).map(|_| ext(&mut rng)).collect();
         let t = Tensor::new(layout, values).unwrap();
         let p = point(&mut rng, 5);
-        let r = t.restrict(&[("b", &p[2..5])]).unwrap();
+        let r = t.restrict("b", &p[2..5]).unwrap();
         assert_eq!(r.eval_naive(&p[0..2]), t.eval_naive(&p));
         assert_eq!(t.eval(&p), t.eval_naive(&p));
-    }
-
-    #[test]
-    fn relabelings_move_no_data_and_transpose_does() {
-        let mut rng = SmallRng::seed_from_u64(9);
-        let t = IntTensor::new(
-            vec![3, 8],
-            (0..24).map(|_| rng.random_range(-100..100)).collect(),
-        );
-        let p = Tensor::<F>::from_int(&["t", "e"], &t).unwrap();
-        let split = p.clone().split_axis("e", ("h", 2), ("d", 4)).unwrap();
-        assert_eq!(split.evals(), p.evals());
-        assert_eq!(
-            split.to_int().unwrap(),
-            t.heads(2).merge_heads().reshape(vec![3, 2, 4])
-        );
-        let back = split.clone().merge_axes("h", "d", "e").unwrap();
-        assert_eq!(back, p);
-        // The transpose to (h, t, d) is the head split of the integer tensor.
-        let heads = split.transpose_copy(&["h", "t", "d"]).unwrap();
-        assert_eq!(heads.to_int().unwrap(), t.heads(2));
-        // As polynomials, a transpose permutes the variables of the point.
-        let q = point(&mut rng, split.num_variables());
-        let perm: Vec<EF> = [&q[2..3], &q[0..2], &q[3..5]].concat();
-        assert_eq!(heads.eval_naive(&perm), split.eval_naive(&q));
-        // 24 = 3 · 8 rows of a full axis: the flat vector has the same real positions.
-        assert_eq!(p.clone().reshape(&[("x", 24)]).unwrap().layout().ndim(), 1);
-        assert!(p.clone().reshape(&[("a", 4), ("b", 6)]).is_err());
-        assert_eq!(p.clone().reshape(&[("t", 3), ("e", 8)]).unwrap(), p);
     }
 
     /// A tensor over some of the axes of a layout, broadcast over the others, is the

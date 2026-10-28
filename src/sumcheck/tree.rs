@@ -138,15 +138,6 @@ impl<A: Field> ProductTree<A> {
             .find(|&i| self.layout.vars(i).start == self.split && self.layout.axes()[i].log > 0)
             .expect("the axis exists")
     }
-
-    /// The leaves mutated at a padded flat index, for the soundness tests.
-    pub fn with_leaf(&self, index: usize, value: A) -> Self {
-        let mut leaves = self.layers[0].clone();
-        leaves[index] = value;
-        let axis = self.layout.axes()[self.axis_index()].name.clone();
-        let tensor = Tensor::new(self.layout.clone(), leaves).unwrap();
-        Self::new(&tensor, &axis).unwrap()
-    }
 }
 
 /// The leaves' layout and axis, and the names of the leaves and of the root.
@@ -436,6 +427,17 @@ mod tests {
     use super::*;
     use crate::poly::{EF, F, embed};
     use crate::sumcheck::new_transcript;
+
+    impl<A: Field> ProductTree<A> {
+        /// The leaves mutated at a padded flat index, for the soundness tests.
+        fn with_leaf(&self, index: usize, value: A) -> Self {
+            let mut leaves = self.layers[0].clone();
+            leaves[index] = value;
+            let axis = self.layout.axes()[self.axis_index()].name.clone();
+            let tensor = Tensor::new(self.layout.clone(), leaves).unwrap();
+            Self::new(&tensor, &axis).unwrap()
+        }
+    }
 
     fn ext(rng: &mut SmallRng) -> EF {
         EF::from_basis_coefficients_fn(|_| rng.random::<F>())
