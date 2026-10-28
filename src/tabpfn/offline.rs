@@ -67,11 +67,15 @@ pub fn com_x_committed<C: Clone>(
 /// The digest of `com_X` from its commitment and the sizes of the training set,
 /// which a verifier compares with the digest it trusts.
 pub fn com_x_digest<C: serde::Serialize + Clone>(
+    scheme: &str,
     params: &Params,
     dims: QueryDims,
     commitment: &C,
 ) -> Result<[u8; 32]> {
-    digest_of("com_X", &[com_x_committed(params, dims, commitment)?])
+    digest_of(
+        &super::setup::with_scheme("com_X", scheme),
+        &[com_x_committed(params, dims, commitment)?],
+    )
 }
 
 /// The boundaries of a cut as the verifier holds them, one commitment each, in name
@@ -503,14 +507,18 @@ impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
                 "the parameter file and com_W are not those of the trusted checkpoint".into(),
             ));
         }
-        if com_x_digest(params, dims, &trusted.com_x)? != trusted.com_x_digest {
+        let scheme = super::setup::masked_scheme(pcs);
+        if com_x_digest(&scheme, params, dims, &trusted.com_x)? != trusted.com_x_digest {
             return Err(TabpfnError::Statement(
                 "com_X and the sizes of the training set are not the trusted ones".into(),
             ));
         }
-        let com_kv_digest = com_kv_digest(params, dims.n, dims.columns(), com_kv)?;
+        let com_kv_digest = com_kv_digest(&scheme, params, dims.n, dims.columns(), com_kv)?;
         let layouts: BTreeMap<String, Layout> = boundary_layouts(params, dims, cut)?;
-        let boundaries_digest = digest_of("boundaries", &boundary_groups(&layouts, boundaries)?)?;
+        let boundaries_digest = digest_of(
+            &super::setup::with_scheme("boundaries", &scheme),
+            &boundary_groups(&layouts, boundaries)?,
+        )?;
         Ok(Self {
             trusted,
             cut,

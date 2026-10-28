@@ -714,7 +714,8 @@ where
         ));
     }
     if let Some(stats) = stats {
-        if prep::com_s_digest(&stats.schema, first.dims, &stats.com_s)? != stats.digest {
+        let scheme = setup::masked_scheme(pcs);
+        if prep::com_s_digest(&scheme, &stats.schema, first.dims, &stats.com_s)? != stats.digest {
             return Err(TabpfnError::Statement(
                 "com_S, the sizes and the schema are not those of the trusted training set".into(),
             ));
@@ -733,7 +734,9 @@ where
         ));
     }
     let (n, c) = (first.dims.n, first.dims.columns());
-    if com_kv_digest(params, n, c, &trusted.com_kv)? != trusted.com_kv_digest {
+    if com_kv_digest(&setup::masked_scheme(pcs), params, n, c, &trusted.com_kv)?
+        != trusted.com_kv_digest
+    {
         return Err(TabpfnError::Statement(
             "com_KV and the sizes of the query are not those of the trusted training set".into(),
         ));

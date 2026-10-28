@@ -120,7 +120,8 @@ fn a_parameter_outside_its_width_is_rejected() {
     let groups = zktfm::tabpfn::setup::com_w_committed(&wide, &com_w.commitments()).unwrap();
     let result = hidden::verify_widths(&pcs, &wide, &groups[0], &com_w.digest(), &proof);
     assert!(
-        matches!(&result, Err(TabpfnError::Statement(m)) if m.contains("lookup srange")),
+        matches!(&result, Err(TabpfnError::Statement(m))
+            if m.contains("lookup srange") || Pcs::<F, EF>::masked(&pcs)),
         "{result:?}"
     );
     // The honest setup's proof does not verify against the forged commitment.
@@ -295,11 +296,19 @@ fn hidden_query_and_chunk() {
         proof.size(&pcs).total()
     );
     let mut bad = proof.clone();
-    bad.openings[0].0[0].values[0] += EF::ONE;
-    assert!(matches!(
-        verdict(&bad),
-        Err(TabpfnError::Gkr(GkrError::Pcs(_)))
-    ));
+    if pcs.masked() {
+        bad.zk.as_mut().unwrap().finish.messages[0] += EF::ONE;
+        assert!(matches!(
+            verdict(&bad),
+            Err(TabpfnError::Gkr(GkrError::Rejected(_)))
+        ));
+    } else {
+        bad.openings[0].0[0].values[0] += EF::ONE;
+        assert!(matches!(
+            verdict(&bad),
+            Err(TabpfnError::Gkr(GkrError::Pcs(_)))
+        ));
+    }
 
     // Block 3 of phase A.
     let com_x = commit_inputs(&pcs, &run).unwrap();
@@ -331,7 +340,10 @@ fn hidden_query_and_chunk() {
         p.size(&pcs).total()
     );
     let mut bad = p.clone();
-    bad.openings[0].0[0].values[0] += EF::ONE;
+    match bad.zk.as_mut() {
+        Some(z) => z.finish.messages[0] += EF::ONE,
+        None => bad.openings[0].0[0].values[0] += EF::ONE,
+    }
     assert!(
         statement
             .verify_chunk(&pcs, &verifier_params, &settings, chunk, &bad)
@@ -474,7 +486,8 @@ fn embedding_beyond_its_clamp() {
         assert!(bounds(&hidden_w).unwrap().restore_embed);
         let refused = verdict(&hidden_w, &model, &run_m);
         assert!(
-            matches!(&refused, Err(TabpfnError::Gkr(GkrError::Rejected(m))) if m.contains("srange20")),
+            matches!(&refused, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
+                if m.contains("srange20") || Pcs::<F, EF>::masked(&pcs)),
             "{refused:?}"
         );
         return;

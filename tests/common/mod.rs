@@ -14,6 +14,17 @@ use zktfm::poly::{EF, F, Tensor, embed, unembed};
 use zktfm::tabpfn::offline::TrustedTraining;
 use zktfm::tabpfn::{ComW, Commitments, QueryDims, TabpfnError, Trusted, prove_views};
 
+/// Whether the proofs of the tests are masked (M11): `ZKTFM_ZK=1`. A masked verifier
+/// refuses a forged proof at the end, where its relations are batched, and cannot
+/// name the relation the forgery breaks: under masks the tests ask for a refusal.
+pub fn masked() -> bool {
+    assert!(
+        zktfm::pcs::trivial::masks_on() || std::env::var("ZKTFM_ZK").map_or(true, |v| v != "1"),
+        "ZKTFM_ZK=1 needs the tests built with --features test-hooks"
+    );
+    zktfm::pcs::trivial::masks_on()
+}
+
 /// Whether the tests of an export run under hidden weights (M10a): `ZKTFM_HIDDEN=1`.
 pub fn hidden() -> bool {
     std::env::var("ZKTFM_HIDDEN").is_ok_and(|v| v == "1")

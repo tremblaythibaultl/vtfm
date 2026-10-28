@@ -27,3 +27,5 @@ pub mod poly;
 pub mod sumcheck;
 /// The model mapped to the graph: the setup commitments, the graph and advice of a query, the online proof (M5).
 pub mod tabpfn;
+/// Zero-knowledge: the messages under pads, the verifier's forms of them, and the proof of their relations (M11).
+pub mod zk;

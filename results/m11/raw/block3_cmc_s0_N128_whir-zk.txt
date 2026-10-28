@@ -1,0 +1,53 @@
+phase A under whir-zk: cmc_s0_N128, N = 128, G = 5, C = 6, cut by block, 12 chunks, policy quotients=true cut=[], PerTable, limbs of 20
+setup: com_W and com_X 2.743 s, the pass of phase A 0.559 s, com_KV and 11 boundaries 0.323 s; the cache is the export's
+statement digest d7988e5eca54ecfb35ca39c0a7a009248efbdb2399dcc426df50c7a99e2b5757
+com_KV digest 2fafbe2445e5ae3cdf0835d9b1bf91b6f7cac722c471a46c0ed480f1262f2650
+block 3          513 nodes   89 constraints  180 sites in 22 instances      617472 pairs    23098882 committed  advice 0.151 s  limbs 0.423 s  prover 6.871 s  verifier 0.228 s  proof 4170220 B  11127 ns per pair
+total: prover 6.871 s, verifier 0.228 s, 617472 pairs, proofs 4170220 B; every chunk verified
+commitment: commit 1.222 s, open 3.989 s, 75.8% of the prover
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                   0.1208      6781952          0          0          0            0          0      1.7%
+commit                  1.2224            0          0   23098882          0            0          0     17.3%
+evaluate                0.2188            0          0          0          0            0          0      3.1%
+hadamard                0.0530      3603456          0          0          0            0    2251008      0.7%
+limbs                   0.0181            0          0          0          0            0          0      0.3%
+linear                  0.0110            0          0          0          0            0          0      0.2%
+lookup                  0.0856      1887216          0          0    1209600      8206848          0      1.2%
+matmul                  0.0220       462464    6127616          0          0            0          0      0.3%
+multiplicity            0.1863            0          0          0          0            0          0      2.6%
+open                    3.9890            0          0          0          0            0          0     56.4%
+product                 0.0365       823296          0          0          0            0     617472      0.5%
+range                   0.7486     13260636          0          0          0            0          0     10.6%
+table                   0.2296      4256236          0          0          0            0          0      3.2%
+zerocheck               0.1300      7954432          0          0          0            0          0      1.8%
+
+prover, category       seconds        terms restricted  committed    lookups  range limbs elementwise     share
+GELU                    0.2252      1048575          0    1048576     589824            0          0      3.2%
+LayerNorm               0.9171      7179198          0    3216384       2304      1368576    1338624     13.0%
+attention products      0.5002      3280464    1671168    1572864          0      1179648     294912      7.1%
+linear layers           2.3827     13008873    4456448    8912896          0      3833856          0     33.7%
+proof: boundaries       0.1280       262144          0          0          0            0          0      1.8%
+proof: input            0.2347       950272          0          0          0            0          0      3.3%
+proof: tables           1.2237      4256236          0    4256258          0            0          0     17.3%
+proof: witness          0.2188            0          0          0          0            0          0      3.1%
+residual additions      0.0110       786432          0          0          0            0          0      0.2%
+softmax                 1.2301      8257494          0    4091904     617472      1824768    1234944     17.4%
+       11.42 real        65.02 user         4.05 sys
+          3249815552  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              305228  page reclaims
+                   1  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   3  voluntary context switches
+              415118  involuntary context switches
+        883141346964  instructions retired
+        223446140176  cycles elapsed
+          4507504240  peak memory footprint

@@ -1,0 +1,16 @@
+kind,run,mode,prover_s,verifier_s,proof_b,openings_b,per_query_prover_s,per_query_proof_b,setup_proof_s,setup_proof_b,views_prove_s,views_verify_s,views_b,commit_s,peak_gb
+batch4,cmc_s0_N128,whir-zk,12.365,0.949,6172212,3871508,3.091,1543053,,,,,,,3.33
+batch4,cmc_s0_N128,zk-hidden,14.287,0.544,6400420,4093876,3.572,1600105,,,,,,,3.47
+batch4,cmc_s0_N128,zk,15.744,0.514,5774268,3468412,3.936,1443567,,,,,,,3.37
+block3,cmc_s0_N128,whir-zk,6.871,0.228,4170220,,,,,,,,,,3.03
+block3,cmc_s0_N128,zk-hidden,7.303,0.228,4735652,,,,,,,,,,3.47
+block3,cmc_s0_N128,zk,7.285,0.227,4735524,,,,,,,,,,3.47
+query,PhishingWebsites_s0_N1024,whir-zk,11.328,0.294,3542148,2647492,,,,,,,,,2.9
+query,PhishingWebsites_s0_N1024,zk-hidden,14.864,0.262,4365260,3465500,,,,,,,,,3.2
+query,PhishingWebsites_s0_N1024,zk,15.671,0.24,3743140,2844068,,,,,,,,,2.89
+query,cmc_s0_N128,whir-zk,5.918,0.327,3262320,2480896,,,,,,,,,2.91
+query,cmc_s0_N128,zk-hidden,5.034,0.244,4000408,3214040,,,,,,,,,2.54
+query,cmc_s0_N128,zk,6.339,0.218,3375504,2589824,,,,,,,,,3.21
+setup,,whir-zk,,,,,,,,,5.784,0.407,9763256,2.705,2.4
+setup,,zk-hidden,,,,,,,4.013,1941092,4.359,0.688,9994248,2.147,2.31
+setup,,zk,,,,,,,,,5.865,0.458,10639648,2.859,2.79

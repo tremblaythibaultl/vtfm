@@ -10,13 +10,14 @@
 
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field};
-use p3_sumcheck::generic_degree::{GenericDegreeProof, RoundProver};
+use p3_sumcheck::generic_degree::GenericDegreeProof;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::rounds::{DEGREE, FractionProver, insert_at};
+use super::rounds::{self, DEGREE, FractionProver, insert_at};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript, log2};
-use crate::poly::{eq_eval, eq_table};
+use crate::poly::{EF, F, eq_eval, eq_table};
+use crate::zk::{Masks, SClaim};
 
 /// The layers of a fraction tree, from the leaves (layer 0, `n` variables) to the
 /// root (layer `n`, one pair). Each layer sums out the first variable of the one below.
@@ -186,9 +187,9 @@ where
     let r = &claims[0].point;
     let mut prover = FractionProver::new(eq_table(r), p, q, 0, lambda);
     let claimed = claims[0].value + lambda * claims[1].value;
-    let (sumcheck, rho) = prover.prove::<F, T>(t, shape.depth - j, DEGREE, 0, claimed);
+    let (sumcheck, rho) = rounds::generic(&mut prover, t, shape.depth - j, claimed);
     let (_, values) = prover.finish();
-    t.observe_exts(&values);
+    t.send_exts(&values);
     let mu = t.sample_ext();
     let below = merged_claims(shape, j - 1, rho.as_slice(), &values, mu);
     Ok((FractionLayerProof { sumcheck, values }, below))
@@ -304,6 +305,54 @@ where
     let mut claims = root.clone();
     for (j, layer) in (1..=shape.depth).rev().zip(&proof.layers) {
         claims = verify_layer(shape, j, &claims, layer, t)?;
+    }
+    Ok(claims)
+}
+
+/// `verify` on a masked proof (M11): from the claims on the root, whose values are
+/// forms, to the claims on the leaves.
+pub fn verify_masked<T>(
+    shape: &FractionShape,
+    root: &[SClaim; 2],
+    zk: &mut Masks<'_>,
+    t: &mut T,
+) -> Result<[SClaim; 2]>
+where
+    T: Transcript<F, EF>,
+{
+    let mut claims = root.clone();
+    for j in (1..=shape.depth).rev() {
+        let (pn, qn) = shape.names(j);
+        for (c, name) in claims.iter().zip([&pn, &qn]) {
+            if &c.tensor != name || c.point.len() != shape.depth - j {
+                return Err(SumcheckError::Claim(format!(
+                    "a claim on {} where layer {j} is {name}",
+                    c.tensor
+                )));
+            }
+        }
+        crate::zk::observe_claim(t, &claims[0]);
+        crate::zk::observe_claim(t, &claims[1]);
+        let lambda: EF = t.sample_ext();
+        let claimed = &claims[0].value + &claims[1].value.scale(lambda);
+        let (rho, final_sum) = rounds::verify_masked(zk, shape.depth - j, claimed, t)?;
+        let v = zk.read(t, 4).map_err(SumcheckError::Rejected)?;
+        let eq = eq_eval(&claims[0].point, &rho);
+        zk.book.equal_products(
+            &final_sum,
+            &[
+                (eq, &v[0], &v[3]),
+                (eq, &v[1], &v[2]),
+                (eq * lambda, &v[2], &v[3]),
+            ],
+        );
+        let mu: EF = t.sample_ext();
+        let point = insert_at(&rho, 0, mu);
+        let (pb, qb) = shape.names(j - 1);
+        claims = [
+            SClaim::new(&pb, point.clone(), &v[0] + &(&v[1] - &v[0]).scale(mu)),
+            SClaim::new(&qb, point, &v[2] + &(&v[3] - &v[2]).scale(mu)),
+        ];
     }
     Ok(claims)
 }

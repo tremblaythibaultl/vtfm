@@ -7,14 +7,15 @@
 //! which the graph prover batches with the other claims on each tensor.
 
 use p3_challenger::fs::TranscriptField;
-use p3_field::{ExtensionField, Field};
+use p3_field::{ExtensionField, Field, PrimeCharacteristicRing};
 use p3_sumcheck::SumcheckData;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Layout, Tensor, eq_eval};
+use crate::poly::{EF, F, Layout, Tensor, eq_eval};
+use crate::zk::{Masks, SClaim, Sym, sym};
 
 /// The relation: the common layout and the named terms with their coefficients.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,10 +115,9 @@ where
     let rho = t.sample_exts(shape.rounds());
     // The combination goes straight into the packed table of the engine.
     let evals = Table::<F, EF>::lift_with(shape.layout.len(), |x| combination(shape, tensors, x));
-    let poly = engine::product(evals, Table::eq(&rho, EF::ONE));
-    let (rounds, r, _) = engine::prove_rounds(poly, t);
+    let (rounds, r, _) = engine::sumcheck(evals, Table::eq(&rho, EF::ONE), t);
     let values: Vec<EF> = tensors.iter().map(|x| x.eval(&r)).collect();
-    t.observe_exts(&values);
+    t.send_exts(&values);
     let claims = shape
         .terms
         .iter()
@@ -163,6 +163,39 @@ where
         .iter()
         .zip(&proof.values)
         .map(|((name, _), &v)| Claim::new(name, r.clone(), v))
+        .collect())
+}
+
+/// `verify` on a masked proof (M11): the final sum's relation goes to the book, and
+/// the claims carry the forms of the values.
+pub fn verify_masked<T>(
+    shape: &ZeroCheckShape<F>,
+    zk: &mut Masks<'_>,
+    t: &mut T,
+) -> Result<Vec<SClaim>>
+where
+    T: Transcript<F, EF>,
+{
+    let rho = t.sample_exts(shape.rounds());
+    let (r, final_sum) =
+        engine::verify_masked_rounds(zk, shape.rounds(), Sym::constant(EF::ZERO), t)?;
+    let values = zk
+        .read(t, shape.terms.len())
+        .map_err(SumcheckError::Rejected)?;
+    let combination = sym::combine(
+        shape
+            .terms
+            .iter()
+            .zip(&values)
+            .map(|((_, c), v)| (v, EF::from(*c))),
+    );
+    zk.book
+        .equal(&final_sum, &combination.scale(eq_eval(&rho, &r)));
+    Ok(shape
+        .terms
+        .iter()
+        .zip(values)
+        .map(|((name, _), v)| SClaim::new(name, r.clone(), v))
         .collect())
 }
 

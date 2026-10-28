@@ -1,0 +1,22 @@
+com_W of zktfm-v2 (bde30721bc) under whir-zk: 131 tensors, 14179088 padded entries, digest acb054c724590961aab68989a6bc10ad058239b98695fdf53b8fa7020f419934
+time: load 0.035 s, commit 2.147 s
+setup proof, every parameter within its declared width: prove 4.013 s, 1941092 B; widest rescale 2^52
+views proof, that the whole and the parts commit to the same tensors: prove 4.359 s, verify 0.688 s, 9994248 B
+       11.26 real        67.32 user         3.10 sys
+          2477080576  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              152256  page reclaims
+                   2  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   2  voluntary context switches
+              354903  involuntary context switches
+        874402654661  instructions retired
+        227083201594  cycles elapsed
+          2473543888  peak memory footprint

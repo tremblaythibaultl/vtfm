@@ -1,14 +1,15 @@
 # Proofs of TabPFN v2 inference: the costs of both phases
 
-This note is the write-up of milestones M5 to M10a of `docs/plan.md`. It states what
+This note is the write-up of milestones M5 to M11 of `docs/plan.md`. It states what
 the proofs show, gathers the prover times, memories, proof sizes and verifier times of
 the one-time phase and of a query against N and F, and positions them against zkLLM
 and zkGPT, with the caveats of `zkllm.md` and `zkgpt_report.md` of
 `../quantization_experiments/docs`. Every number is taken from the note named beside
-it, and an estimate is marked as such. The proofs are not zero-knowledge yet: the
-hiding commitments of M10a hide at most what no claim reaches, for one opening of a
-commitment, and the masking of the claims and the sumchecks, with the budget of
-repeated openings, is milestone M11 (`m10.md`).
+it, and an estimate is marked as such. Under `--zk` (M11, `m11.md`) the proofs are
+honest-verifier zero-knowledge: every message is sent under a one-time pad and the
+relations of the messages are proven at the end, with each stack of each commitment
+opened once and published commitments laid out for a budget of openings; the
+default proofs are those of M10a.
 
 ## What is proven
 
@@ -68,8 +69,12 @@ set batch into one proof. At N = 1024 and F = 30 a batch of 8 costs 3.84 to 4.18
 The hiding commitment of M10a adds about half a megabyte per opening and 0.07 to
 0.08 s of verifier, and no measurable prover: a query at N = 1024 and F = 30 is of
 3.54 MB under it on the laptop, against 1.97 MB, and of 4.16 MB with hidden weights,
-which add the opening of the tables (`m10.md`, Table 1). M11's masking would add 5 to
-15% of prover and 0.2 to 0.3 MB of messages to a query (estimate, `m10.md`).
+which add the opening of the tables (`m10.md`, Table 1). The masked proofs of M11 add
+0.1 to 0.2 MB to a query and 0.57 MB to block 3 at N = 128, and +6 to +38% of prover
+on the laptop, the inner products of their end (`m11.md`, Table 1): a masked query at
+N = 1024 and F = 30 is of 3.7 MB, 4.4 MB with hidden weights, at 95.7 bits. A published
+commitment serves 64 masked proofs by default, after which the one-time phase is
+remade (`m11.md`, Table 3).
 
 ## The one-time phase
 
@@ -118,9 +123,10 @@ side and say what each comparison is worth.
 | zkLLM | OPT-125M, 2048 tokens | 12 cores and one A100, BLS12-381, Hyrax | 73.9 s | 141 kB | 0.342 s | for the weights, semi-honest verifier |
 | zkLLM | OPT-13B, 2048 tokens | the same | 713 s | 160 kB | 3.71 s | the same |
 | zkGPT | GPT-2, 32 tokens | 32 threads of a Xeon 6126, BN254, Hyrax | 21.8 s | 101 kB | 0.35 s | claimed by the paper's title, for the model's parameters; its argument not read in `zkgpt_report.md` |
-| ours, a query | TabPFN v2, N = 1024, F = 30 | one Rorqual node, 16 threads, Goldilocks, WHIR | 6.4 to 6.7 s | 1.97 MB | 0.39 s | none until M11 |
-| ours, a batch of 8 | the same, per query | the same | 3.8 to 4.2 s | 1.05 MB | 0.29 s | none until M11 |
-| ours, one-time phase | N = 1024, F = 30, cut by blocks | 64 threads, the code of M7 | 1,039 s summed, 20.3 min | 202 MB | 12.1 s | none until M11 |
+| ours, a query | TabPFN v2, N = 1024, F = 30 | one Rorqual node, 16 threads, Goldilocks, WHIR | 6.4 to 6.7 s | 1.97 MB | 0.39 s | none |
+| ours, a masked query | the same | the laptop, 8 threads, hiding WHIR | 15.7 s | 3.74 MB | 0.24 s | honest-verifier, for the training set but for the schema of its preprocessing, which reveals each feature's standard deviation to within a factor of 2, for the cache and, under `--hidden`, the weights; 64 proofs per published commitment |
+| ours, a batch of 8 | the same, per query | one Rorqual node | 3.8 to 4.2 s | 1.05 MB | 0.29 s | none |
+| ours, one-time phase | N = 1024, F = 30, cut by blocks | 64 threads, the code of M7 | 1,039 s summed, 20.3 min | 202 MB | 12.1 s | none; masked chunks not measured at this scale |
 
 *Per attention pair.* The comparison which means most is the cost of an attention
 pair, which dominates both our phase A and zkLLM's long prompts. Our one-time phase
@@ -148,7 +154,8 @@ proves the softmax up to a tolerance on its row sums, about 10⁻² in L₁ on t
 while we prove the exact integer function, which is what makes our committed cache
 the one value every verifier expects (`zkllm.md`, Section 3). Second, zkLLM's proofs
 are zero-knowledge for the weights, against a semi-honest verifier, zkGPT presents
-itself as a zero-knowledge framework, and ours are not zero-knowledge until M11. Third, zkLLM's public artifact computes no proof of
+itself as a zero-knowledge framework, and ours are honest-verifier zero-knowledge under
+`--zk` only, at the cost of `m11.md`, Table 1. Third, zkLLM's public artifact computes no proof of
 evaluation, so that its times may contain no opening cost (`zkllm.md`, Section 4,
 item 2, unsure), while our openings are about half of a query's prover on a node.
 Fourth, zkGPT's figure of 15.8 s for zkLLM is zkGPT's own run at its own length, not a
@@ -160,7 +167,11 @@ argmax with the float model, 99.96%, and theirs a perplexity, which do not compa
 We have proven TabPFN v2 inference in two phases from raw rows, with a query in
 under 7 s and 2 MB on a node and the one-time phase in 20 minutes of one process at
 N = 1024 and F = 30. The proofs are sound at 88.5 to 96 bits by the union bound at
-the defaults. They are not zero-knowledge, which M11 addresses with the masking of the
-sumchecks and the claims, at 5 to 15% of a query's prover by our estimate. The
-measurements of the hiding commitment at the scale of a node are scripted and not run
+the defaults. Under `--zk` they are honest-verifier zero-knowledge (`m11.md`), a query
+at about 0.2 MB more than under the hiding commitment and, on the laptop, 6 to 38%
+more prover, the inner products of the end, which a packed implementation would cut,
+at 87.8 to 95.8 bits, and for 64 proofs per published commitment by default.
+The schema of the preprocessing still reveals the order of magnitude of each
+feature's standard deviation, and the measurements of the hiding commitment and of
+the masked proofs at the scale of a node are scripted and not run
 (`scripts/m10/submit.sh`).

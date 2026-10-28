@@ -45,7 +45,7 @@ exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
     cargo run --release -- prove-prep --run PhishingWebsites_s0_N1024   # the preprocessing proof (M9)
     bash scripts/m9/laptop.sh                # the measurements of docs/m9.md, in results/m9/raw
     bash scripts/m9/fidelity.sh              # the fidelity run of M9 on Rorqual
-    cargo run --release -- prove-online --run cmc_s0_N128 --pcs whir-zk   # hiding WHIR (M10a), not ZK until M11
+    cargo run --release -- prove-online --run cmc_s0_N128 --pcs whir-zk   # hiding WHIR (M10a), not ZK without --zk
     ZKTFM_ZK_KEY=zk.key cargo run --release -- commit-params --pcs whir-zk --hidden   # hidden weights, setup proof
     cargo run --release -- prove-offline --run cmc_s0_N128 --chunk 3 --pcs whir-zk --hidden --width-floor 24
     cargo test --release --test hidden -- --ignored   # hidden weights: a query and a chunk at N = 128
@@ -53,6 +53,12 @@ exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
     ZKTFM_HIDDEN=1 cargo test --release --test tabpfn -- --ignored   # M5's tests under hidden weights
     bash scripts/m10/laptop.sh               # the measurements of docs/m10.md, in results/m10/raw
     bash scripts/m10/submit.sh               # the M10a jobs on Rorqual, outputs in m10/
+    cargo run --release -- --zk prove-online --run cmc_s0_N128   # zero-knowledge (M11): masked proofs under the hiding WHIR
+    ZKTFM_ZK_KEY=zk.key cargo run --release -- --zk commit-params --hidden   # com_W of hidden weights, masked views and setup proofs
+    cargo run --release -- --zk --pcs trivial prove-online --run cmc_s0_N128   # the masked protocol under the trivial commitment, which hides nothing
+    ZKTFM_ZK=1 cargo test --release --features test-hooks   # the tests of M5 to M10a on masked proofs
+    RAYON_NUM_THREADS=1 cargo run --release --example fingerprint   # digests of default proofs, to compare two versions
+    bash scripts/m11/laptop.sh               # the measurements of docs/m11.md, in results/m11/raw
     python3 scripts/m8/summarise.py          # the tables of docs/m8.md from results/m8
     (cd ../quantization_experiments && PYTHONPATH=. .venv/bin/python ../zktfm/scripts/m8/fit.py)
     sbatch --array=0-24 scripts/prove_offline_rorqual.sbatch   # phase A at N = 1024 on Rorqual

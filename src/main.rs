@@ -33,6 +33,16 @@ use zktfm::tabpfn::{self, Settings};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Zero-knowledge (M11): every message of a proof under a pad, and the proof of
+    /// their relations at its end, under the hiding WHIR (`--pcs whir` and
+    /// `whir-zk` alike), or under the trivial commitment, which hides nothing, for a
+    /// quick check.
+    #[arg(long, global = true)]
+    zk: bool,
+    /// Under `--zk`, the proofs a published commitment, e.g. `com_W` or `com_KV`, is
+    /// laid out to be opened by while it stays hidden.
+    #[arg(long, global = true, default_value_t = 64)]
+    zk_openings: usize,
 }
 
 #[derive(Subcommand)]
@@ -240,23 +250,32 @@ enum Command {
     },
 }
 
-/// Run `$f` with the commitment named `$name`.
+/// Run `$f` with the commitment named `$name`, masked under `$zk`, the openings of
+/// a published commitment (M11).
 macro_rules! with_pcs {
-    ($name:expr, |$p:ident| $body:expr) => {
-        match $name.as_str() {
-            "trivial" => {
+    ($name:expr, $zk:expr, |$p:ident| $body:expr) => {
+        match ($name.as_str(), $zk) {
+            ("trivial", None) => {
                 let $p = &TrivialPcs;
                 $body
             }
-            "whir" => {
+            ("trivial", Some(_)) => {
+                let $p = &zktfm::pcs::MaskedTrivial;
+                $body
+            }
+            ("whir", None) => {
                 let $p = &WhirPcs::default();
                 $body
             }
-            "whir-zk" => {
+            ("whir-zk", None) => {
                 let $p = &zk_pcs()?;
                 $body
             }
-            other => anyhow::bail!("unknown commitment {other}"),
+            ("whir" | "whir-zk", Some(openings)) => {
+                let $p = &zk_pcs()?.with_masks(openings);
+                $body
+            }
+            (other, _) => anyhow::bail!("unknown commitment {other}"),
         }
     };
 }
@@ -266,12 +285,14 @@ macro_rules! with_pcs {
 /// when the variable is unset. The key fixes the randomness of the commitments, so
 /// that a published `com_W` or `com_KV` is remade by the provers which open it; it is
 /// the prover's secret. The hiding commitment alone is not zero-knowledge: the
-/// claims and the sumchecks of the proofs are in the clear until M11.
+/// claims and the sumchecks of the proofs are in the clear but under `--zk` (M11).
 fn zk_pcs() -> anyhow::Result<ZkWhirPcs> {
+    let mut ledger = None;
     let key = match std::env::var_os("ZKTFM_ZK_KEY") {
         None => zktfm::pcs::hiding::os_seed(),
         Some(path) => {
             let path = PathBuf::from(path);
+            ledger = Some(PathBuf::from(format!("{}.openings", path.display())));
             if !path.exists() {
                 use std::io::Write;
                 use std::os::unix::fs::OpenOptionsExt;
@@ -290,11 +311,16 @@ fn zk_pcs() -> anyhow::Result<ZkWhirPcs> {
                 .map_err(|_| anyhow::anyhow!("{}: a key is 32 bytes", path.display()))?
         }
     };
-    Ok(ZkWhirPcs::new(zktfm::pcs::WhirParams::default(), key))
+    let pcs = ZkWhirPcs::new(zktfm::pcs::WhirParams::default(), key);
+    Ok(match ledger {
+        Some(path) => pcs.with_ledger(path),
+        None => pcs,
+    })
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let zk = cli.zk.then_some(cli.zk_openings);
     match cli.command {
         Command::CheckExport { dir } => check_export(dir.unwrap_or_else(default_export_dir)),
         Command::CheckModel { dir, run, widths } => {
@@ -321,7 +347,7 @@ fn main() -> anyhow::Result<()> {
                 exp_bits,
                 seed: 7,
             };
-            with_pcs!(pcs, |p| prove_toy(
+            with_pcs!(pcs, zk, |p| prove_toy(
                 p, dims, &policy, &grouping, limb_bits, csv
             ))
         }
@@ -334,12 +360,16 @@ fn main() -> anyhow::Result<()> {
         } => {
             // A published com_W of the hiding commitment must be remade by its provers,
             // i.e. under a key they hold.
-            if pcs == "whir-zk" && std::env::var_os("ZKTFM_ZK_KEY").is_none() {
-                anyhow::bail!("commit-params --pcs whir-zk needs the key file $ZKTFM_ZK_KEY");
+            if (pcs == "whir-zk" || (zk.is_some() && pcs == "whir"))
+                && std::env::var_os("ZKTFM_ZK_KEY").is_none()
+            {
+                anyhow::bail!(
+                    "commit-params under the hiding WHIR needs the key file $ZKTFM_ZK_KEY"
+                );
             }
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
             let hidden = hidden.then_some(width_floor);
-            with_pcs!(pcs, |p| commit_params(p, dir, out, hidden))
+            with_pcs!(pcs, zk, |p| commit_params(p, dir, out, hidden))
         }
         Command::ProveOnline {
             dir,
@@ -366,7 +396,7 @@ fn main() -> anyhow::Result<()> {
             } else {
                 zktfm::model::export::export_dir_v2
             });
-            with_pcs!(pcs, |p| prove_online(
+            with_pcs!(pcs, zk, |p| prove_online(
                 p,
                 dir,
                 &run,
@@ -380,7 +410,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::ProvePrep { dir, run, pcs } => {
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2p);
-            with_pcs!(pcs, |p| prove_prep(p, dir, &run))
+            with_pcs!(pcs, zk, |p| prove_prep(p, dir, &run))
         }
         Command::ProveOffline {
             dir,
@@ -409,7 +439,7 @@ fn main() -> anyhow::Result<()> {
                 other => anyhow::bail!("unknown cut {other}"),
             };
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
-            with_pcs!(pcs, |p| prove_offline(
+            with_pcs!(pcs, zk, |p| prove_offline(
                 p,
                 dir,
                 &run,
@@ -526,7 +556,17 @@ where
         .iter()
         .map(|o| pcs.opening_bytes(o))
         .sum::<usize>()
-        + 16 * views.values.len();
+        + 16 * views.values.len()
+        + views.masked.as_ref().map_or(0, |(c, end)| {
+            pcs.commitment_bytes(c)
+                + pcs.commitment_bytes(&end.masks)
+                + 16 * end.messages.len()
+                + end
+                    .openings
+                    .iter()
+                    .map(|o| pcs.opening_bytes(o))
+                    .sum::<usize>()
+        });
     println!(
         "views proof, that the whole and the parts commit to the same tensors: prove {prove:.3} s, verify {verify:.3} s, {bytes} B"
     );

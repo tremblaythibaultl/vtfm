@@ -21,16 +21,17 @@
 //! ignores; the grouping by powers of two of the plan is left to M4.
 
 use p3_challenger::fs::TranscriptField;
-use p3_field::{ExtensionField, Field};
+use p3_field::{ExtensionField, Field, PrimeCharacteristicRing};
 use p3_sumcheck::SumcheckData;
-use p3_sumcheck::generic_degree::{GenericDegreeProof, RoundProver};
+use p3_sumcheck::generic_degree::GenericDegreeProof;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
-use super::rounds::{DEGREE, Pair, TripleProver};
+use super::rounds::{self, DEGREE, Pair, TripleProver};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Layout, Tensor, eq_eval, eq_table};
+use crate::poly::{EF, F, Layout, Tensor, eq_eval, eq_table};
+use crate::zk::{Masks, SClaim};
 
 /// One operand: the tensor's name and the roles of its axes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,11 +318,12 @@ where
     t.observe_claim(claim);
     // Degree three over the instance variables, with the equality table over them.
     let mut prover = TripleProver::<F, EF>::new(eq_table(&r_i), Pair::Ext(a, b));
-    let (instance, rho_i) = prover.prove::<F, T>(t, shape.log_instance, DEGREE, 0, claim.value);
+    let (instance, rho_i) = rounds::generic(&mut prover, t, shape.log_instance, claim.value);
     let (_, a_tab, b_tab) = prover.finish();
     // Degree two over the contraction variables, the quadratic engine.
-    let poly = engine::product(Table::<F, EF>::ext(a_tab), Table::ext(b_tab));
-    let (contract, rho_k, (a_value, b_value)) = engine::prove_rounds(poly, t);
+    let (contract, rho_k, (a_value, b_value)) =
+        engine::sumcheck(Table::<F, EF>::ext(a_tab), Table::ext(b_tab), t);
+    t.carry_exts(&[a_value, b_value]);
     let rho_i = rho_i.as_slice().to_vec();
     let claims = [
         Claim::new(
@@ -413,6 +415,44 @@ where
             &shape.b_op.name,
             shape.operand_point(Side::B, &rho_i, r_m, &rho_k),
             proof.b_value,
+        ),
+    ])
+}
+
+/// `verify` on a masked proof (M11).
+pub fn verify_masked<T>(
+    shape: &MatmulShape,
+    claim: &SClaim,
+    zk: &mut Masks<'_>,
+    t: &mut T,
+) -> Result<[SClaim; 2]>
+where
+    T: Transcript<F, EF>,
+{
+    let (r_i, r_t, r_m) = shape.split(&claim.point)?;
+    crate::zk::observe_claim(t, claim);
+    let (rho_i, after_instance) =
+        rounds::verify_masked(zk, shape.log_instance, claim.value.clone(), t)?;
+    let eq = eq_eval(r_i, &rho_i);
+    let eq_inv = eq
+        .try_inverse()
+        .ok_or_else(|| SumcheckError::Rejected("eq(r_i, ρ_i) = 0".into()))?;
+    let (rho_k, final_sum) =
+        engine::verify_masked_rounds(zk, shape.log_contract, after_instance.scale(eq_inv), t)?;
+    let v = zk.read(t, 2).map_err(SumcheckError::Rejected)?;
+    zk.book
+        .equal_products(&final_sum, &[(EF::ONE, &v[0], &v[1])]);
+    let [a, b]: [_; 2] = v.try_into().expect("two values");
+    Ok([
+        SClaim::new(
+            &shape.a_op.name,
+            shape.operand_point(Side::A, &rho_i, r_t, &rho_k),
+            a,
+        ),
+        SClaim::new(
+            &shape.b_op.name,
+            shape.operand_point(Side::B, &rho_i, r_m, &rho_k),
+            b,
         ),
     ])
 }

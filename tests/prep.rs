@@ -12,7 +12,7 @@ use p3_field::PrimeCharacteristicRing;
 use zktfm::gkr::{CostSheet, GkrError, Graph, Witness, complete, evaluate};
 use zktfm::model::export::export_dir_v2p;
 use zktfm::model::{IntTensor, Params, Run};
-use zktfm::pcs::{Digest, TrivialPcs, WhirPcs};
+use zktfm::pcs::{Digest, Pcs, TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, embed, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::chunk::Cut;
@@ -48,8 +48,11 @@ fn load(run: &str) -> Option<(Params, Run)> {
     Some((params, run))
 }
 
+/// Refused at `relation`, or, when the trivial commitment is masked (M11), at the
+/// end of the proof.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
-    matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m))) if m.starts_with(relation))
+    matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
+        if m.starts_with(relation) || Pcs::<F, EF>::masked(&TrivialPcs))
 }
 
 /// The statistics refitted from the raw training rows and the model inputs derived
@@ -192,7 +195,13 @@ fn training_rows_are_bounded() {
     };
     let trusted = TrustedRaw {
         com_r: com_r.commitment().clone(),
-        com_r_digest: prep::com_r_digest(&schema, dims, com_r.commitment()).unwrap(),
+        com_r_digest: prep::com_r_digest(
+            &zktfm::tabpfn::setup::masked_scheme(&pcs),
+            &schema,
+            dims,
+            com_r.commitment(),
+        )
+        .unwrap(),
         dims,
         schema,
     };

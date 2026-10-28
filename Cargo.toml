@@ -38,6 +38,11 @@ rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 # The seeds of the hiding commitments (M10a), at the version rand already uses.
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
 
+[features]
+# The switches of the test suite (M11): `ZKTFM_ZK=1` masks the commitments of the
+# tests, and the forging provers of the end of a masked proof. Never in the binary.
+test-hooks = []
+
 [dev-dependencies]
 criterion = "0.5"
 
