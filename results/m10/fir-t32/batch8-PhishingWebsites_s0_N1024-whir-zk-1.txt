@@ -1,0 +1,36 @@
+query under whir-zk: PhishingWebsites_s0_N1024 rows 0 to 7 in one proof, N = 1024, G = 15, C = 16, 8835840 attention pairs, logits [-14016, 17076, -43370, -101869, -98561, -123268, -112804, -93709, -101132, -118616], policy quotients=true cut=[], PerTable, limbs of 20
+graph: 2837 nodes, 604 constraints, 1232 lookup sites in 26 instances, 3 openings, 115614872 committed entries
+time: com_W 1.810 s and com_KV 0.856 s once; graph 0.018 s, advice 4.352 s, limbs and multiplicities 2.384 s, prover 31.530 s, verifier 1.939 s
+per pair: prover 3568 ns
+per query: prover 3.941 s, verifier 0.242 s, proof 1575235 B
+proof: 14204 steps, messages 5029840 B, commitments 192 B, openings 7571848 B, total 12601880 B
+messages: batch 1936 steps 687360 B, hadamard 2696 steps 1061632 B, linear 3496 steps 98048 B, lookup 26 steps 653776 B, matmul 1192 steps 422400 B, multiplicities 26 steps 3328 B, product 192 steps 708096 B, zerocheck 4640 steps 1395200 B
+peak RSS 13816 MB
+commitment: commit 1.356 s, open 18.828 s, 64.0% of the prover
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                   1.1146     38728984          0          0          0            0          0      3.4%
+commit                  1.3559            0          0   14451859          0            0          0      4.2%
+evaluate                1.4194            0          0          0          0            0          0      4.4%
+hadamard                0.6617     15822584          0          0          0            0    1484031      2.0%
+limbs                   0.1108            0          0          0          0            0          0      0.3%
+linear                  0.1785            0          0          0          0            0          0      0.5%
+lookup                  0.8853     13243471          0          0    1241715      4399482          0      2.7%
+matmul                  0.4317      1803696  200174592          0          0            0          0      1.3%
+multiplicity            0.9803            0          0          0          0            0          0      3.0%
+open                   18.8282            0          0          0          0            0          0     57.9%
+product                 1.2093     11758464          0          0          0            0    1104480      3.7%
+range                   4.1009     46901161          0          0          0            0          0     12.6%
+table                   0.5530      5321204          0          0          0            0          0      1.7%
+zerocheck               0.6799     18095552          0          0          0            0          0      2.1%
+
+prover, category       seconds        terms restricted  committed    lookups  range limbs elementwise     share
+GELU                    0.2744      1458163          0     182272     136704            0          0      0.8%
+LayerNorm               1.8460      9929087          0     555989        531       315430     308511      5.7%
+attention products      1.2951      8047752  105758976     543744          0       339840      67968      4.0%
+linear layers           4.6659     14739791   94415616    1326624          0       747284       3072     14.4%
+proof: input            6.0425            0          0          0          0            0          0     18.6%
+proof: tables           4.0621      5321204          0    5321230          0            0          0     12.5%
+proof: witness          1.4194            0          0          0          0            0          0      4.4%
+residual additions      0.1082      1120256          0          0          0            0          0      0.3%
+softmax                12.7960    111058863          0    6522000    1104480      2996928    2208960     39.4%

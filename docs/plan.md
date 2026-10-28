@@ -163,8 +163,10 @@ feature's σ to within a factor of 2, which a per-dataset schema, a new v2p expo
 a new fidelity run would fix; a published commitment serves Q proofs (Q − 1 for com_W
 after its views proof), after which the one-time phase is remade, the ledger has no
 lock between concurrent provers, and the composition of `p3-whir`'s simulator over Q
-openings of one encoding is our argument, not `p3-whir`'s; and the measurements at
-the scale of M8 are not run (`scripts/m10/node.sbatch` with `--zk`).
+openings of one encoding is our argument, not `p3-whir`'s; and on a node the end
+does not scale with threads, so that a masked query costs 2.6 to 2.7 times the hiding
+one there (`m11.md`, Table 6, a Fir node, Rorqual being down for maintenance), against
+1.07 to 1.38 on the laptop, and the hiding opening stalls at 16 threads on that node.
 
 *What M10a leaves to M11*, restated from `m10.md`. The proofs are not zero-knowledge
 under any flag: every claim, every sumcheck round, the multiplicities of a batch and,
@@ -176,14 +178,14 @@ proof with an equality argument (2 to 3 s and 0.1 to 1.5 s, estimate), or caps t
 openings. The masking of option A touches `zerocheck`, `matmul`, `hadamard`,
 `fraction`, `tree` and `batch` of `src/sumcheck/`, the LogUp instance and the claim
 manager, at 5 to 15% of a query's prover and 0.2 to 0.3 MB of messages (estimate).
-The measurements of `m10.md`, Table 1, at the scale of M8 are scripted
-(`scripts/m10/submit.sh`) and not run.
+The measurements of `m10.md`, Table 1, at the scale of M8 were run after M11 on a Fir
+node (`m11.md`, Table 6).
 
 *Measured so far.* Table 0c gives the constants which exist, for the cost model of
 Section 8 and for sizing the next milestones.
 
 **Table 0c: measurements to date. M3 is the Apple M3 with 8 threads, node is one
-Rorqual CPU node with 192 threads.**
+Rorqual CPU node with 192 threads, or 32 cores of a Fir CPU node where said.**
 
 | Quantity | M3 | Node | Source |
 |---|---|---|---|
@@ -223,6 +225,9 @@ Rorqual CPU node with 192 threads.**
 | Block chunk at N = 1024 and F = 30 after the M8 code items | | 80 to 82 s / 0.82 s / 17.95 MB / 58 GB, at 32 threads | `m8.md`, Table 14 |
 | Query from the raw row against from the model inputs, WHIR | proof +20 to 29 KB (1.1 to 1.7%), one more opening, 208 to 416 more committed entries, prover within single-run noise | | `m9.md`, Table 4 |
 | Preprocessing proof, WHIR, prover / verifier / proof / peak | 0.58 to 0.66 s / 19 to 25 ms / 445 to 597 KB / 0.5 to 0.7 GB, N = 128 to 1024 | | `m9.md`, Table 5 |
+| Query at N = 128 / N = 1024 and F = 30, WHIR / hiding WHIR / masked, prover / proof | | Fir, 32 threads: 3.2 / 3.3 / 9.0 s and 1.81 / 3.27 / 3.38 MB; 5.4 / 5.9 / 15.6 s and 1.97 / 3.54 / 3.74 MB | `m11.md`, Table 6 |
+| Block chunk at N = 1024 and F = 30, WHIR / hiding WHIR / masked, prover / proof / peak | | Fir, 32 threads: 82 / 75 / 133 s, 17.9 / 44.7 / 67.3 MB, 58 / 52 / 70 GB | `m11.md`, Table 6 |
+| Hiding WHIR query at N = 1024 by thread count, 4 / 8 / 16 / 32 | | Fir: 9.7 to 10.6 / 7.6 to 8.2 / 14.5 to 17.9 / 6.8 to 7.0 s, the plain one 6.0 s at 16 | `m11.md`, *Sixteen threads* |
 
 *Working rules.* Several agents work in the same checkout, one per module. Before
 editing, run `git status` and leave alone every file modified by someone else; do
@@ -1396,6 +1401,10 @@ to 0.11 s faster than under the hiding commitment of M10a (Table 1); a query at
 N = 1024 and F = 30 is 95.7 bits and phase A cut by blocks 87.8 bits as unions. The
 M5 to M10a tests pass masked, the default proofs hash as at M10a, and the masked
 messages are checked uniform and, on a toy, linearly independent of the witness.
+On a Fir node at 32 threads (`m11.md`, Table 6), the hiding commitment costs 5 to 10%
+of a query's prover and none of block 3's at N = 1024, whose proof grows from 17.9 to
+44.7 MB, and the masked proofs cost 1.8 to 2.7 times the hiding prover and 67.3 MB
+for block 3, the end not scaling with threads.
 
 ## 8. What we measure
 

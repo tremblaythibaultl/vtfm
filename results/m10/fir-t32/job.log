@@ -1,0 +1,146 @@
+node fc30606, 32 cores, job 953248, out /project/6066561/louistt/zktfm-m11/m8/m10-threads-953248
+== setup-whir-1, 32 threads, 07:48:55
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:16.03
+	Maximum resident set size (kbytes): 2424116
+== query-cmc_s0_N128-whir-1, 32 threads, 07:49:11
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.95
+	Maximum resident set size (kbytes): 3089852
+== query-PhishingWebsites_s0_N1024-whir-1, 32 threads, 07:49:16
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.56
+	Maximum resident set size (kbytes): 5172556
+== query-cmc_s0_N128-whir-2, 32 threads, 07:49:24
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.93
+	Maximum resident set size (kbytes): 3090540
+== query-PhishingWebsites_s0_N1024-whir-2, 32 threads, 07:49:29
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:08.04
+	Maximum resident set size (kbytes): 5175772
+== query-cmc_s0_N128-whir-3, 32 threads, 07:49:37
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.60
+	Maximum resident set size (kbytes): 3089904
+== query-PhishingWebsites_s0_N1024-whir-3, 32 threads, 07:49:41
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.77
+	Maximum resident set size (kbytes): 5206952
+== batch8-PhishingWebsites_s0_N1024-whir-1, 32 threads, 07:49:49
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:39.97
+	Maximum resident set size (kbytes): 15702440
+== setup-whir-hidden-1, 32 threads, 07:50:29
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:14.26
+	Maximum resident set size (kbytes): 2345760
+== query-cmc_s0_N128-whir-hidden-1, 32 threads, 07:50:44
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.43
+	Maximum resident set size (kbytes): 2473332
+== query-PhishingWebsites_s0_N1024-whir-hidden-1, 32 threads, 07:50:48
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.61
+	Maximum resident set size (kbytes): 4744496
+== query-cmc_s0_N128-whir-hidden-2, 32 threads, 07:50:56
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.54
+	Maximum resident set size (kbytes): 2483536
+== query-PhishingWebsites_s0_N1024-whir-hidden-2, 32 threads, 07:51:00
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.69
+	Maximum resident set size (kbytes): 4708036
+== query-cmc_s0_N128-whir-hidden-3, 32 threads, 07:51:08
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.46
+	Maximum resident set size (kbytes): 2485816
+== query-PhishingWebsites_s0_N1024-whir-hidden-3, 32 threads, 07:51:12
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.78
+	Maximum resident set size (kbytes): 4730664
+== batch8-PhishingWebsites_s0_N1024-whir-hidden-1, 32 threads, 07:51:20
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:40.30
+	Maximum resident set size (kbytes): 15213448
+== setup-whir-zk-1, 32 threads, 07:52:01
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:05.70
+	Maximum resident set size (kbytes): 2445720
+== query-cmc_s0_N128-whir-zk-1, 32 threads, 07:52:07
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:05.84
+	Maximum resident set size (kbytes): 3039928
+== query-PhishingWebsites_s0_N1024-whir-zk-1, 32 threads, 07:52:13
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:09.66
+	Maximum resident set size (kbytes): 4705908
+== query-cmc_s0_N128-whir-zk-2, 32 threads, 07:52:23
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:05.75
+	Maximum resident set size (kbytes): 3040452
+== query-PhishingWebsites_s0_N1024-whir-zk-2, 32 threads, 07:52:28
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:09.72
+	Maximum resident set size (kbytes): 4716092
+== query-cmc_s0_N128-whir-zk-3, 32 threads, 07:52:38
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:06.44
+	Maximum resident set size (kbytes): 3035544
+== query-PhishingWebsites_s0_N1024-whir-zk-3, 32 threads, 07:52:45
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:09.69
+	Maximum resident set size (kbytes): 4709480
+== batch8-PhishingWebsites_s0_N1024-whir-zk-1, 32 threads, 07:52:54
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:43.43
+	Maximum resident set size (kbytes): 14147956
+== setup-whir-zk-hidden-1, 32 threads, 07:53:38
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:06.47
+	Maximum resident set size (kbytes): 1653128
+== query-cmc_s0_N128-whir-zk-hidden-1, 32 threads, 07:53:44
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:05.41
+	Maximum resident set size (kbytes): 2255720
+== query-PhishingWebsites_s0_N1024-whir-zk-hidden-1, 32 threads, 07:53:50
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:09.46
+	Maximum resident set size (kbytes): 4082644
+== query-cmc_s0_N128-whir-zk-hidden-2, 32 threads, 07:53:59
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:05.46
+	Maximum resident set size (kbytes): 2252128
+== query-PhishingWebsites_s0_N1024-whir-zk-hidden-2, 32 threads, 07:54:05
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:09.08
+	Maximum resident set size (kbytes): 4080940
+== query-cmc_s0_N128-whir-zk-hidden-3, 32 threads, 07:54:14
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:05.34
+	Maximum resident set size (kbytes): 2256500
+== query-PhishingWebsites_s0_N1024-whir-zk-hidden-3, 32 threads, 07:54:19
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:09.04
+	Maximum resident set size (kbytes): 4078032
+== batch8-PhishingWebsites_s0_N1024-whir-zk-hidden-1, 32 threads, 07:54:28
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:41.35
+	Maximum resident set size (kbytes): 13545540
+== setup-zk-1, 32 threads, 07:55:10
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:08.98
+	Maximum resident set size (kbytes): 2459412
+== query-cmc_s0_N128-zk-1, 32 threads, 07:55:19
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:10.97
+	Maximum resident set size (kbytes): 3069936
+== query-PhishingWebsites_s0_N1024-zk-1, 32 threads, 07:55:30
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:18.18
+	Maximum resident set size (kbytes): 4726452
+== query-cmc_s0_N128-zk-2, 32 threads, 07:55:48
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:12.86
+	Maximum resident set size (kbytes): 3070484
+== query-PhishingWebsites_s0_N1024-zk-2, 32 threads, 07:56:01
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:19.00
+	Maximum resident set size (kbytes): 4729180
+== query-cmc_s0_N128-zk-3, 32 threads, 07:56:20
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:10.51
+	Maximum resident set size (kbytes): 3070424
+== query-PhishingWebsites_s0_N1024-zk-3, 32 threads, 07:56:30
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:19.42
+	Maximum resident set size (kbytes): 4741968
+== batch8-PhishingWebsites_s0_N1024-zk-1, 32 threads, 07:56:50
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:20.32
+	Maximum resident set size (kbytes): 14249016
+== setup-zk-hidden-1, 32 threads, 07:58:10
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.70
+	Maximum resident set size (kbytes): 1695816
+== query-cmc_s0_N128-zk-hidden-1, 32 threads, 07:58:18
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.92
+	Maximum resident set size (kbytes): 2274228
+== query-PhishingWebsites_s0_N1024-zk-hidden-1, 32 threads, 07:58:26
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:14.88
+	Maximum resident set size (kbytes): 4124876
+== query-cmc_s0_N128-zk-hidden-2, 32 threads, 07:58:41
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:08.96
+	Maximum resident set size (kbytes): 2271796
+== query-PhishingWebsites_s0_N1024-zk-hidden-2, 32 threads, 07:58:50
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:16.45
+	Maximum resident set size (kbytes): 4119168
+== query-cmc_s0_N128-zk-hidden-3, 32 threads, 07:59:06
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:08.38
+	Maximum resident set size (kbytes): 2264668
+== query-PhishingWebsites_s0_N1024-zk-hidden-3, 32 threads, 07:59:14
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:17.04
+	Maximum resident set size (kbytes): 4122624
+== batch8-PhishingWebsites_s0_N1024-zk-hidden-1, 32 threads, 07:59:32
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:13.51
+	Maximum resident set size (kbytes): 13658172
+m10 threads done

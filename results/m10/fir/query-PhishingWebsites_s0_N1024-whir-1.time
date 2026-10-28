@@ -1,0 +1,23 @@
+	Command being timed: "/project/6066561/louistt/zktfm-m11/bin/zktfm prove-online --run PhishingWebsites_s0_N1024 --pcs whir"
+	User time (seconds): 50.13
+	System time (seconds): 21.07
+	Percent of CPU this job got: 849%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:08.38
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 5079564
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 64
+	Minor (reclaiming a frame) page faults: 3735832
+	Voluntary context switches: 129827
+	Involuntary context switches: 16267
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 8
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

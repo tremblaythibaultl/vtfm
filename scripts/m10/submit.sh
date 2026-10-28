@@ -1,7 +1,7 @@
 #!/bin/bash
-# Submit the cluster job of M10a on Rorqual from the staged repository: the build of
+# Submit the cluster job of M10a and M11 on Rorqual from the staged repository: the build of
 # M8 (its binary, then its smoke tests), then node.sbatch once the build has passed.
-# The outputs land in m10/<job name>-<job id>/ under the repository. Stage the M10a
+# The outputs land in m10/<job name>-<job id>/ under the repository. Stage the
 # code first, from the laptop, as a tar stream (macOS rsync rejects -R with ./):
 #
 #     git archive --format=tar HEAD | ssh rorqual 'mkdir -p ~/zktfm-m10 && tar xf - -C ~/zktfm-m10'

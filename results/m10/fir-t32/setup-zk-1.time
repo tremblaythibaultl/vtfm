@@ -1,0 +1,23 @@
+	Command being timed: "/project/6066561/louistt/zktfm-m11/bin/zktfm commit-params --pcs whir-zk --zk"
+	User time (seconds): 40.40
+	System time (seconds): 159.86
+	Percent of CPU this job got: 2227%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:08.98
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 2459412
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 132
+	Minor (reclaiming a frame) page faults: 1175331
+	Voluntary context switches: 2044221
+	Involuntary context switches: 234195
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 144
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
