@@ -40,7 +40,8 @@ chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
 
 [features]
 # The switches of the test suite (M11): `ZKTFM_ZK=1` masks the commitments of the
-# tests, and the forging provers of the end of a masked proof. Never in the binary.
+# tests, and the forging provers of the end of a masked proof; the deterministic seed
+# of the masked proofs of `examples/fingerprint.rs`. Never in the binary.
 test-hooks = []
 
 [dev-dependencies]

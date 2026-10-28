@@ -458,8 +458,27 @@ pub fn uniform(rng: &mut impl chacha20::rand_core::Rng) -> F {
     }
 }
 
+/// Under `test-hooks` only, for `examples/fingerprint.rs`: while a label is set, `os_seed`
+/// is Keccak(label, count), the count restarting whenever the label is set.
+#[cfg(feature = "test-hooks")]
+static FINGERPRINT: Mutex<Option<(String, u64)>> = Mutex::new(None);
+
+/// Sets the label of `os_seed`'s stream, or with `None` gives it back to the OS.
+#[cfg(feature = "test-hooks")]
+pub fn fingerprint_label(label: Option<&str>) {
+    *FINGERPRINT.lock().expect("the fingerprint's label") = label.map(|l| (l.to_string(), 0));
+}
+
 /// 32 bytes from the operating system.
 pub fn os_seed() -> [u8; 32] {
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut at = FINGERPRINT.lock().expect("the fingerprint's label");
+        if let Some((label, count)) = at.as_mut() {
+            *count += 1;
+            return Keccak256Hash.hash_iter_slices([label.as_bytes(), &count.to_le_bytes()]);
+        }
+    }
     use std::io::Read;
     let mut seed = [0u8; 32];
     std::fs::File::open("/dev/urandom")
