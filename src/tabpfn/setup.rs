@@ -33,7 +33,7 @@ use crate::logup::Table;
 use crate::model::{IntTensor, Params};
 use crate::pcs::{Member, Opened, Pcs};
 use crate::poly::{EF, F, Layout, Tensor, log2_ceil};
-use crate::sumcheck::{Claim, Transcript, new_transcript};
+use crate::sumcheck::{Claim, Transcript};
 
 /// The smallest and largest even exponents of a LayerNorm variance: `ε = 168` bounds
 /// it below by `2^7`, i.e. `s ≥ −16` with a mantissa of 24 bits, and the range check
@@ -931,7 +931,7 @@ fn prove_views_on<P: Pcs<F, EF>>(
     digest: &[u8; 32],
     tensors: &BTreeMap<String, Tensor<F>>,
 ) -> Result<ViewsProof<P::Commitment, P::Opening>> {
-    let mut t = new_transcript(b"zktfm com_W views");
+    let mut t = pcs.transcript(b"zktfm com_W views");
     let points = views_points(pcs, groups, digest, &mut t);
     if pcs.masked() {
         return prove_views_masked(pcs, groups, known, &points, &mut t);
@@ -1027,7 +1027,7 @@ fn prove_views_masked<P: Pcs<F, EF>>(
     groups: &[Committed<P::Commitment>],
     known: &[&Known<P>],
     points: &[Vec<EF>],
-    t: &mut crate::sumcheck::PoseidonTranscript,
+    t: &mut crate::sumcheck::ProofTranscript,
 ) -> Result<ViewsProof<P::Commitment, P::Opening>> {
     use crate::pcs::Role;
     use crate::zk::finish::{self, Com, Hidden, to_base};
@@ -1069,7 +1069,7 @@ fn verify_views_masked<P: Pcs<F, EF>>(
     groups: &[Committed<P::Commitment>],
     points: &[Vec<EF>],
     proof: &ViewsProof<P::Commitment, P::Opening>,
-    t: &mut crate::sumcheck::PoseidonTranscript,
+    t: &mut crate::sumcheck::ProofTranscript,
 ) -> Result<()> {
     use crate::pcs::Role;
     use crate::zk::finish::{self, Com, Hidden};
@@ -1112,7 +1112,7 @@ pub(crate) fn verify_views_of<P: Pcs<F, EF>>(
     digest: &[u8; 32],
     proof: &ViewsProof<P::Commitment, P::Opening>,
 ) -> Result<()> {
-    let mut t = new_transcript(b"zktfm com_W views");
+    let mut t = pcs.transcript(b"zktfm com_W views");
     let points = views_points(pcs, groups, digest, &mut t);
     if pcs.masked() {
         let in_parts: usize = groups[1..].iter().map(|g| g.members.len()).sum();

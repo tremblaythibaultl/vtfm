@@ -51,7 +51,7 @@ use crate::model::export::Prep;
 use crate::model::{IntTensor, Params, Run};
 use crate::pcs::Pcs;
 use crate::poly::{EF, F, Layout, Tensor, embed};
-use crate::sumcheck::{PoseidonTranscript, Transcript, new_transcript};
+use crate::sumcheck::{ProofTranscript, Transcript};
 
 /// The raw values have at most this many signed bits.
 const RAW_BITS: u32 = 40;
@@ -1562,8 +1562,8 @@ fn statement_digest(com_r: &[u8; 32], com_x: &[u8; 32], com_s: &[u8; 32]) -> [u8
     Keccak256Hash.hash_iter_slices([&bytes[..]])
 }
 
-fn transcript(statement: &[u8; 32]) -> PoseidonTranscript {
-    let mut t = new_transcript(b"zktfm-prep");
+fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32]) -> ProofTranscript {
+    let mut t = pcs.transcript(b"zktfm-prep");
     Transcript::<F, EF>::observe_label(&mut t, statement);
     t
 }
@@ -1618,7 +1618,7 @@ pub fn prove_witness<P: Pcs<F, EF>>(
     witness: &Witness,
 ) -> Result<(PrepProofOf<P>, CostSheet)> {
     let statement = statement_digest(&com_r.digest, &com.com_x.digest, &com.com_s.digest);
-    let mut t = transcript(&statement);
+    let mut t = transcript(pcs, &statement);
     let known: Vec<&gkr::Known<P>> = com_r
         .known()
         .into_iter()
@@ -1775,11 +1775,10 @@ fn verify_as<P: Pcs<F, EF>>(
         values,
         outputs: BTreeMap::new(),
     };
-    let mut t = transcript(&statement_digest(
-        &trusted.com_r_digest,
-        &com_x_digest,
-        &com_s_digest,
-    ));
+    let mut t = transcript(
+        pcs,
+        &statement_digest(&trusted.com_r_digest, &com_x_digest, &com_s_digest),
+    );
     gkr::verify(&graph, pcs, &public, &proof.proof, &mut t)?;
     Ok(Accepted {
         com_x: proof.com_x.clone(),

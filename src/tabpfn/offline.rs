@@ -41,7 +41,7 @@ use crate::gkr::{
 use crate::model::{Params, Run};
 use crate::pcs::{Member, Pcs};
 use crate::poly::{EF, F, Layout, Tensor};
-use crate::sumcheck::{PoseidonTranscript, Transcript, new_transcript};
+use crate::sumcheck::{ProofTranscript, Transcript};
 
 /// The public inputs of a chunk, which the verifier holds.
 const PUBLIC: [&str; 1] = ["in.columns"];
@@ -219,8 +219,8 @@ fn statement_digest(
 }
 
 /// A chunk's transcript: the statement, then the chunk.
-fn transcript(statement: &[u8; 32], chunk: Chunk) -> PoseidonTranscript {
-    let mut t = new_transcript(b"zktfm-offline");
+fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32], chunk: Chunk) -> ProofTranscript {
+    let mut t = pcs.transcript(b"zktfm-offline");
     Transcript::<F, EF>::observe_label(&mut t, statement);
     Transcript::<F, EF>::observe_label(&mut t, chunk.label().as_bytes());
     t
@@ -386,7 +386,7 @@ pub fn prove_witness<P: Pcs<F, EF>>(
     chunk: Chunk,
     witness: &Witness,
 ) -> Result<(ProofOf<P>, CostSheet)> {
-    let mut t = transcript(&off.statement, chunk);
+    let mut t = transcript(pcs, &off.statement, chunk);
     // The commitments in the verifier's order: those of com_W the chunk reads,
     // com_X, com_KV and the boundaries the chunk reads, in name order.
     let known: Vec<&gkr::Known<P>> = com_w_parts(&com_w.groups)
@@ -590,7 +590,7 @@ impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
         }
         let graph = chunk_graph(params, self.trusted.dims, self.cut, chunk, settings)?;
         let public = self.public(params, &graph)?;
-        let mut t = transcript(&self.digest, chunk);
+        let mut t = transcript(pcs, &self.digest, chunk);
         gkr::verify(&graph, pcs, &public, proof, &mut t)?;
         Ok(())
     }

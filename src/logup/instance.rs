@@ -1145,7 +1145,7 @@ mod tests {
             [honest[1][0].evals()[3], honest[1][1].evals()[3]],
             [sites[1][0].evals()[3], sites[1][1].evals()[3]],
         );
-        let beta_of = |t: &mut crate::sumcheck::PoseidonTranscript| {
+        let beta_of = |t: &mut crate::sumcheck::ProofTranscript| {
             // Replays the shape and the challenges of the honest prover.
             bind_shape::<F, EF, _>(&c.shape, t);
             let _ = grind::<F, EF, _>(&c.shape, t);

@@ -464,7 +464,7 @@ where
         graph,
         &refs,
         &mut counter,
-        &mut crate::sumcheck::new_transcript(b"zktfm masked plan"),
+        &mut pcs.transcript(b"zktfm masked plan"),
     )?;
     let messages = counter.messages();
 
@@ -1040,7 +1040,7 @@ mod tests {
     /// of the pads and masks, so that its distribution is exactly a coset of the
     /// forms' span, which a test reads off a few proofs.
     #[derive(Clone)]
-    struct Blind(crate::sumcheck::PoseidonTranscript);
+    struct Blind(crate::sumcheck::ProofTranscript);
 
     impl p3_challenger::CanObserve<F> for Blind {
         fn observe(&mut self, _: F) {}

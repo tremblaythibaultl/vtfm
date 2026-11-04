@@ -13,6 +13,7 @@ use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use zktfm::gkr::toy::{Toy, ToyDims};
 use zktfm::gkr::{self, CommitPolicy, CostSheet};
+use zktfm::hash::ProofHash;
 use zktfm::logup::{self, Grouping, LogupShape, LookupShape, Table};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
@@ -27,6 +28,13 @@ use zktfm::tabpfn::chunk_advice::train_dims;
 use zktfm::tabpfn::offline::{self, Offline, TrustedTraining};
 use zktfm::tabpfn::prep;
 use zktfm::tabpfn::{self, Settings};
+
+/// The allocator of the binary, mimalloc under the default feature: the system's
+/// returns the large buffers of a proof to the kernel and faults them in again, two
+/// thirds of a chunk's system time (`speed.md`).
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Parser)]
 #[command(name = "zktfm", about = "Proofs of integer TabPFN v2 inference")]
@@ -43,6 +51,10 @@ struct Cli {
     /// laid out to be opened by while it stays hidden.
     #[arg(long, global = true, default_value_t = 64)]
     zk_openings: usize,
+    /// The hash of the Merkle trees of WHIR and of the transcripts: `poseidon2` or
+    /// `keccak` (Keccak-256), which the statements bind (`speed.md`).
+    #[arg(long, global = true, default_value = "poseidon2")]
+    hash: String,
 }
 
 #[derive(Subcommand)]
@@ -236,6 +248,11 @@ enum Command {
         /// `gkr::cost`.
         #[arg(long)]
         cost_csv: Option<PathBuf>,
+        /// Write the proof of each chunk to `chunk-<index>.json` in this directory,
+        /// with the statement it is proven against, for `verify-offline`; the
+        /// chunks of one cut may be proven by as many processes (`--chunk`).
+        #[arg(long)]
+        out: Option<PathBuf>,
         /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
@@ -248,13 +265,45 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         width_floor: u32,
     },
+    /// Verify phase A from the chunk proofs `prove-offline --out` wrote, by one
+    /// process or several: they must share one statement and cover the cut, each
+    /// chunk once, against `com_W` and `com_X` remade from the export.
+    VerifyOffline {
+        /// The export directory (default: the v2 exports).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The run, e.g. `cmc_s0_N128`.
+        #[arg(long)]
+        run: String,
+        /// The directory of the files `chunk-<index>.json`.
+        #[arg(long)]
+        proofs: PathBuf,
+        /// The settings of the provers: `--policy`, `--grouping`, `--limb-bits`.
+        #[arg(long, default_value = "default")]
+        policy: String,
+        #[arg(long, default_value = "per-table")]
+        grouping: String,
+        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        limb_bits: u32,
+        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
+        #[arg(long, default_value = "whir")]
+        pcs: String,
+        #[arg(long)]
+        hidden: bool,
+        #[arg(long, default_value_t = 0)]
+        width_floor: u32,
+    },
 }
 
-/// Run `$f` with the commitment named `$name`, masked under `$zk`, the openings of
-/// a published commitment (M11).
+/// Run `$f` with the commitment named `$name` under the options `(zk, hash)`: masked
+/// under `zk`, the openings of a published commitment (M11), and the hash of WHIR.
 macro_rules! with_pcs {
-    ($name:expr, $zk:expr, |$p:ident| $body:expr) => {
-        match ($name.as_str(), $zk) {
+    ($name:expr, $options:expr, |$p:ident| $body:expr) => {{
+        let (zk, hash): (Option<usize>, ProofHash) = $options;
+        match ($name.as_str(), zk) {
+            ("trivial", _) if hash != ProofHash::Poseidon2 => {
+                anyhow::bail!("the trivial commitment has no hash to choose")
+            }
             ("trivial", None) => {
                 let $p = &TrivialPcs;
                 $body
@@ -264,20 +313,20 @@ macro_rules! with_pcs {
                 $body
             }
             ("whir", None) => {
-                let $p = &WhirPcs::default();
+                let $p = &WhirPcs::new(whir_params(hash));
                 $body
             }
             ("whir-zk", None) => {
-                let $p = &zk_pcs()?;
+                let $p = &zk_pcs(hash)?;
                 $body
             }
             ("whir" | "whir-zk", Some(openings)) => {
-                let $p = &zk_pcs()?.with_masks(openings);
+                let $p = &zk_pcs(hash)?.with_masks(openings);
                 $body
             }
             (other, _) => anyhow::bail!("unknown commitment {other}"),
         }
-    };
+    }};
 }
 
 /// The hiding WHIR of M10a under the key of the file `$ZKTFM_ZK_KEY`, made from the
@@ -286,7 +335,7 @@ macro_rules! with_pcs {
 /// that a published `com_W` or `com_KV` is remade by the provers which open it; it is
 /// the prover's secret. The hiding commitment alone is not zero-knowledge: the
 /// claims and the sumchecks of the proofs are in the clear but under `--zk` (M11).
-fn zk_pcs() -> anyhow::Result<ZkWhirPcs> {
+fn zk_pcs(hash: ProofHash) -> anyhow::Result<ZkWhirPcs> {
     let mut ledger = None;
     let key = match std::env::var_os("ZKTFM_ZK_KEY") {
         None => zktfm::pcs::hiding::os_seed(),
@@ -311,16 +360,26 @@ fn zk_pcs() -> anyhow::Result<ZkWhirPcs> {
                 .map_err(|_| anyhow::anyhow!("{}: a key is 32 bytes", path.display()))?
         }
     };
-    let pcs = ZkWhirPcs::new(zktfm::pcs::WhirParams::default(), key);
+    let pcs = ZkWhirPcs::new(whir_params(hash), key);
     Ok(match ledger {
         Some(path) => pcs.with_ledger(path),
         None => pcs,
     })
 }
 
+/// The parameters of WHIR, the default ones under `hash`.
+fn whir_params(hash: ProofHash) -> zktfm::pcs::WhirParams {
+    zktfm::pcs::WhirParams {
+        hash,
+        ..Default::default()
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let zk = cli.zk.then_some(cli.zk_openings);
+    let hash = ProofHash::parse(&cli.hash)
+        .with_context(|| format!("unknown hash {}, poseidon2 or keccak", cli.hash))?;
+    let zk = (cli.zk.then_some(cli.zk_openings), hash);
     match cli.command {
         Command::CheckExport { dir } => check_export(dir.unwrap_or_else(default_export_dir)),
         Command::CheckModel { dir, run, widths } => {
@@ -360,7 +419,7 @@ fn main() -> anyhow::Result<()> {
         } => {
             // A published com_W of the hiding commitment must be remade by its provers,
             // i.e. under a key they hold.
-            if (pcs == "whir-zk" || (zk.is_some() && pcs == "whir"))
+            if (pcs == "whir-zk" || (zk.0.is_some() && pcs == "whir"))
                 && std::env::var_os("ZKTFM_ZK_KEY").is_none()
             {
                 anyhow::bail!(
@@ -423,6 +482,7 @@ fn main() -> anyhow::Result<()> {
             limb_bits,
             csv,
             cost_csv,
+            out,
             pcs,
             hidden,
             width_floor,
@@ -447,7 +507,33 @@ fn main() -> anyhow::Result<()> {
                 chunk,
                 list,
                 &settings,
-                (csv, cost_csv),
+                (csv, cost_csv, out.as_deref()),
+                hidden.then_some(width_floor),
+            ))
+        }
+        Command::VerifyOffline {
+            dir,
+            run,
+            proofs,
+            policy,
+            grouping,
+            limb_bits,
+            pcs,
+            hidden,
+            width_floor,
+        } => {
+            let settings = Settings {
+                policy: parse_policy(&policy)?,
+                limb_bits,
+                grouping: parse_grouping(&grouping)?,
+            };
+            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
+            with_pcs!(pcs, zk, |p| verify_offline(
+                p,
+                dir,
+                &run,
+                &proofs,
+                &settings,
                 hidden.then_some(width_floor),
             ))
         }
@@ -609,7 +695,7 @@ fn prove_online<P: Pcs<F, EF>>(
     let cache = tabpfn::cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C)?;
     let com_kv = tabpfn::commit_cache(pcs, cache.clone())?;
     let commit_kv = start.elapsed().as_secs_f64();
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = pcs.transcript(b"zktfm-query");
     let (row, batch) = (rows.start, rows.len());
     let rows: Vec<usize> = rows.collect();
     // A benchmark shortcut: com_S is committed from the export's statistics, without
@@ -636,7 +722,7 @@ fn prove_online<P: Pcs<F, EF>>(
     };
     let trusted = tabpfn::Trusted::of(&com_w, &com_kv)?;
     let start = Instant::now();
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = pcs.transcript(b"zktfm-query");
     match &stats {
         Some((com_s, schema)) => {
             let s = prep::TrustedStats::of(com_s, schema.clone());
@@ -837,17 +923,140 @@ fn open_cache<P: Pcs<F, EF>>(
         &known.data,
         &members,
         &opened,
-        &mut new_transcript(b"zktfm-cache"),
+        &mut pcs.transcript(b"zktfm-cache"),
     )?;
     let open = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let refs: Vec<(usize, &Claim<EF>)> = claims.iter().map(|c| (0, c)).collect();
-    let mut tv = new_transcript(b"zktfm-cache");
+    let mut tv = pcs.transcript(b"zktfm-cache");
     pcs.verify(&members, com_kv.commitment(), &refs, &opening, &mut tv)?;
     let verify = start.elapsed().as_secs_f64();
     println!(
         "cache opening at {k} points: open {open:.3} s, verify {verify:.4} s, {} B",
         pcs.opening_bytes(&opening)
+    );
+    Ok(())
+}
+
+/// The proof of a chunk of phase A as `prove-offline --out` writes it: the
+/// statement it is proven against, the commitments to the cache and to the
+/// boundaries included, then the chunk and its proof.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChunkFile<S, C, B, P> {
+    run: S,
+    statement: String,
+    cut: Cut,
+    com_kv: C,
+    boundaries: B,
+    chunk: Chunk,
+    proof: P,
+}
+
+/// A chunk file as `verify-offline` reads it.
+type ChunkFileOf<P> = ChunkFile<
+    String,
+    <P as Pcs<F, EF>>::Commitment,
+    BTreeMap<String, <P as Pcs<F, EF>>::Commitment>,
+    gkr::ProofOf<P>,
+>;
+
+/// `verify-offline`: the chunk files of `proofs`, one statement, every chunk of its
+/// cut once, accepted by `offline::verify` against `com_W` and `com_X` remade from
+/// the export, the commitments the verifier trusts.
+fn verify_offline<P: Pcs<F, EF>>(
+    pcs: &P,
+    dir: PathBuf,
+    name: &str,
+    proofs: &Path,
+    settings: &Settings,
+    hidden: Option<u32>,
+) -> anyhow::Result<()> {
+    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
+    run.check_against(&params)?;
+    let dims = train_dims(&run);
+    let start = Instant::now();
+    let com_w = tabpfn::commit_params(pcs, &params)?;
+    let com_x = offline::commit_inputs(pcs, &run)?;
+    let trust = start.elapsed().as_secs_f64();
+    let trusted = TrustedTraining::of(&com_w, &com_x, dims);
+
+    let start = Instant::now();
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(proofs)
+        .with_context(|| format!("reading {}", proofs.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    paths.retain(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("chunk-") && n.ends_with(".json"))
+    });
+    paths.sort();
+    let mut files: Vec<ChunkFileOf<P>> = Vec::with_capacity(paths.len());
+    let mut bytes = 0;
+    for path in &paths {
+        let text = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        bytes += text.len();
+        let file: ChunkFileOf<P> =
+            serde_json::from_slice(&text).with_context(|| format!("parsing {}", path.display()))?;
+        files.push(file);
+    }
+    let read = start.elapsed().as_secs_f64();
+    let Some(first) = files.first() else {
+        anyhow::bail!("no chunk-*.json in {}", proofs.display());
+    };
+    let (cut, com_kv, boundaries) = (first.cut, first.com_kv.clone(), first.boundaries.clone());
+    for (path, f) in paths.iter().zip(&files) {
+        if f.run != name
+            || f.statement != first.statement
+            || f.cut != cut
+            || f.com_kv != com_kv
+            || f.boundaries != boundaries
+        {
+            anyhow::bail!(
+                "{} is proven against another statement than {}",
+                path.display(),
+                paths[0].display()
+            );
+        }
+    }
+    // The chunks in the order of the cut; `offline::verify` refuses a missing one,
+    // and a chunk given twice is refused here.
+    let mut chunks: Vec<(Chunk, gkr::ProofOf<P>)> = Vec::with_capacity(files.len());
+    let mut size = 0;
+    for chunk in offline_plan(&params, dims, cut) {
+        let mut given = files.iter().filter(|f| f.chunk == chunk);
+        if let Some(f) = given.next() {
+            if given.next().is_some() {
+                anyhow::bail!("{} given twice", chunk.label());
+            }
+            size += f.proof.size(pcs).total();
+            chunks.push((chunk, f.proof.clone()));
+        }
+    }
+    if chunks.len() != files.len() {
+        anyhow::bail!("a chunk file of no chunk of the cut by {}", cut.name());
+    }
+    let proof = offline::OfflineProof {
+        cut,
+        com_kv,
+        boundaries,
+        chunks,
+    };
+    let start = Instant::now();
+    let digest = offline::verify(pcs, &verifier, &trusted, settings, Some(cut), &proof)?;
+    let verify = start.elapsed().as_secs_f64();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    println!(
+        "phase A of {name} under {}, cut by {}: {} chunks accepted, statement {}",
+        pcs.name(),
+        cut.name(),
+        proof.chunks.len(),
+        first.statement
+    );
+    println!(
+        "com_W and com_X {trust:.3} s, reading {} files of {bytes} B {read:.3} s, verifier {verify:.3} s, proofs {size} B; com_KV digest {hex}",
+        paths.len()
     );
     Ok(())
 }
@@ -863,7 +1072,7 @@ fn prove_offline<P: Pcs<F, EF>>(
     only: Vec<usize>,
     list: bool,
     settings: &Settings,
-    (csv, cost_csv): (Option<PathBuf>, Option<PathBuf>),
+    (csv, cost_csv, out): (Option<PathBuf>, Option<PathBuf>, Option<&Path>),
     hidden: Option<u32>,
 ) -> anyhow::Result<()> {
     let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
@@ -939,6 +1148,9 @@ fn prove_offline<P: Pcs<F, EF>>(
         off.com_kv.commitment(),
         &off.boundaries.by_name(),
     )?;
+    if let Some(out) = out {
+        std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    }
     let mut rows = vec![OFFLINE_CSV.to_string()];
     let mut sheet = CostSheet::default();
     let (mut total_prove, mut total_verify, mut total_pairs, mut total_bytes) = (0.0, 0.0, 0, 0);
@@ -948,6 +1160,28 @@ fn prove_offline<P: Pcs<F, EF>>(
         let start = Instant::now();
         statement.verify_chunk(pcs, &verifier, settings, chunk, &proof)?;
         let verifier = start.elapsed().as_secs_f64();
+        if let Some(out) = out {
+            let index = chunks
+                .iter()
+                .position(|&c| c == chunk)
+                .expect("a chunk of the cut");
+            let path = out.join(format!("chunk-{index:02}.json"));
+            let file = ChunkFile {
+                run: name,
+                statement: off.hex_statement(),
+                cut,
+                com_kv: off.com_kv.commitment(),
+                boundaries: off.boundaries.by_name(),
+                chunk,
+                proof: &proof,
+            };
+            let w = std::io::BufWriter::new(
+                std::fs::File::create(&path)
+                    .with_context(|| format!("writing {}", path.display()))?,
+            );
+            serde_json::to_writer(w, &file)?;
+            println!("wrote {}", path.display());
+        }
         let size = proof.size(pcs);
         let prover = report.prove.as_secs_f64();
         println!(
@@ -1060,7 +1294,7 @@ fn prove_toy<P: Pcs<F, EF>>(
     let public = gkr::statement(&graph, pcs, &witness)?;
     let start = Instant::now();
     let (proof, prover_sheet) =
-        gkr::prove(&graph, pcs, &witness, &mut new_transcript(b"zktfm-toy"))?;
+        gkr::prove(&graph, pcs, &witness, &mut pcs.transcript(b"zktfm-toy"))?;
     let prover = start.elapsed().as_secs_f64();
     let start = Instant::now();
     gkr::verify(
@@ -1068,7 +1302,7 @@ fn prove_toy<P: Pcs<F, EF>>(
         pcs,
         &public,
         &proof,
-        &mut new_transcript(b"zktfm-toy"),
+        &mut pcs.transcript(b"zktfm-toy"),
     )?;
     let verifier = start.elapsed().as_secs_f64();
     let advice_sheet = sheet.clone();

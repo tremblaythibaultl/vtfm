@@ -33,7 +33,6 @@ use crate::gkr;
 use crate::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_a, phase_b};
 use crate::pcs::Pcs;
 use crate::poly::{EF, F};
-use crate::sumcheck::new_transcript;
 
 /// One member: the group at each position, and the class each class is relabelled to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,7 +207,7 @@ pub fn prove_member<P: Pcs<F, EF>>(
         &r,
         &[row],
         settings,
-        &mut new_transcript(b"zktfm-query"),
+        &mut pcs.transcript(b"zktfm-query"),
     )?;
     Ok((
         queries.remove(0),
@@ -311,7 +310,7 @@ pub fn verify<P: Pcs<F, EF>>(
             std::slice::from_ref(q),
             settings,
             &p.query,
-            &mut new_transcript(b"zktfm-query"),
+            &mut pcs.transcript(b"zktfm-query"),
         )?;
     }
     Ok(combine(members, queries))

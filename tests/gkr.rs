@@ -411,6 +411,29 @@ fn small_toy_under_whir() {
     assert!(rejected_by_pcs(&result, "not the committed"), "{result:?}");
 }
 
+/// The small toy under WHIR makes the same proof on any number of threads: its
+/// grinding returns the smallest witness, not the first a thread finds.
+#[test]
+fn same_proof_on_any_threads() {
+    let policy = CommitPolicy::default();
+    let (_, graph, witness) = setup(ToyDims::small(), policy, 12, Grouping::PerTable);
+    let pcs = WhirPcs::default();
+    let proofs: Vec<String> = [1, 3, 8]
+        .into_iter()
+        .map(|threads| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let proof = pool.install(|| prove(&graph, &pcs, &witness, &mut new_transcript(b"toy")));
+            let p = proof.unwrap().0;
+            let openings = serde_json::to_string(&p.openings).unwrap();
+            format!("{:?}{:?}{openings}", p.advice, p.steps)
+        })
+        .collect();
+    assert!(proofs.iter().all(|p| *p == proofs[0]));
+}
+
 /// The acceptance toy: 2^12 tokens in 64 groups of 64, 32 lanes and 64 hidden, with
 /// limbs of 20 bits.
 #[test]

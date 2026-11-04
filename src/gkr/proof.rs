@@ -28,6 +28,7 @@ use std::time::Instant;
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use p3_keccak::Keccak256Hash;
 use p3_symmetric::CryptographicHasher;
+use serde::{Deserialize, Serialize};
 
 use super::cost::{Cost, CostSheet};
 use super::graph::{Constraint, Edge, Graph, Id, Kind, Node};
@@ -44,7 +45,7 @@ use crate::sumcheck::zerocheck::{self, ZeroCheckProof, ZeroCheckShape};
 use crate::sumcheck::{Claim, Transcript};
 
 /// One message of the proof, in the order of the walk.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Step {
     ZeroCheck(ZeroCheckProof<F, EF>),
     Product(ProductProof<F, EF>),
@@ -93,7 +94,7 @@ impl Step {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Proof<C, O> {
     /// The commitment to the advice, one group of every advice node in node order,
     /// when the graph has advice; under masks (M11), with the pads last.
@@ -109,7 +110,7 @@ pub struct Proof<C, O> {
 
 /// The masked part of a proof (M11): the messages as sent, the grinding witnesses,
 /// and the end.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Masked<C, O> {
     pub messages: Vec<EF>,
     pub pows: Vec<F>,
