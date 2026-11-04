@@ -127,7 +127,7 @@ through. Every round of the protocols of a proof reaches 100 bits at least:
    probability 2(N + M) / p^2 (estimate of the degree of its identity), i.e. 98.5 bits
    for the largest instance of a block chunk at N = 1024 and 95 bits under the empty
    cut. The prover now grinds before α and β: the verifier fixes the bits from the
-   instance alone, `ceil(log2(N + M)) − 27` and none below 2^27 leaves, binds them in
+   instance alone, `ceil(log2(N + M)) − 26`, i.e. none for an instance of at most 2^26 leaves, binds them in
    the transcript and checks the witness, so that each instance reaches 100 bits; the
    tuple compression by β errs with probability below w / p^2 for w columns;
 3. Each error term of WHIR is of 100 bits at least, by `p3-whir`'s configuration.
@@ -265,8 +265,8 @@ commitment.
 ## Measurements
 
 Tables 3 to 5 give one run each, at 8 threads. They were measured before the grinding
-of LogUp and the views proof were added: at these sizes no LogUp instance reaches the
-2^27 leaves from which it grinds, and the views proof is made once, at setup. The times of the prover include its
+of LogUp and the views proof were added: at these sizes no LogUp instance exceeds the
+2^26 leaves beyond which it grinds, and the views proof is made once, at setup. The times of the prover include its
 commitments to the advice and its openings, not the commitments made once, `com_W`
 and `com_KV`, which Table 3 gives apart.
 

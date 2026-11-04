@@ -1,17 +1,17 @@
-# cargo run --release --example fingerprint --features test-hooks (one thread, set by the example), at 22cf78c (m11-final) with the Phase 0 example; the first 10 lines without the feature
+# cargo run --release --example fingerprint --features test-hooks (one thread, set by the example), after the proven clamps (docs/clamps.md, a Class B change: every proof of the model's graphs moves, the views, preprocessing and widths proofs do not); the first 10 lines without the feature
 views: 23a26ed5f4f2256514afe1fc255065ed5a5ff1c40cc3ad44cf41b793d2cefa34
-query: 5ab341a94997e5b170c90e21bf62684f590ed46ea7420972a11ec2d97e75bed3
-batch of 2: c080b8637403c433abb2e5be4d3e82651e2b338a71c80a7190c79e4d5bf4de76
-block 3: 0cd6a7d04495b6d44a4e170f3984e906b3eff6aadee15efd15242207b6b06193
+query: 1b5b27dbcfd000ef119b27ca022b9babeb9d60035a22e5d6fbb68b9bde94068e
+batch of 2: 15821b543178d9357f4f24072cdf55c321404cd24091685fb5d39e75495a075f
+block 3: 93631e3a5008a54e6900cd0ec43cf9535f7fb1fb7861f44c17a86ca0f98f0dc0
 prep: e7c6afbce85b6f67704c57769ffab3c573615dade7824c6d30f75fe2dec97676
-raw query: dafa1104d94a22f25cf82a2cd25548c4ffe46c87834867874bfa67e038879e81
-block 3, reduced quotients: 494865994e3ec3b1368df68073a33f136efc6f9d4212dc0f27ceb40e5b564c31
-query, limbs of 16: d43245f77912348651d39e5e3508e9de1968eb73c4a3257328a23429f153c118
-column 3 0: dab167c1459dac329748f15c559d60c24bc226245d5da1797a9e1c52551c21fd
-trivial query: fa107c9cc4d83fd37c3cb1da571c8799c6e2c1629a975aa11747398df9e0a0bc
-zk query: 80a7688d3416e4262a3aeec5ecbe9c9561effe50bfc5e1bb177465eb99c3edb2
-zk block 3: d3cce66f305d2a01c79d9c6603cbed6c9dac72991e7e5632f4bf7ac9ab3cb269
+raw query: 800cf9016f83e5d22dfcf29a08b82709b87865e71864e52eac123fba389b09f4
+block 3, reduced quotients: cd6c2cce88286f245284054557e579642f5afe6a68f513d02a42607f814e2e9f
+query, limbs of 16: 87b8d282ebf58b264cb9f43b54bd58c98f20bc32c59b72620601e76d2f9c9b37
+column 3 0: b55fbf7915e54f14ee1e2777d72c0c70daccaa51c6a74815f92d87bedd05466e
+trivial query: ce99c9548814697964501dbd1283990735a7a3f976b8f1430ef0256e37fb12a8
+zk query: fa6d1f0c5804e088f002e8855f2796d8942716f271a508e08ea44eb80dae8589
+zk block 3: d188fa07f113a80e3c2ab8c45f17791fc44ac5ea454e7303af5444f47f267b6b
 zk hidden setup: b488b2255cd92ec519416306585115772b9984cd28473d70ced715e1c9017d02
-zk hidden query: 71235659b5e3b8ef0186e8fb7ad438535d549ee05f6f3d475f2fccdb69b261a3
+zk hidden query: 0f75580e6e0d9778a467ef2d344a8738f0c01b45055a105f4c33fe5fb18f2c8b
 whir-zk hidden setup: b851e15e9f9d1243ac71be40b51eff635f1aff53683b115144345498ed19f228
-whir-zk hidden query: d814c3850c85eb5bd4ec458b93cd7b40ad78e1845b02d6ccb2d66f837fd40930
+whir-zk hidden query: 0d5d5382c45081d6b6f95e309656982ce6dd493c8aa8030f4140b201f8114e4d

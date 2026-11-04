@@ -201,7 +201,7 @@ work.
 
 - Per site was ruled out at M5: 28.4 s and 4.6 GB for a query, and on the toy 130 MB
   against 45 MB of proof.
-- Per chunk is identical to per table, since a proof is one chunk (`m8.md`, Table 14).
+- Per chunk is identical to per table, since a proof is one chunk (`m8.md`, Table 15).
 
 *Verdict:* an experiment whose answer is known. Remove. The grouped API of
 `logup::group`, used only by the bench and its own tests, goes with it.

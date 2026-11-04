@@ -107,26 +107,13 @@ impl<'a> QueryGraph<'a> {
             "lane",
             "lane",
             Bias::None,
-            true,
         )?;
-        let k = self.a.linear(
-            &format!("{site}.k"),
-            x,
-            kcol,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
-        let v = self.a.linear(
-            &format!("{site}.v"),
-            x,
-            kcol,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
+        let k = self
+            .a
+            .linear(&format!("{site}.k"), x, kcol, "lane", "lane", Bias::None)?;
+        let v = self
+            .a
+            .linear(&format!("{site}.v"), x, kcol, "lane", "lane", Bias::None)?;
         let qt = self.heads(&format!("{site}.q"), q, "column", true)?;
         let kt = self.heads(&format!("{site}.k"), k, "kcol", true)?;
         let vt = self.heads(&format!("{site}.v"), v, "kcol", true)?;
@@ -154,7 +141,6 @@ impl<'a> QueryGraph<'a> {
             "lane",
             "lane",
             Bias::None,
-            true,
         )?;
         self.a
             .b
@@ -182,7 +168,6 @@ impl<'a> QueryGraph<'a> {
             "lane",
             "lane",
             Bias::None,
-            true,
         )?;
         let qh = self.heads(&format!("{site}.item.q"), q, "column", false)?;
         // The head-0 keys and values of the block, slices of the cache.
@@ -225,7 +210,6 @@ impl<'a> QueryGraph<'a> {
             "lane",
             "lane",
             Bias::None,
-            true,
         )?;
         self.a
             .b
@@ -285,7 +269,6 @@ impl<'a> QueryGraph<'a> {
             "feature",
             "lane",
             Bias::None,
-            true,
         )?;
         let xt = self.a.linear(
             "embed.target",
@@ -294,7 +277,6 @@ impl<'a> QueryGraph<'a> {
             "target",
             "lane",
             Bias::Row(onehot),
-            true,
         )?;
         let b = &mut self.a.b;
         b.scope("linear layers", "embed.column");
@@ -371,21 +353,14 @@ impl<'a> QueryGraph<'a> {
             x = q.item_block(i, x, cache, last)?;
         }
         let u =
-            q.a.linear("head.in", x, COLUMNS, "lane", "hidden", Bias::Tokens, false)?;
+            q.a.linear("head.in", x, COLUMNS, "lane", "hidden", Bias::Tokens)?;
         q.a.b.scope("GELU", "head");
         let lu = q.a.b.layout_of(u).clone();
         let g = q.a.b.advice("head.gelu", &lu)?;
         q.a.b
             .lookup("head.gelu", "gelu", &[(u, F::ONE), (g, F::ONE)])?;
-        let logits = q.a.linear(
-            "head.out",
-            g,
-            COLUMNS,
-            "hidden",
-            "logit",
-            Bias::Tokens,
-            true,
-        )?;
+        let logits =
+            q.a.linear("head.out", g, COLUMNS, "hidden", "logit", Bias::Tokens)?;
         q.a.b.output(logits);
         Ok(q.a.b.finish(grouping)?)
     }

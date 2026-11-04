@@ -127,3 +127,9 @@ opens the claims on committed tensors unbatched, which halves a query's proof, a
 proves several queries of one training set in one proof (`gkr::prove_batch`,
 `tabpfn::prove_rows`, `prove-online --batch`), with one opening of `com_W` and
 `com_KV` and one lookup instance per table for all of them.
+
+The clamps of the linear layers and of the attention outputs are proven (`docs/clamps.md`,
+after Appendix C of DeepProve): `Arith::saturate` splits each quotient into a high part
+looked up with its two selectors in the table `clip` and a low part range-checked, so
+that a row on which the model clips one of them has a proof. The scores, the residual
+additions and the embedding's addition are still unclamped in the proven function.

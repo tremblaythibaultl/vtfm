@@ -15,9 +15,11 @@ default proofs are those of M10a.
 
 The model is the integer TabPFN v2 of `semantics.md`, deferred semantics v2, which
 agrees with the float model on 99.96% of the test predictions of the 216 evaluation
-runs (`field_choice.md`). A proof shows the integer function exactly, without the
-clamps of the four kinds of site of Section 3.8, item 3, of the plan, which never clip
-on the 216 runs. The statement has two phases, a setup and a preprocessing:
+runs (`field_choice.md`). A proof shows the integer function exactly, with the clamps
+of the linear layers and of the attention outputs proven (`clamps.md`) and without the
+clamps of the scores, the residual additions and the embedding's addition (Section
+3.8, item 3, of the plan), which never clip on the 216 runs. The measurements of this
+note predate the proven clamps, whose cost `clamps.md` gives. The statement has two phases, a setup and a preprocessing:
 
 1. *The setup*, once per checkpoint, commits to the parameters as `com_W`, under a
    digest which binds the metadata the graphs are built from (`tabpfn.md`), with a
@@ -173,5 +175,4 @@ more prover, the inner products of the end, which a packed implementation would 
 at 87.8 to 95.8 bits, and for 64 proofs per published commitment by default.
 The schema of the preprocessing still reveals the order of magnitude of each
 feature's standard deviation, and the measurements of the hiding commitment and of
-the masked proofs at the scale of a node are scripted and not run
-(`scripts/m10/submit.sh`).
+the masked proofs at the scale of a node ran on a node of Fir (`m11.md`, Table 6).

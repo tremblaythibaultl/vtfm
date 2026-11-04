@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 
 use super::query::QueryDims;
-use super::setup::{S_MAX, VARIANCE_BITS, cache_tensor, param_tensors};
+use super::setup::{CLIP_BITS, S_MAX, VARIANCE_BITS, cache_tensor, param_tensors};
 use super::{Query, Result, TabpfnError, public_inputs};
 use crate::gkr::{CommitPolicy, Graph, Kind, Witness};
 use crate::model::export::Layer;
@@ -182,9 +182,42 @@ impl<'a> Advice<'a> {
         Ok(w)
     }
 
-    /// The remainder of a linear layer, and its quotient when the policy commits
-    /// quotients, checked against the model's output on the rows `model_rows` of
-    /// the result. Returns the quotient.
+    /// The high part and the selectors of the proven clamp of `name`
+    /// (`Arith::saturate`) on the unclamped `x`, to `bits` bits. Returns the clamped
+    /// values, or a witness error when a value is beyond the reach of the clamp.
+    fn saturate(
+        &mut self,
+        name: &str,
+        axes: &[&'static str],
+        x: &IntTensor,
+        bits: u32,
+    ) -> Result<IntTensor> {
+        let (top, bottom) = ((1i64 << (bits - 1)) - 1, -(1i64 << (bits - 1)));
+        let reach = 1i64 << (CLIP_BITS - 1);
+        let u: Vec<i64> = x.data.iter().map(|&v| v >> (bits - 1)).collect();
+        if let Some(i) = u.iter().position(|w| !(-reach..reach).contains(w)) {
+            return Err(TabpfnError::Witness(format!(
+                "{name}: {} is beyond the reach of its clamp of {bits} bits",
+                x.data[i]
+            )));
+        }
+        let hi: Vec<i64> = u.iter().map(|&w| i64::from(w >= 1)).collect();
+        let lo: Vec<i64> = u.iter().map(|&w| i64::from(w <= -2)).collect();
+        let y: Vec<i64> = x.data.iter().map(|&v| v.clamp(bottom, top)).collect();
+        for (part, t) in [("u", u), ("hi", hi), ("lo", lo)] {
+            self.put(
+                &format!("{name}.clip.{part}"),
+                axes,
+                IntTensor::new(x.shape.clone(), t),
+            );
+        }
+        Ok(IntTensor::new(x.shape.clone(), y))
+    }
+
+    /// The remainder of a linear layer, its quotient when the policy commits
+    /// quotients and the selectors of its clamp, the clamped quotient checked against
+    /// the model's output on the rows `model_rows` of the result. Returns the clamped
+    /// quotient.
     pub fn linear(
         &mut self,
         site: &str,
@@ -197,27 +230,30 @@ impl<'a> Advice<'a> {
         let layer = &self.params.layers[site];
         let (q, r) = rescale(site, x, layer, bias_rows)?;
         let n_out = layer.weight.shape[0];
+        let y = self.saturate(site, axes, &q, layer.clamp_bits)?;
         let model = model.clone().reshape(vec![model.len() / n_out, n_out]);
         for (k, &row) in model_rows.iter().enumerate() {
-            if q.data[row * n_out..(row + 1) * n_out] != model.data[k * n_out..(k + 1) * n_out] {
+            if y.data[row * n_out..(row + 1) * n_out] != model.data[k * n_out..(k + 1) * n_out] {
                 return Err(differs(&format!("{site}: the quotient of row {row}")));
             }
         }
         self.put(&format!("{site}.rem"), axes, r);
         if self.policy.quotients {
-            self.put(site, axes, q.clone());
+            self.put(site, axes, q);
         }
-        Ok(q)
+        Ok(y)
     }
 
     /// The softmax and division advice of one attention site on scores `(R, K)`
     /// rows by keys, exponentials of the same shape, values `(R / per_values, K, D)`
-    /// for the rows of one value block, and outputs `(R, D)`; written under the
-    /// shapes of the graph.
+    /// for the rows of one value block, and outputs `(R, D)`, which are the clamp of
+    /// the site `clamps` on the quotients of the division; written under the shapes
+    /// of the graph.
     #[allow(clippy::too_many_arguments)]
     pub fn attention(
         &mut self,
         site: &str,
+        clamps: &str,
         scores: &IntTensor,
         e: &IntTensor,
         values: &[IntTensor],
@@ -228,6 +264,13 @@ impl<'a> Advice<'a> {
         let table = &self.params.exp_body;
         let size = (table.len() - 1) as i64;
         let shift = self.params.tables.exp_body.shift;
+        let key = format!("{clamps}:attend");
+        let clamp = *self
+            .params
+            .clamp_bits
+            .get(&key)
+            .ok_or_else(|| TabpfnError::Witness(format!("no clamp width for {key}")))?;
+        let (top, bottom) = ((1i64 << (clamp - 1)) - 1, -(1i64 << (clamp - 1)));
         let keys = scores.last_dim();
         let rows = scores.len() / keys;
         let d = y.last_dim();
@@ -235,13 +278,14 @@ impl<'a> Advice<'a> {
         let mut max = vec![0i64; rows];
         let mut rho = vec![0i64; rows * keys];
         let mut sigma = vec![0i64; rows * keys];
+        let mut quotient = vec![0i64; rows * d];
         let mut div_rem = vec![0i64; rows * d];
         max.par_iter_mut()
             .zip(rho.par_chunks_mut(keys))
             .zip(sigma.par_chunks_mut(keys))
-            .zip(div_rem.par_chunks_mut(d))
+            .zip(quotient.par_chunks_mut(d).zip(div_rem.par_chunks_mut(d)))
             .enumerate()
-            .try_for_each(|(row, (((max, rho), sigma), div_rem))| {
+            .try_for_each(|(row, (((max, rho), sigma), (quotient, div_rem)))| {
                 let s = &scores.data[row * keys..(row + 1) * keys];
                 let ex = &e.data[row * keys..(row + 1) * keys];
                 let m = *s.iter().max().unwrap();
@@ -264,11 +308,12 @@ impl<'a> Advice<'a> {
                     }
                 }
                 for l in 0..d {
-                    let r = o[l] - y.data[row * d + l] * sum;
-                    if !(0..sum).contains(&r) {
+                    let q = floor_div(o[l], sum);
+                    if q.clamp(bottom, top) != y.data[row * d + l] {
                         return Err(differs(&format!("{site}: the division ({row}, {l})")));
                     }
-                    div_rem[l] = r;
+                    quotient[l] = q;
+                    div_rem[l] = o[l] - q * sum;
                 }
                 Ok(())
             })?;
@@ -296,11 +341,9 @@ impl<'a> Advice<'a> {
             &pair_axes,
             e.clone().reshape(pair_shape),
         );
-        self.put(
-            &format!("{site}.y"),
-            &out_axes,
-            y.clone().reshape(out_shape.clone()),
-        );
+        let quotient = IntTensor::new(out_shape.clone(), quotient);
+        self.saturate(&format!("{site}.y"), &out_axes, &quotient, clamp)?;
+        self.put(&format!("{site}.y"), &out_axes, quotient);
         self.put(
             &format!("{site}.div.rem"),
             &out_axes,
@@ -556,6 +599,7 @@ pub fn row_witness(
         let values: Vec<IntTensor> = (0..a.H).map(|h| vh.select(0, h)).collect();
         adv.attention(
             &fs,
+            &fs,
             &scores.clone().reshape(vec![a.H * queries, c]),
             &e.clone().reshape(vec![a.H * queries, c]),
             &values,
@@ -618,6 +662,7 @@ pub fn row_witness(
             IntTensor::concat(0, &refs).reshape(vec![queries * a.H, last])
         };
         adv.attention(
+            &it,
             &it,
             &stack(&scores_c, n),
             &stack(&e_c, n),

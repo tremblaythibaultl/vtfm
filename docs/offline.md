@@ -272,7 +272,7 @@ chunks are not those of its cut, in order (`cuts_and_statement`).
 
 ## Measurements
 
-Table 1 gives the three cuts on the runs at N = 128, one run each. F = 10 is cmc, of 9
+Table 1 gives the three cuts on the runs at N = 128, one run each. F = 9 is cmc, of 9
 features in 5 groups (C = 6), and F = 30 is PhishingWebsites, of 30 features in 15
 groups (C = 16), as in `tabpfn.md`. The prover's time covers the evaluation of the
 derived tensors, the commitments to the advice, the constraints, the sweep and the
@@ -285,9 +285,9 @@ process, which on macOS counts the compressed and swapped pages too.
 
 | F | Cut | Chunks | Committed entries | Advice | Limbs and multiplicities | Prover | Verifier | Proofs | Peak RSS / footprint |
 |---|---|---|---|---|---|---|---|---|---|
-| 10 | blocks | 12 | 258,736,820 | 1.5 s | 4.3 s | 25.8 s | 6.4 s | 2.45 GB | 1.39 / 1.39 GB |
-| 10 | columns | 89 | 369,421,072 | 2.4 s | 4.4 s | 31.8 s | 8.9 s | 3.66 GB | 1.15 / 1.15 GB |
-| 10 | none | 1 | 212,876,430 | 1.6 s | 4.9 s | 24.9 s | 5.4 s | 1.83 GB | 3.12 / 7.45 GB |
+| 9 | blocks | 12 | 258,736,820 | 1.5 s | 4.3 s | 25.8 s | 6.4 s | 2.45 GB | 1.39 / 1.39 GB |
+| 9 | columns | 89 | 369,421,072 | 2.4 s | 4.4 s | 31.8 s | 8.9 s | 3.66 GB | 1.15 / 1.15 GB |
+| 9 | none | 1 | 212,876,430 | 1.6 s | 4.9 s | 24.9 s | 5.4 s | 1.83 GB | 3.12 / 7.45 GB |
 | 30 | blocks | 12 | 486,440,628 | 3.8 s | 10.1 s | 42.5 s | 9.9 s | 4.42 GB | 1.97 / 1.96 GB |
 | 30 | columns | 199 | 781,998,476 | 6.0 s | 10.7 s | 65.1 s | 18.0 s | 7.63 GB | 1.61 / 1.56 GB |
 | 30 | none | 1 | 440,580,238 | 4.3 s | 11.6 s | 44.1 s | 8.9 s | 3.66 GB | 4.80 / 14.85 GB |
@@ -297,7 +297,7 @@ time, as Section 3.6 of the plan predicts, while the single sweep holds the whol
 phase and needs 5 to 8 times the memory. The cut by columns costs 23 to 53% more: its
 199 chunks each pay the fixed cost of a proof, of about 0.17 s, and its boundaries add
 43 to 61% to the committed entries. The single sweep fits the laptop at N = 128 only; at
-N = 256 it took 49 s at F = 10 with a footprint of 17 GB, and 138 s at F = 30 with a
+N = 256 it took 49 s at F = 9 with a footprint of 17 GB, and 138 s at F = 30 with a
 footprint of 35 GB, i.e. under swap. The cache of every cut is the export's, and its
 digest is the same under the three.
 
@@ -404,7 +404,7 @@ phase A, since the exponentials, remainders and selects of every pair are commit
 
 *The time per pair.* From N = 512 to 1024, one more pair costs 0.37 to 0.42 µs of
 prover in a chunk of one column, at both F, and 0.64 to 0.69 µs in a chunk of one
-block at F = 10, which also grows by the per-token work of its linear layers and
+block at F = 9, which also grows by the per-token work of its linear layers and
 LayerNorms, of about 1 ms per token (estimate, from the first and last parts of a block
 at N = 128 and 1024). With the limbs, the multiplicities and the advice, a pair costs
 0.5 to 0.6 µs in a column chunk. This is below the 0.8 µs of a query at the margin

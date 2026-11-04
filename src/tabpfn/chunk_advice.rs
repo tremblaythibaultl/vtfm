@@ -265,6 +265,7 @@ fn feature_advice(adv: &mut Advice, i: usize, x: &IntTensor, last: bool) -> Resu
         let values: Vec<IntTensor> = (0..n).map(|r| vh.select(0, r).select(0, h)).collect();
         adv.attention(
             &format!("{fs}.h{h}"),
+            &fs,
             &sh,
             &eh,
             &values,
@@ -362,6 +363,7 @@ fn item_advice_heads(
             .collect();
         adv.attention(
             &format!("{it}.h{h}"),
+            &it,
             &rows(&pick(scores)),
             &rows(&pick(e)),
             &values,
@@ -389,6 +391,7 @@ fn item_advice_column(
     let values: Vec<IntTensor> = (0..a.H).map(|h| v.select(0, h)).collect();
     adv.attention(
         &format!("{it}.c{c}"),
+        &it,
         &scores.clone().reshape(vec![a.H * n, n]),
         &e.clone().reshape(vec![a.H * n, n]),
         &values,

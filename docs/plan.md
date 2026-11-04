@@ -451,7 +451,7 @@ was the α of LogUp, whose error is about 2(N + M) / |F| for an instance of N
 lookups into M rows, i.e. 2⁻⁹⁸·⁵ for a block chunk at N = 1024 and F = 30 and 2⁻⁹⁵
 for the single sweep; the prover therefore grinds before α and β by
 max(0, 1 + ⌈log₂(N + M)⌉ + 100 − 127) bits, which the verifier derives from the
-instance shape and binds in the transcript, so that no instance below 2²⁷ grinds. A proof is a union
+instance shape and binds in the transcript, so that no instance of at most 2²⁶ leaves grinds. A proof is a union
 of many such rounds and of many WHIR openings, and its interactive union bound is
 lower, of the order of 96 bits for a query and 88 bits for the one-time phase at
 N = 1024 (`whir.md`). M8 computes the union from the graphs
@@ -825,7 +825,7 @@ first.
 
 **Table 1c: decisions deferred to measurement.**
 
-| Decision | Parameter | Default until measured | Measured at | Decided at M8 (`m8.md`, Table 13) |
+| Decision | Parameter | Default until measured | Measured at | Decided at M8 (`m8.md`, Table 15) |
 |---|---|---|---|---|
 | Which tensors are committed and which are reduced through: block boundaries, Q/K/V per column, the quotients of the rescales | the commit policy of the graph prover | per-block cut, every quotient committed | M6 (cuts), M7 (commitment cost) | every quotient committed for a query; `--policy reduced` for the one-time phase, 7% smaller proofs and 5% less memory |
 | How the lookups are grouped into LogUp instances: per site, per table, per chunk | the grouping policy of `logup` | one instance per table per proof; per site is ruled out for a query (28.4 s and 4.6 GB, `tabpfn.md`) | M3, M5 | one instance per table per proof and per batch of queries; per chunk is the same |
@@ -1188,7 +1188,7 @@ to take. The durations are estimates for one person and add up to about 30 weeks
 a `QConfig`, run on the 216 runs and reported, with the integer widths and clip rates
 measured as in `experiments.md`. The export script is written and run on the small
 case of `tests/test_twophase.py` (40 training rows, 8 test rows) and on six
-evaluation runs covering N = 128 and 1024 and F = 10 and 30. The crate is
+evaluation runs covering N = 128 and 1024 and F = 9 and 30. The crate is
 created with the modules of Section 6 as empty shells, Plonky3 pinned, continuous
 integration, benchmarks and this plan. Accepted when the fidelity note is written and
 the exports load.

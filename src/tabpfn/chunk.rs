@@ -253,7 +253,6 @@ impl<'a> ChunkGraph<'a> {
             "feature",
             "lane",
             Bias::None,
-            true,
         )?;
         let xt = self.a.linear(
             "embed.target",
@@ -262,7 +261,6 @@ impl<'a> ChunkGraph<'a> {
             "target",
             "lane",
             Bias::Tokens,
-            true,
         )?;
         let b = &mut self.a.b;
         b.scope("linear layers", "embed.column");
@@ -321,33 +319,15 @@ impl<'a> ChunkGraph<'a> {
             x
         };
         let kcol = Tokens::batched("row", "column", "kcol");
-        let q = self.a.linear(
-            &format!("{site}.q"),
-            x_q,
-            ROWS,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
-        let k = self.a.linear(
-            &format!("{site}.k"),
-            x,
-            kcol,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
-        let v = self.a.linear(
-            &format!("{site}.v"),
-            x,
-            kcol,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
+        let q = self
+            .a
+            .linear(&format!("{site}.q"), x_q, ROWS, "lane", "lane", Bias::None)?;
+        let k = self
+            .a
+            .linear(&format!("{site}.k"), x, kcol, "lane", "lane", Bias::None)?;
+        let v = self
+            .a
+            .linear(&format!("{site}.v"), x, kcol, "lane", "lane", Bias::None)?;
         let qs = self.a.split_heads(&format!("{site}.q"), q)?;
         let ks = self.a.split_heads(&format!("{site}.k"), k)?;
         let vs = self.a.split_heads(&format!("{site}.v"), v)?;
@@ -386,15 +366,9 @@ impl<'a> ChunkGraph<'a> {
         ])?;
         let y = self.place_heads(&format!("{site}.y"), &ly, &heads)?;
         let ym = self.a.merge_heads(&format!("{site}.y.merged"), y)?;
-        let out = self.a.linear(
-            &format!("{site}.out"),
-            ym,
-            ROWS,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
+        let out = self
+            .a
+            .linear(&format!("{site}.out"), ym, ROWS, "lane", "lane", Bias::None)?;
         self.a
             .b
             .scope("residual additions", &format!("{site}.residual"));
@@ -449,35 +423,17 @@ impl<'a> ChunkGraph<'a> {
         let q = if last {
             None
         } else {
-            let q = self.a.linear(
-                &format!("{site}.q"),
-                x1,
-                ROWS,
-                "lane",
-                "lane",
-                Bias::None,
-                true,
-            )?;
+            let q = self
+                .a
+                .linear(&format!("{site}.q"), x1, ROWS, "lane", "lane", Bias::None)?;
             Some(self.a.split_heads(&format!("{site}.q"), q)?)
         };
-        let k = self.a.linear(
-            &format!("{site}.k"),
-            x1,
-            ROWS,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
-        let v = self.a.linear(
-            &format!("{site}.v"),
-            x1,
-            ROWS,
-            "lane",
-            "lane",
-            Bias::None,
-            true,
-        )?;
+        let k = self
+            .a
+            .linear(&format!("{site}.k"), x1, ROWS, "lane", "lane", Bias::None)?;
+        let v = self
+            .a
+            .linear(&format!("{site}.v"), x1, ROWS, "lane", "lane", Bias::None)?;
         let ks = self.keyed(&format!("{site}.k"), k)?;
         let vs = self.keyed(&format!("{site}.v"), v)?;
         self.bind_cache(i, ks, vs, cache, last)?;
@@ -604,7 +560,6 @@ impl<'a> ChunkGraph<'a> {
             "lane",
             "lane",
             Bias::None,
-            true,
         )?;
         self.a
             .b

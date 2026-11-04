@@ -95,6 +95,26 @@ pub fn lnrem_table(params: &Params) -> Table<F> {
     Table::interval("lnrem", params.layernorm.width)
 }
 
+/// The signed bits of the high part `u` of a quotient under a proven clamp
+/// (`arith::Arith::saturate`), i.e. how far beyond its clamp a value can be clamped:
+/// `2^(CLIP_BITS − 1)` times the range of the clamp.
+pub const CLIP_BITS: u32 = 10;
+
+/// The selectors of a proven clamp: the rows `(u, [u ≥ 1], [u ≤ −2])` for `u` in the
+/// signed range of `CLIP_BITS` bits, i.e. whether a quotient of high part `u` lies
+/// above, within or below its clamp.
+pub fn clip_table() -> Result<Table<F>> {
+    let half = 1i64 << (CLIP_BITS - 1);
+    let hi: Vec<i64> = (-half..half).map(|u| i64::from(u >= 1)).collect();
+    let lo: Vec<i64> = (-half..half).map(|u| i64::from(u <= -2)).collect();
+    Ok(Table::new(
+        "clip",
+        1 << CLIP_BITS,
+        -half,
+        &[("hi", &hi), ("lo", &lo)],
+    )?)
+}
+
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Keccak256Hash.hash_iter_slices([bytes])
 }

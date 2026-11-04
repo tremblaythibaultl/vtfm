@@ -271,7 +271,7 @@ metadata described above.
 
 Table 1 gives the query of the first test row of each run under the default
 settings: every quotient committed, limbs of 20 bits, one instance per table. Each
-row is three runs, and the ranges are over them. F = 10 is cmc, of 9 features in 5
+row is three runs, and the ranges are over them. F = 9 is cmc, of 9 features in 5
 groups (C = 6), and F = 30 is PhishingWebsites, of 30 features in 15 groups (C = 16);
 the runs at N = 256 and 512 were exported for this milestone with
 `export_zktfm.py --config zktfm-v2 --skip-params`, and their model is bit-exact with
@@ -284,10 +284,10 @@ commitments to the advice, the constraints, the sweep and the openings, and excl
 
 | F | N | Pairs | Committed entries | Advice | Prover | Verifier | Proof | Peak RSS |
 |---|---|---|---|---|---|---|---|---|
-| 10 | 128 | 53,868 | 6,966,411 | 0.15 to 0.17 s | 1.56 to 1.60 s | 0.83 to 0.85 s | 168 MB | 0.89 to 0.90 GB |
-| 10 | 256 | 105,324 | 7,370,891 | 0.17 s | 1.67 to 1.70 s | 0.86 to 0.88 s | 180 MB | 1.02 GB |
-| 10 | 512 | 208,236 | 8,179,851 | 0.20 s | 1.82 to 1.86 s | 0.90 to 0.91 s | 203 MB | 1.20 GB |
-| 10 | 1024 | 414,060 | 9,797,771 | 0.26 to 0.28 s | 2.08 to 2.13 s | 0.98 to 0.99 s | 249 MB | 1.62 to 1.63 GB |
+| 9 | 128 | 53,868 | 6,966,411 | 0.15 to 0.17 s | 1.56 to 1.60 s | 0.83 to 0.85 s | 168 MB | 0.89 to 0.90 GB |
+| 9 | 256 | 105,324 | 7,370,891 | 0.17 s | 1.67 to 1.70 s | 0.86 to 0.88 s | 180 MB | 1.02 GB |
+| 9 | 512 | 208,236 | 8,179,851 | 0.20 s | 1.82 to 1.86 s | 0.90 to 0.91 s | 203 MB | 1.20 GB |
+| 9 | 1024 | 414,060 | 9,797,771 | 0.26 to 0.28 s | 2.08 to 2.13 s | 0.98 to 0.99 s | 249 MB | 1.62 to 1.63 GB |
 | 30 | 128 | 152,928 | 8,810,643 | 0.26 s | 2.03 to 2.07 s | 0.98 to 1.02 s | 192 MB | 1.10 GB |
 | 30 | 256 | 288,864 | 9,616,531 | 0.30 to 0.31 s | 2.17 to 2.29 s | 1.03 to 1.06 s | 215 MB | 1.28 to 1.29 GB |
 | 30 | 512 | 560,736 | 11,228,307 | 0.38 s | 2.37 to 2.44 s | 1.11 to 1.17 s | 261 MB | 1.72 to 1.73 GB |

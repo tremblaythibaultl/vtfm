@@ -11,7 +11,9 @@
 
 use p3_field::{Field, PrimeCharacteristicRing};
 
-use super::setup::{S_MAX, VARIANCE_BITS, exp_table, gelu_table, lnpow_table, lnrem_table};
+use super::setup::{
+    S_MAX, VARIANCE_BITS, clip_table, exp_table, gelu_table, lnpow_table, lnrem_table,
+};
 use super::{Result, TabpfnError};
 use crate::gkr::graph::{pow2, term, term_masked};
 use crate::gkr::{Builder, CommitPolicy, Id};
@@ -78,7 +80,7 @@ pub(super) struct Arith<'a> {
 impl<'a> Arith<'a> {
     /// A builder for the graphs of the v2 model, with its tables: the exponential and
     /// GELU committed with the parameters, when the graph has an attention and an MLP,
-    /// and the powers of two and `[0, E)` public.
+    /// and the powers of two, `[0, E)` and the clamp's selectors public.
     pub fn new(
         params: &'a Params,
         policy: CommitPolicy,
@@ -116,11 +118,9 @@ impl<'a> Arith<'a> {
                 "heads do not split the lanes".into(),
             ));
         }
-        // Under hidden weights, the declared widths must bound every rescale below
-        // the field (M10a).
-        if params.hidden.is_some() {
-            super::hidden::bounds(params)?;
-        }
+        // The widths, declared under hidden weights (M10a), must bound every rescale
+        // below the field, its quotient as far as the proven clamp reaches.
+        super::hidden::bounds(params)?;
         let mut b = Builder::new(policy, limb_bits);
         b.scope("proof: tables", "tables");
         if exp {
@@ -131,7 +131,57 @@ impl<'a> Arith<'a> {
         }
         b.table(lnpow_table()?)?;
         b.table(lnrem_table(params))?;
+        b.table(clip_table()?)?;
         Ok(Self { params, b })
+    }
+
+    /// The clamp of the integer `x` to the signed range `[L, H]` of `bits` bits,
+    /// proven rather than assumed (DeepProve, Appendix C). `x` is split as
+    /// `2^(bits − 1) · u + v`, with `v` range-checked to `bits − 1` bits and `u`
+    /// committed; `(u, hi, lo)` is looked up in the table `clip`, so that `u` is an
+    /// integer of `CLIP_BITS` signed bits and `hi = [u ≥ 1]`, `lo = [u ≤ −2]` are its
+    /// committed selectors. `x` is then an integer, within the range exactly when
+    /// `u ∈ {−1, 0}`, above `H` when `hi` is set and below `L` when `lo` is, and the
+    /// output `y = x − (hi + lo) · x + H · hi + L · lo` is `clamp(x)`, within the range
+    /// by construction, with no choice left to the prover. The model clamps every such
+    /// site, and a range check of `x` alone leaves a row on which it clips without a
+    /// witness. Returns `y`.
+    pub fn saturate(&mut self, name: &str, x: Id, bits: u32) -> Result<Id> {
+        let layout = self.b.layout_of(x).clone();
+        let half = pow2(bits - 1);
+        let u = self.b.advice(&format!("{name}.clip.u"), &layout)?;
+        let v = self.b.combine(
+            &format!("{name}.clip.v"),
+            &[(x, F::ONE), (u, -half)],
+            "activation",
+        )?;
+        self.b.range_check(v, bits - 1, false)?;
+        let hi = self.b.advice(&format!("{name}.clip.hi"), &layout)?;
+        let lo = self.b.advice(&format!("{name}.clip.lo"), &layout)?;
+        self.b.lookup(
+            &format!("{name}.clip"),
+            "clip",
+            &[(u, F::ONE), (hi, F::ONE), (lo, F::ONE)],
+        )?;
+        let t = self.b.combine(
+            &format!("{name}.clip.t"),
+            &[(hi, F::ONE), (lo, F::ONE)],
+            "activation",
+        )?;
+        let tx = self
+            .b
+            .hadamard(&format!("{name}.clip.tx"), t, x, "activation")?;
+        // H = 2^(bits − 1) − 1 and L = −2^(bits − 1).
+        Ok(self.b.combine(
+            &format!("{name}.clamped"),
+            &[
+                (x, F::ONE),
+                (tx, F::NEG_ONE),
+                (hi, half - F::ONE),
+                (lo, -half),
+            ],
+            "activation",
+        )?)
     }
 
     /// The embedding's addition `embed`, range-checked to its clamp when hidden
@@ -156,9 +206,9 @@ impl<'a> Arith<'a> {
         Ok(Layout::new(axes)?)
     }
 
-    /// `q = ⌊(x · Wᵀ + B) / 2^s⌋` on the tokens of `x`, with the remainder
-    /// range-checked, and the quotient range-checked to its clamp when `check`.
-    #[allow(clippy::too_many_arguments)]
+    /// `clamp(⌊(x · Wᵀ + B) / 2^s⌋)` on the tokens of `x`, with the remainder
+    /// range-checked and the clamp of the site proven (`saturate`), as the model
+    /// clamps every linear layer, a GELU's input included.
     pub fn linear(
         &mut self,
         site: &str,
@@ -167,7 +217,6 @@ impl<'a> Arith<'a> {
         in_axis: &str,
         out_axis: &str,
         bias: Bias,
-        check: bool,
     ) -> Result<Id> {
         let layer = self
             .params
@@ -243,10 +292,7 @@ impl<'a> Arith<'a> {
             }
         };
         let (q, _) = self.b.rescale(site, acc, layer.shift)?;
-        if check {
-            self.b.range_check(q, layer.clamp_bits, true)?;
-        }
-        Ok(q)
+        self.saturate(site, q, layer.clamp_bits)
     }
 
     /// The softmax of v2 on `scores` over the axis `key`, rows `rows`: the committed
@@ -316,8 +362,9 @@ impl<'a> Arith<'a> {
     }
 
     /// The deferred division of v2 per output: `O = y · S + ρ` with `ρ` and
-    /// `S − 1 − ρ` range-checked to the width of the row sums and `y` to the clamp
-    /// of the attention output. Returns `y`.
+    /// `S − 1 − ρ` range-checked to the width of the row sums, and the clamp of the
+    /// attention output proven on `y` (`saturate`), which an average of the values
+    /// bounds. Returns the clamped `y`.
     pub fn division(
         &mut self,
         site: &str,
@@ -351,8 +398,7 @@ impl<'a> Arith<'a> {
             "activation",
         )?;
         self.b.range_check(gap, sum_bits, false)?;
-        self.b.range_check(y, clamp, true)?;
-        Ok(y)
+        self.saturate(&format!("{site}.y"), y, clamp)
     }
 
     /// One attention of v2 under the sites `site` and the clamps of `clamps`: the
@@ -557,7 +603,6 @@ impl<'a> Arith<'a> {
             "lane",
             "hidden",
             Bias::None,
-            false,
         )?;
         self.b.scope("GELU", &format!("{site}.mlp"));
         let lu = self.b.layout_of(u).clone();
@@ -574,7 +619,6 @@ impl<'a> Arith<'a> {
             "hidden",
             "lane",
             Bias::None,
-            true,
         )?;
         self.b
             .scope("residual additions", &format!("{site}.mlp.residual"));

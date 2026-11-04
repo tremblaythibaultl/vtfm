@@ -31,7 +31,7 @@
 
 use std::collections::BTreeMap;
 
-use super::setup::{com_w_group, com_w_layouts, param_tensors};
+use super::setup::{CLIP_BITS, com_w_group, com_w_layouts, param_tensors};
 use super::{Result, Settings, TabpfnError};
 use crate::gkr::{self, Builder, Committed, Public};
 use crate::model::Params;
@@ -120,6 +120,26 @@ fn width(params: &Params, name: &str) -> Result<u32> {
         .ok_or_else(|| TabpfnError::Statement(format!("no declared width for {name}")))
 }
 
+/// The width the bounds take for a committed parameter: its declared width under
+/// hidden weights, its width in the checkpoint otherwise, which the verifier of
+/// public weights reads off the checkpoint.
+fn bound_width(params: &Params, name: &str) -> Result<u32> {
+    if params.hidden.is_some() {
+        return width(params, name);
+    }
+    let bits = match name.rsplit_once('.') {
+        Some((site, "w")) => params.layers.get(site).map(|l| l.weight.signed_bits()),
+        Some((site, "b")) => params
+            .layers
+            .get(site)
+            .and_then(|l| l.bias.as_ref())
+            .map(|b| b.signed_bits()),
+        _ if name == "embed.columns" => Some(params.column_embeddings.signed_bits()),
+        _ => None,
+    };
+    bits.ok_or_else(|| TabpfnError::Statement(format!("no parameter {name}")))
+}
+
 /// The prover's check that the parameters are within their declared widths, and
 /// that a width is declared for every committed parameter and for nothing else.
 pub fn check_widths(params: &Params) -> Result<()> {
@@ -141,7 +161,8 @@ pub fn check_widths(params: &Params) -> Result<()> {
     Ok(())
 }
 
-/// The bounds of a statement of hidden weights, from its declared widths.
+/// The bounds of a statement, from the declared widths under hidden weights and from
+/// the checkpoint's otherwise.
 #[derive(Clone, Debug)]
 pub struct Bounds {
     /// The bits of the widest value of each linear layer's rescale, both sides of
@@ -164,9 +185,10 @@ pub const FIELD_BITS: u32 = 63;
 ///   its range check, its lookup or the bound of the embedding below; their widest
 ///   is `x`.
 /// - A linear layer `x · Wᵀ + B` of `n` inputs is below `n · 2^(w + x − 2) + 2^(b − 1)`,
-///   i.e. of at most `⌈log2 n⌉ + w + x` bits and one more with a bias; its quotient
-///   is within its clamp or the GELU table and its remainder within the shift, so
-///   that the other side is of at most `max(clamp, GELU) + s + 1` bits.
+///   i.e. of at most `⌈log2 n⌉ + w + x` bits and one more with a bias. Its unclamped
+///   quotient is pinned by the proven clamp (`Arith::saturate`) to
+///   `clamp + CLIP_BITS − 2` bits and its remainder to the shift, so that the other
+///   side is of at most `clamp + CLIP_BITS − 2 + s + 1` bits.
 /// - The embedding's addition `x_f + x_t + c` is of at most
 ///   `max(clamp_f, clamp_t, w_c) + 2` bits; when `w_c` exceeds both clamps, the
 ///   range check of the addition is restored to its clamp.
@@ -184,12 +206,11 @@ pub fn bounds(params: &Params) -> Result<Bounds> {
         .map(|&v| signed_bits(v.abs()))
         .max()
         .unwrap_or(1);
-    let gelu_in = params.tables.gelu.bound.map_or(1, signed_bits);
     let (cf, ct) = (
         clamp("embed.features:linear")?,
         clamp("embed.target:linear")?,
     );
-    let wc = width(params, "embed.columns")?;
+    let wc = bound_width(params, "embed.columns")?;
     let restore_embed = wc > cf.max(ct);
     let embed = if restore_embed {
         clamp(EMBED_ADD)?
@@ -209,15 +230,14 @@ pub fn bounds(params: &Params) -> Result<Bounds> {
     let mut linear = BTreeMap::new();
     for (site, layer) in &params.layers {
         let n_in = layer.weight.shape[1];
-        let mut acc = log2_ceil(n_in) as u32 + width(params, &format!("{site}.w"))? + inputs;
+        let mut acc = log2_ceil(n_in) as u32 + bound_width(params, &format!("{site}.w"))? + inputs;
         if layer.bias.is_some() {
-            acc = acc.max(width(params, &format!("{site}.b"))?) + 1;
+            acc = acc.max(bound_width(params, &format!("{site}.b"))?) + 1;
         }
-        let quotient = layer.clamp_bits.max(gelu_in);
-        let bits = acc.max(quotient + layer.shift + 1);
+        let bits = acc.max(layer.clamp_bits + CLIP_BITS - 2 + layer.shift + 1);
         if bits >= FIELD_BITS {
             return Err(TabpfnError::Statement(format!(
-                "{site}: the declared widths bound its rescale by 2^{bits}, not below the field"
+                "{site}: the widths bound its rescale by 2^{bits}, not below the field"
             )));
         }
         linear.insert(site.clone(), bits);

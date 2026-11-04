@@ -15,6 +15,7 @@ use zktfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
 use zktfm::pcs::{Pcs, TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
+use zktfm::tabpfn::setup::CLIP_BITS;
 use zktfm::tabpfn::{
     self, Commitments, Query, Settings, TabpfnError, Trusted, cache_tensor, com_w_digest,
     commit_cache, commit_params, row_witness,
@@ -122,16 +123,211 @@ fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Setti
         Transcript::<F, EF>::sample_ext(&mut tp),
         Transcript::<F, EF>::sample_ext(&mut tv)
     );
-    // One exponential lookup per attention pair, one GELU lookup per hidden value and
-    // one powers-of-two lookup per token of a LayerNorm.
+    // One exponential lookup per attention pair, one GELU lookup per hidden value,
+    // one powers-of-two lookup per token of a LayerNorm and one selector lookup per
+    // value of a proven clamp.
     let a = &params.arch;
     let (n, c) = (run.dims.N, run.dims.C);
     let pairs = (a.L - 1) * a.H * (c * c + c * n) + a.H * (c + n);
     let tokens = (a.L - 1) * c + 1;
     let gelu = tokens * a.X + a.X;
     let ln = 3 * tokens;
+    let graph = tabpfn::graph(params, query.dims, settings).unwrap();
+    let clamps: usize = graph
+        .nodes
+        .iter()
+        .filter(|n| n.name.ends_with(".clip.u"))
+        .map(|n| n.layout.real_sizes().iter().product::<usize>())
+        .sum();
     let total = report.sheet.total();
-    assert_eq!(total.lookups as usize, pairs + gelu + ln, "{}", run.name);
+    assert_eq!(
+        total.lookups as usize,
+        pairs + gelu + ln + clamps,
+        "{}",
+        run.name
+    );
+}
+
+/// Row 0 of a run with every other model input at `1/k` of the edge of the input
+/// clamp, which the verifier accepts, and its logits from the model; with the sites
+/// whose calibrated clamp the model applies, and how many values each changes.
+fn clipping_run(params: &Params, run: &Run, k: i64) -> (Run, Vec<(String, usize)>) {
+    let bits = params.clamp_bits["input.features:input"];
+    let edge = ((1i64 << (bits - 1)) - 1) / k;
+    let mut run = run.clone();
+    let per_row = run.test_features.len() / run.dims.M;
+    for v in run.test_features.data[..per_row].iter_mut().step_by(2) {
+        *v = edge;
+    }
+    let cache = Cache {
+        keys: run.cache_keys.clone(),
+        values: run.cache_values.clone(),
+    };
+    let mut sink = NullSink;
+    let mut ops = Ops::new(params, &mut sink).unwrap();
+    let logits = phase_b(
+        &mut ops,
+        &cache,
+        &run.test_features.slice(0, 0, 1),
+        &run.test_targets.slice(0, 0, 1),
+    )
+    .unwrap();
+    let clipped = ops
+        .stats
+        .iter()
+        .filter(|(_, s)| s.clips > 0)
+        .map(|(key, s)| (key.clone(), s.clips))
+        .collect();
+    let n_out = params.arch.n_out;
+    run.logits.data[..n_out].copy_from_slice(&logits.data);
+    (run, clipped)
+}
+
+/// A row which the verifier accepts and on which the model clamps a linear layer:
+/// row 0 of the small case with every other input at a quarter of the edge of the
+/// input clamp, i.e. 16 standard deviations, clips the output projection of block
+/// 0's feature attention. The graph proves the clamps of the linear layers and of the
+/// attention outputs (`Arith::saturate`), so that the row's advice is the model's and
+/// every relation holds, where a range check of the quotients left it with no
+/// witness. A selector moved off the honest clamp, set or unset, breaks a check.
+///
+/// At the edge itself the model also clamps the scores of that attention, a site
+/// which the proven function leaves unclamped (plan, Section 3.8, item 3), and the
+/// row has no witness there yet.
+#[test]
+fn clipping_row_relations() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let settings = Settings::default();
+    let (edge, clipped) = clipping_run(&params, &run, 1);
+    assert!(clipped.iter().any(|(key, _)| key.ends_with(":scores")));
+    let query = Query::of_run(&params, &edge, 0).unwrap();
+    let graph = tabpfn::graph(&params, query.dims, &settings).unwrap();
+    match row_witness(&graph, &params, &edge, 0, &settings.policy) {
+        Err(TabpfnError::Witness(e)) => assert!(e.contains("the score"), "{e}"),
+        other => panic!("a witness where the scores clip: {:?}", other.map(|_| ())),
+    }
+
+    let (run, clipped) = clipping_run(&params, &run, 4);
+    let keys: Vec<&str> = clipped.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["block0.feature.out:linear"]);
+    let query = Query::of_run(&params, &run, 0).unwrap();
+    let (given, logits) = row_witness(&graph, &params, &run, 0, &settings.policy).unwrap();
+    assert_eq!(logits.data, query.logits.data);
+    let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+    holds(&graph, &w).unwrap();
+    let (name, unset) = ("block0.feature.out.clip.hi", "block0.feature.q.clip.hi");
+    let lo = "block0.feature.out.clip.lo";
+    let set = [name, lo]
+        .into_iter()
+        .find_map(|n| {
+            let at = given.values[n].evals().iter().position(|v| v.is_one())?;
+            Some((n, at))
+        })
+        .expect("a selector of block0.feature.out is set");
+    let at = first_real(&graph, unset);
+    assert!(given.values[unset].evals()[at].is_zero());
+    for (n, at, delta) in [(set.0, set.1, F::NEG_ONE), (unset, at, F::ONE)] {
+        let bad = given.mutated(n, at, delta).unwrap();
+        let rejected = complete(&graph, &bad, &mut CostSheet::default())
+            .map_or(true, |w| holds(&graph, &w).is_err());
+        assert!(rejected, "{n} moved by {delta} at {at}");
+    }
+}
+
+/// The proven clamps reach every input the verifier accepts: on the worst input of
+/// each linear layer, every row of weights against the bound of the layer's input,
+/// and on the worst average of the values of each attention, the quotient is within
+/// `2^(CLIP_BITS − 1)` times the range of its clamp. A layer reads a LayerNorm
+/// output, below `√E · 2^f + 1 < 2^16` whatever its input, an attention output or a
+/// GELU of the clamp of its site, a model input within the input clamp, or the
+/// stream after the embedding, of at most its three clamped terms.
+#[test]
+fn clamps_reach_every_accepted_input() {
+    let Some((params, _)) = load(SMALL) else {
+        return;
+    };
+    let reach = 1i128 << (CLIP_BITS - 1);
+    let clamp = |k: &str| params.clamp_bits[k];
+    let range = |bits: u32| 1i128 << (bits - 1);
+    let a = &params.arch;
+    let layernorm = (a.E as f64).sqrt() * f64::from(1u32 << params.formats.stream_frac_bits) + 1.0;
+    assert!(layernorm < 65536.0);
+    let embed = range(clamp("embed.features:linear"))
+        + range(clamp("embed.target:linear"))
+        + params
+            .column_embeddings
+            .data
+            .iter()
+            .map(|v| i128::from(v.unsigned_abs()))
+            .max()
+            .unwrap();
+    let attend = |blk: &str, part: &str| {
+        let keys: Vec<String> = match part {
+            "feature" => vec![format!("{blk}.feature:attend")],
+            _ => vec![
+                format!("{blk}.item.train:attend"),
+                format!("{blk}.item.test:attend"),
+            ],
+        };
+        keys.iter().map(|k| clamp(k)).max().unwrap()
+    };
+    for (site, layer) in &params.layers {
+        let blk = site.split('.').next().unwrap();
+        let input = match site.as_str() {
+            "embed.features" => range(clamp("input.features:input")),
+            "embed.target" => range(clamp("input.targets:input")),
+            "head.out" => range(params.layers["head.in"].clamp_bits),
+            s if s.starts_with("block0.feature.") && !s.ends_with(".out") => embed,
+            s if s.ends_with("feature.out") => range(attend(blk, "feature")),
+            s if s.ends_with("item.out") => range(attend(blk, "item")),
+            s if s.ends_with("mlp.out") => {
+                range(params.layers[&format!("{blk}.mlp.in")].clamp_bits)
+            }
+            _ => 1 << 16,
+        };
+        let n_in = layer.weight.shape[1];
+        let worst = (0..layer.weight.shape[0])
+            .map(|o| {
+                let row: i128 = layer.weight.data[o * n_in..(o + 1) * n_in]
+                    .iter()
+                    .map(|w| i128::from(w.unsigned_abs()))
+                    .sum();
+                let bias = layer
+                    .bias
+                    .as_ref()
+                    .map_or(0, |b| i128::from(b.data[o].unsigned_abs()));
+                row * input + bias
+            })
+            .max()
+            .unwrap();
+        let q = (worst >> layer.shift) + 1;
+        assert!(
+            q < reach * range(layer.clamp_bits),
+            "{site}: a quotient of {q} beyond the reach of its clamp"
+        );
+    }
+    for blk in (0..a.L).map(|i| format!("block{i}")) {
+        for (part, values) in [("feature", ".feature.v"), ("item", ".item.v")] {
+            let v = range(params.layers[&format!("{blk}{values}")].clamp_bits);
+            assert!(v < reach * range(attend(&blk, part)), "{blk} {part}");
+        }
+    }
+}
+
+/// The proof of the clipping row of `clipping_row_relations`, at a quarter of the edge
+/// of the input clamp, verifies.
+#[test]
+#[ignore]
+fn clipping_row_query() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let (run, clipped) = clipping_run(&params, &run, 4);
+    assert!(!clipped.is_empty());
+    let s = setup(&params, &run);
+    prove_row(&params, &run, &s, 0, &Settings::default());
 }
 
 /// The query of the small case without its proof: the row's advice satisfies every
