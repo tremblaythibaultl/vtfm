@@ -38,7 +38,7 @@ use crate::model::Params;
 use crate::model::tensor::signed_bits;
 use crate::pcs::Pcs;
 use crate::poly::{EF, F, log2_ceil};
-use crate::sumcheck::{PoseidonTranscript, Transcript, new_transcript};
+use crate::sumcheck::{ProofTranscript, Transcript};
 
 /// The clamp of the embedding's addition, which the graphs restore when the declared
 /// width of the column embeddings needs it.
@@ -255,8 +255,8 @@ pub fn widths_graph(params: &Params, settings: &Settings) -> Result<gkr::Graph> 
     Ok(b.finish(settings.grouping)?)
 }
 
-fn transcript(digest: &[u8; 32]) -> PoseidonTranscript {
-    let mut t = new_transcript(b"zktfm com_W widths");
+fn transcript<P: Pcs<F, EF>>(pcs: &P, digest: &[u8; 32]) -> ProofTranscript {
+    let mut t = pcs.transcript(b"zktfm com_W widths");
     Transcript::<F, EF>::observe_label(&mut t, digest);
     t
 }
@@ -297,7 +297,7 @@ pub fn prove_widths_witness<P: Pcs<F, EF>>(
         witness,
         &known,
         &[],
-        &mut transcript(&com_w.digest()),
+        &mut transcript(pcs, &com_w.digest()),
     )?;
     Ok(proof)
 }
@@ -317,6 +317,6 @@ pub fn verify_widths<P: Pcs<F, EF>>(
         values: BTreeMap::new(),
         outputs: BTreeMap::new(),
     };
-    gkr::verify(&graph, pcs, &public, proof, &mut transcript(digest))
+    gkr::verify(&graph, pcs, &public, proof, &mut transcript(pcs, digest))
         .map_err(|e| TabpfnError::Statement(format!("the widths of com_W: {e}")))
 }

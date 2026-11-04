@@ -37,15 +37,22 @@ thiserror = "2"
 rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 # The seeds of the hiding commitments (M10a), at the version rand already uses.
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
+# The global allocator of the binary (`speed.md`): fewer page faults than glibc's.
+mimalloc = { version = "0.1", optional = true, default-features = false }
 
 [features]
+default = ["mimalloc"]
 # The switches of the test suite (M11): `ZKTFM_ZK=1` masks the commitments of the
 # tests, and the forging provers of the end of a masked proof; the deterministic seed
 # of the masked proofs of `examples/fingerprint.rs`. Never in the binary.
 test-hooks = []
+# The binary under mimalloc, the default; `--no-default-features` keeps the system's.
+mimalloc = ["dep:mimalloc"]
 
 [dev-dependencies]
 criterion = "0.5"
+# The hashes of `examples/hashes.rs`, against Poseidon2 and Keccak-256.
+blake3 = "1.8"
 
 [[bench]]
 name = "goldilocks"

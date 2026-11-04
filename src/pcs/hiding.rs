@@ -50,7 +50,6 @@ use chacha20::ChaCha20Rng;
 use chacha20::rand_core::SeedableRng;
 use p3_commit::MultilinearPcs;
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
-use p3_goldilocks::default_goldilocks_poseidon2_8;
 use p3_keccak::Keccak256Hash;
 use p3_multilinear_util::point::Point;
 use p3_multilinear_util::poly::Poly;
@@ -61,7 +60,7 @@ use super::whir::{Dft, Mmcs, Plan, WhirCommitment, open_stacks, verify_stacks};
 use super::{Member, Opened, Pcs, PcsError, Result, Role, Stacks, WhirParams};
 use crate::poly::{EF, F, Layout, Tensor};
 use crate::sumcheck::batch::BatchProof;
-use crate::sumcheck::{Claim, PoseidonTranscript, Transcript};
+use crate::sumcheck::{Claim, ProofTranscript, Transcript};
 
 /// The smallest stack the hiding WHIR configures at the parameters of
 /// `WhirParams::default()`: at `2^12` and below, the randomness of an oracle, one
@@ -107,8 +106,8 @@ impl std::fmt::Debug for ZkWhirPcs {
 impl ZkWhirPcs {
     /// The commitment under the secret `key`.
     pub fn new(params: WhirParams, key: [u8; 32]) -> Self {
-        let perm = default_goldilocks_poseidon2_8();
         Self {
+            mmcs: params.mmcs(),
             params,
             zk: ZkParameters {
                 ell_zk: 4,
@@ -117,11 +116,6 @@ impl ZkWhirPcs {
             key,
             masks: super::trivial::masks_on().then_some(DEFAULT_OPENINGS),
             ledger: None,
-            mmcs: Mmcs::new(
-                p3_symmetric::PaddingFreeSponge::new(perm.clone()),
-                p3_symmetric::TruncatedPermutation::new(perm),
-                0,
-            ),
             dft: Dft::default(),
         }
     }
@@ -216,7 +210,7 @@ impl ZkWhirPcs {
         if let Some(&t) = CACHE.lock().expect("the cache").get(&key) {
             return Ok(t);
         }
-        let t = self.config::<PoseidonTranscript>(nv)?.oracle_randomness()[0];
+        let t = self.config::<ProofTranscript>(nv)?.oracle_randomness()[0];
         CACHE.lock().expect("the cache").insert(key, t);
         Ok(t)
     }
@@ -360,15 +354,11 @@ impl ZkWhirPcs {
         seed: [u8; 32],
     ) -> Result<(p3_symmetric::MerkleCap<F, [F; 4]>, Data)> {
         let nv = stack.len().trailing_zeros() as usize;
-        let pcs = self.inner::<PoseidonTranscript>(nv, seed)?;
+        let pcs = self.inner::<ProofTranscript>(nv, seed)?;
         // The graph binds the root with `observe`; this transcript is discarded.
-        let mut unused = crate::sumcheck::new_transcript(b"hiding whir commit");
-        MultilinearPcs::<EF, PoseidonTranscript>::commit(
-            &pcs,
-            Poly::new(stack.to_vec()),
-            &mut unused,
-        )
-        .map_err(|e| PcsError::Commit(format!("{e:?}")))
+        let mut unused = self.transcript(b"hiding whir commit");
+        MultilinearPcs::<EF, ProofTranscript>::commit(&pcs, Poly::new(stack.to_vec()), &mut unused)
+            .map_err(|e| PcsError::Commit(format!("{e:?}")))
     }
 
     /// The variables of each stack of a commitment to `members`, of at least
@@ -434,7 +424,7 @@ impl ZkWhirPcs {
             .security(num_variables, 1)?
             .0;
         let report = self
-            .config::<PoseidonTranscript>(num_variables)?
+            .config::<ProofTranscript>(num_variables)?
             .hiding_base_case_security_report();
         let bits = |b: Option<f64>, what: &str| {
             b.ok_or_else(|| {
@@ -548,6 +538,10 @@ impl Pcs<F, EF> for ZkWhirPcs {
             self.zk.ell_zk,
             self.zk.mask_log_inv_rate
         )
+    }
+
+    fn hash(&self) -> crate::hash::ProofHash {
+        self.params.hash
     }
 
     fn recomputable(&self) -> Option<Self> {

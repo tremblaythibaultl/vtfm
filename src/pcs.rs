@@ -33,8 +33,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
+use crate::hash::ProofHash;
 use crate::poly::{Layout, Tensor};
-use crate::sumcheck::{Claim, Transcript};
+use crate::sumcheck::{Claim, ProofTranscript, Transcript, transcript_under};
 
 pub use hiding::ZkWhirPcs;
 pub use trivial::{Digest, MaskedTrivial, TrivialPcs};
@@ -251,6 +252,18 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>> {
     /// does not assume them.
     fn describe(&self) -> String {
         self.name().to_string()
+    }
+
+    /// The hash of the scheme's Merkle trees, which the transcripts of its proofs
+    /// use too; `describe` names it when it is not Poseidon2. The trivial commitment,
+    /// whose tree is under Keccak-256 whatever the choice, takes the default.
+    fn hash(&self) -> ProofHash {
+        crate::hash::default_hash()
+    }
+
+    /// A fresh transcript of a proof under the scheme, seeded with `label`.
+    fn transcript(&self, label: &[u8]) -> ProofTranscript {
+        transcript_under(self.hash(), label)
     }
 
     /// One commitment to the tensors, in order, each zero off its real positions

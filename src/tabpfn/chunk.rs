@@ -32,6 +32,7 @@
 use std::collections::BTreeMap;
 
 use p3_field::PrimeCharacteristicRing;
+use serde::{Deserialize, Serialize};
 
 use super::arith::{Arith, Bias, Heads, Tokens};
 use super::query::QueryDims;
@@ -44,7 +45,7 @@ use crate::poly::{F, Layout};
 use crate::sumcheck::matmul::Operand;
 
 /// How phase A is cut into proofs (plan, Section 3.6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cut {
     /// One proof, the empty cut set.
     None,
@@ -66,7 +67,7 @@ impl Cut {
 }
 
 /// What one proof of phase A covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Chunk {
     /// The whole phase.
     All,

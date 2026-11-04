@@ -38,28 +38,25 @@ use std::sync::Arc;
 use p3_commit::MultilinearPcs;
 use p3_dft::Radix2DFTSmallBatch;
 use p3_field::{Field, PrimeCharacteristicRing};
-use p3_goldilocks::{Poseidon2Goldilocks, default_goldilocks_poseidon2_8};
 use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::MerkleTreeMmcs;
 use p3_multilinear_util::point::Point;
 use p3_sumcheck::layout::{PrefixProver, Table};
 use p3_sumcheck::{OpeningBatch, OpeningProtocol, PrescribedPointPcs, TableShape, TableSpec};
-use p3_symmetric::{MerkleCap, PaddingFreeSponge, TruncatedPermutation};
+use p3_symmetric::MerkleCap;
 use p3_whir::{
     FoldingFactor, PcsProof, ProtocolParameters, SecurityAssumption, WhirConfig, WhirProver,
     WhirProverData,
 };
 
 use super::{Member, Opened, Pcs, PcsError, Result, StackSlot, Stacks};
+use crate::hash::{LeafHash, NodeHash, ProofHash};
 use crate::poly::{EF, F, Layout, Tensor, log2_ceil};
 use crate::sumcheck::batch::BatchProof;
-use crate::sumcheck::{Claim, PoseidonTranscript, Transcript};
+use crate::sumcheck::{Claim, ProofTranscript, Transcript};
 
-type Perm = Poseidon2Goldilocks<8>;
-type Hash = PaddingFreeSponge<Perm, 8, 4, 4>;
-type Compress = TruncatedPermutation<Perm, 2, 4, 8>;
 type Packed = <F as Field>::Packing;
-pub(super) type Mmcs = MerkleTreeMmcs<Packed, Packed, Hash, Compress, 2, 4>;
+pub(super) type Mmcs = MerkleTreeMmcs<Packed, Packed, LeafHash, NodeHash, 2, 4>;
 pub(super) type Dft = Radix2DFTSmallBatch<F>;
 type Stack = PrefixProver<F, EF>;
 type Prover<T> = WhirProver<EF, F, Dft, Mmcs, T, Stack>;
@@ -79,6 +76,8 @@ pub struct WhirParams {
     /// The largest stack of one commitment, in variables: a larger group is split
     /// into several, each with its root and its proof.
     pub max_stack: usize,
+    /// The hash of the Merkle trees and of the transcript.
+    pub hash: ProofHash,
 }
 
 impl Default for WhirParams {
@@ -90,6 +89,7 @@ impl Default for WhirParams {
             folding: 4,
             pow_bits: 16,
             max_stack: MAX_STACK,
+            hash: crate::hash::default_hash(),
         }
     }
 }
@@ -106,16 +106,28 @@ impl WhirParams {
         }
     }
 
+    /// The parameters, which the statements bind; Poseidon2, the default hash, is
+    /// left unnamed, so that its statements are those from before the choice.
     pub fn describe(&self) -> String {
         format!(
-            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}, {} bits of grinding, stacks of 2^{}",
+            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}, {} bits of grinding, stacks of 2^{}{}",
             self.security_level,
             self.assumption,
             self.starting_log_inv_rate,
             self.folding,
             self.pow_bits,
-            self.max_stack
+            self.max_stack,
+            match self.hash {
+                ProofHash::Poseidon2 => String::new(),
+                h => format!(", hash {}", h.name()),
+            }
         )
+    }
+
+    /// The Merkle commitment of the parameters' hash.
+    pub(super) fn mmcs(&self) -> Mmcs {
+        let (leaf, node) = self.hash.merkle();
+        Mmcs::new(leaf, node, 0)
     }
 }
 
@@ -144,10 +156,9 @@ pub(super) const MIN_STACK: usize = 10;
 
 impl WhirPcs {
     pub fn new(params: WhirParams) -> Self {
-        let perm = default_goldilocks_poseidon2_8();
         Self {
+            mmcs: params.mmcs(),
             params,
-            mmcs: Mmcs::new(Hash::new(perm.clone()), Compress::new(perm), 0),
             dft: Dft::default(),
         }
     }
@@ -180,14 +191,14 @@ impl WhirPcs {
     /// errors of the reductions drawn after the commitment, i.e. the sumchecks of the
     /// proof, are multiplied.
     pub fn security(&self, num_variables: usize, claims: usize) -> Result<(f64, f64)> {
-        let pcs = self.prover::<PoseidonTranscript>(num_variables)?;
+        let pcs = self.prover::<ProofTranscript>(num_variables)?;
         let protocol = OpeningProtocol::new(vec![TableSpec::new(
             TableShape::new(num_variables, 1),
             (0..claims)
                 .map(|_| OpeningBatch::new(vec![0], vec![]))
                 .collect(),
         )]);
-        let s = PrescribedPointPcs::<EF, PoseidonTranscript>::prescribed_security(&pcs, &protocol)
+        let s = PrescribedPointPcs::<EF, ProofTranscript>::prescribed_security(&pcs, &protocol)
             .ok_or_else(|| PcsError::Commit("no security bound".into()))?;
         Ok((s.error().0, s.log2_max_candidates))
     }
@@ -567,6 +578,10 @@ impl Pcs<F, EF> for WhirPcs {
         self.params.describe()
     }
 
+    fn hash(&self) -> ProofHash {
+        self.params.hash
+    }
+
     fn recomputable(&self) -> Option<Self> {
         Some(self.clone())
     }
@@ -587,12 +602,12 @@ impl Pcs<F, EF> for WhirPcs {
                 vec![table],
                 self.params.folding,
             );
-            let pcs = self.prover::<PoseidonTranscript>(nv)?;
+            let pcs = self.prover::<ProofTranscript>(nv)?;
             // WHIR's commit binds the root and nothing else; the graph binds it with
             // `observe`, so that this transcript is discarded.
-            let mut unused = crate::sumcheck::new_transcript(b"whir commit");
+            let mut unused = self.transcript(b"whir commit");
             let (c, data) =
-                MultilinearPcs::<EF, PoseidonTranscript>::commit(&pcs, witness, &mut unused)
+                MultilinearPcs::<EF, ProofTranscript>::commit(&pcs, witness, &mut unused)
                     .map_err(|e| PcsError::Commit(format!("{e:?}")))?;
             roots.push(c);
             let layout =
