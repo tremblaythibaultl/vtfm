@@ -33,7 +33,7 @@ use thiserror::Error;
 
 use crate::poly::PolyError;
 pub use crate::poly::{EF, F};
-pub use transcript::{ProofTranscript, Transcript, new_transcript, transcript_under};
+pub use transcript::{ProofTranscript, Transcript, new_transcript};
 
 /// An evaluation claim: `tensor(point) = value`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

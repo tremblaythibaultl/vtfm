@@ -29,7 +29,7 @@ proof, in node order; the commitments made outside a proof (`com_W`, `com_KV`, `
 and the boundaries) are groups which the statement names. Each group is bound in the
 transcript with a digest of its members, and opened once, after the sweep, at the
 claims the sweep keeps on its members. The trivial commitment is the same per tensor
-as before, a Keccak Merkle root per member, opened by sending each claimed member once.
+as before, a BLAKE2s Merkle root per member, opened by sending each claimed member once.
 
 *Real positions.* A committed tensor which no edge defines must be zero off its real
 positions (plan, Section 3.4). The trivial commitment checks the zeros when it opens.
@@ -52,7 +52,7 @@ the order of the members, a box larger than a stack being split along its leadin
 variables. Within a stack the tables are placed the largest first, so that every table
 is an aligned slice, i.e. the stack at a point whose leading coordinates are the
 table's selector. Both sides derive the stacks from the members alone. Each stack is
-one WHIR commitment, a Merkle root under Poseidon2 over its Reed-Solomon encoding, and
+one WHIR commitment, a Merkle root under BLAKE2s-256 over its Reed-Solomon encoding, and
 the commitment of a group is the list of the roots of its stacks.
 
 *Openings.* A claim on a box is a claim on its stack at a point with Boolean leading
@@ -141,14 +141,14 @@ sumchecks add below 2^-100. A block chunk at N = 1024 opens about 84 stacks
 bounds over every opening a prover runs, which a statement of a fixed security would
 budget, e.g. by raising the bits per term of WHIR at M8; they do not bound one round.
 
-*The transcript.* WHIR runs on the transcript of the proof, the duplex sponge over
-Poseidon2 of M2, which the `Transcript` trait now asks to sample uniform bits and to
-observe Merkle caps, as WHIR's challenger does. The prover commits outside the
+*The transcript.* WHIR runs on the transcript of the proof, the hash chain over
+BLAKE2s-256 of `sumcheck.md`, which the `Transcript` trait now asks to sample uniform
+bits and to observe Merkle caps, as WHIR's challenger does. The prover commits outside the
 transcript, since WHIR's commit binds nothing but the root and the graph binds the root
 where the statement says, with `observe` on both sides; the commit's own transcript is
 discarded. The opening runs after the sweep, on the transcript of the proof: the values
 of the boxes are observed, the batch draws its challenges, and WHIR draws its
-challenges from the same sponge and absorbs its messages into it. As such, every
+challenges from the same chain and absorbs its messages into it. As such, every
 challenge of an opening follows the whole statement and every claim it opens, no
 challenger is seeded apart, and an opening replayed from another statement is refused,
 which `small_toy_under_whir` checks. WHIR opens each stack at the point of its batch,

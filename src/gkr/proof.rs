@@ -25,8 +25,8 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use crate::hash::ByteHash;
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
-use p3_keccak::Keccak256Hash;
 use p3_symmetric::CryptographicHasher;
 use serde::{Deserialize, Serialize};
 
@@ -242,7 +242,7 @@ impl<C, O> Proof<C, O> {
 }
 
 pub(super) fn digest(bytes: &[u8]) -> [u8; 32] {
-    Keccak256Hash.hash_iter_slices([bytes])
+    ByteHash.hash_iter_slices([bytes])
 }
 
 pub(super) fn values_digest(t: &Tensor<F>) -> [u8; 32] {

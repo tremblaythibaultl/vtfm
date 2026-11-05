@@ -2,7 +2,7 @@
 //! quadratic extension.
 //!
 //! A group of tensors is committed as stacks of at most `2^24` entries, each one
-//! multilinear polynomial, one Merkle tree under Poseidon2 over its Reed-Solomon
+//! multilinear polynomial, one Merkle tree under BLAKE2s-256 over its Reed-Solomon
 //! encoding. Every box of a member is an aligned slice of its stack, so that a claim
 //! on a box is a claim on the stack at a point with Boolean leading coordinates. The
 //! claims on a stack are batched into one by the `batch` driver, and each stack with
@@ -50,7 +50,7 @@ use p3_whir::{
 };
 
 use super::{Member, Opened, Pcs, PcsError, Result, StackSlot, Stacks};
-use crate::hash::{LeafHash, NodeHash, ProofHash};
+use crate::hash::{LeafHash, NodeHash};
 use crate::poly::{EF, F, Layout, Tensor, log2_ceil};
 use crate::sumcheck::batch::BatchProof;
 use crate::sumcheck::{Claim, ProofTranscript, Transcript};
@@ -76,8 +76,6 @@ pub struct WhirParams {
     /// The largest stack of one commitment, in variables: a larger group is split
     /// into several, each with its root and its proof.
     pub max_stack: usize,
-    /// The hash of the Merkle trees and of the transcript.
-    pub hash: ProofHash,
 }
 
 impl Default for WhirParams {
@@ -89,7 +87,6 @@ impl Default for WhirParams {
             folding: 4,
             pow_bits: 16,
             max_stack: MAX_STACK,
-            hash: crate::hash::default_hash(),
         }
     }
 }
@@ -106,28 +103,24 @@ impl WhirParams {
         }
     }
 
-    /// The parameters, which the statements bind; Poseidon2, the default hash, is
-    /// left unnamed, so that its statements are those from before the choice.
+    /// The parameters and the hash of the trees and the transcript, which the
+    /// statements bind.
     pub fn describe(&self) -> String {
         format!(
-            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}, {} bits of grinding, stacks of 2^{}{}",
+            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}, {} bits of grinding, stacks of 2^{}, hash {}",
             self.security_level,
             self.assumption,
             self.starting_log_inv_rate,
             self.folding,
             self.pow_bits,
             self.max_stack,
-            match self.hash {
-                ProofHash::Poseidon2 => String::new(),
-                h => format!(", hash {}", h.name()),
-            }
+            crate::hash::NAME,
         )
     }
 
-    /// The Merkle commitment of the parameters' hash.
+    /// The Merkle commitment of the trees.
     pub(super) fn mmcs(&self) -> Mmcs {
-        let (leaf, node) = self.hash.merkle();
-        Mmcs::new(leaf, node, 0)
+        Mmcs::new(LeafHash, NodeHash, 0)
     }
 }
 
@@ -166,11 +159,7 @@ impl WhirPcs {
     fn prover<T: Transcript<F, EF>>(&self, num_variables: usize) -> Result<Prover<T>> {
         let config = WhirConfig::<EF, F, T>::new(num_variables, self.params.protocol())
             .map_err(|e| PcsError::Commit(format!("WHIR at 2^{num_variables}: {e:?}")))?;
-        Ok(Prover::<T>::new(
-            config,
-            self.dft.clone(),
-            self.mmcs.clone(),
-        ))
+        Ok(Prover::<T>::new(config, self.dft.clone(), self.mmcs))
     }
 }
 
@@ -576,10 +565,6 @@ impl Pcs<F, EF> for WhirPcs {
 
     fn describe(&self) -> String {
         self.params.describe()
-    }
-
-    fn hash(&self) -> ProofHash {
-        self.params.hash
     }
 
     fn recomputable(&self) -> Option<Self> {

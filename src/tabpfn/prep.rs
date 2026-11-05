@@ -36,8 +36,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use crate::hash::ByteHash;
 use p3_field::{Field, PrimeCharacteristicRing};
-use p3_keccak::Keccak256Hash;
 use p3_symmetric::CryptographicHasher;
 
 use super::chunk::{com_x_layouts, n_target};
@@ -1559,7 +1559,7 @@ fn statement_digest(com_r: &[u8; 32], com_x: &[u8; 32], com_s: &[u8; 32]) -> [u8
     for d in [com_r, com_x, com_s] {
         bytes.extend_from_slice(d);
     }
-    Keccak256Hash.hash_iter_slices([&bytes[..]])
+    ByteHash.hash_iter_slices([&bytes[..]])
 }
 
 fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32]) -> ProofTranscript {

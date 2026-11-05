@@ -16,11 +16,12 @@ p3-sumcheck = "=0.9.0-rc.1"
 p3-challenger = "=0.9.0-rc.1"
 p3-commit = "=0.9.0-rc.1"
 p3-maybe-rayon = { version = "=0.9.0-rc.1", features = ["parallel"] }
-# The trivial commitment of `pcs`: a Merkle tree under Keccak-256 (M4).
-p3-keccak = "=0.9.0-rc.1"
+# The hash of the proofs (`hash`, `speed.md`): the Merkle trees of WHIR and of the
+# trivial commitment, the transcript and the digests of the statements.
+blake2s_simd = "1.0.5"
 p3-symmetric = "=0.9.0-rc.1"
-# The WHIR commitment of `pcs::whir` (M7): the protocol, its Merkle trees under
-# Poseidon2, the Reed-Solomon encoding and the row-major tables it commits.
+# The WHIR commitment of `pcs::whir` (M7): the protocol, its Merkle trees, the
+# Reed-Solomon encoding and the row-major tables it commits.
 p3-whir = { version = "=0.9.0-rc.1", features = ["parallel"] }
 p3-merkle-tree = "=0.9.0-rc.1"
 p3-dft = "=0.9.0-rc.1"
@@ -51,8 +52,10 @@ mimalloc = ["dep:mimalloc"]
 
 [dev-dependencies]
 criterion = "0.5"
-# The hashes of `examples/hashes.rs`, against Poseidon2 and Keccak-256.
-blake3 = "1.8"
+# The hashes `examples/hashes.rs` compares with BLAKE2s-256 (`speed.md`, Section 4).
+p3-keccak = "=0.9.0-rc.1"
+blake2 = "0.10"
+blake2b_simd = "1.0.5"
 
 [[bench]]
 name = "goldilocks"

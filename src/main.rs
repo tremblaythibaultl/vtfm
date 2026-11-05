@@ -13,7 +13,6 @@ use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use zktfm::gkr::toy::{Toy, ToyDims};
 use zktfm::gkr::{self, CommitPolicy, CostSheet};
-use zktfm::hash::ProofHash;
 use zktfm::logup::{self, Grouping, LogupShape, LookupShape, Table};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
@@ -51,10 +50,6 @@ struct Cli {
     /// laid out to be opened by while it stays hidden.
     #[arg(long, global = true, default_value_t = 64)]
     zk_openings: usize,
-    /// The hash of the Merkle trees of WHIR and of the transcripts: `poseidon2` or
-    /// `keccak` (Keccak-256), which the statements bind (`speed.md`).
-    #[arg(long, global = true, default_value = "poseidon2")]
-    hash: String,
 }
 
 #[derive(Subcommand)]
@@ -295,15 +290,12 @@ enum Command {
     },
 }
 
-/// Run `$f` with the commitment named `$name` under the options `(zk, hash)`: masked
-/// under `zk`, the openings of a published commitment (M11), and the hash of WHIR.
+/// Run `$f` with the commitment named `$name`, masked under `zk`, the openings of a
+/// published commitment (M11).
 macro_rules! with_pcs {
-    ($name:expr, $options:expr, |$p:ident| $body:expr) => {{
-        let (zk, hash): (Option<usize>, ProofHash) = $options;
+    ($name:expr, $zk:expr, |$p:ident| $body:expr) => {{
+        let zk: Option<usize> = $zk;
         match ($name.as_str(), zk) {
-            ("trivial", _) if hash != ProofHash::Poseidon2 => {
-                anyhow::bail!("the trivial commitment has no hash to choose")
-            }
             ("trivial", None) => {
                 let $p = &TrivialPcs;
                 $body
@@ -313,15 +305,15 @@ macro_rules! with_pcs {
                 $body
             }
             ("whir", None) => {
-                let $p = &WhirPcs::new(whir_params(hash));
+                let $p = &WhirPcs::new(Default::default());
                 $body
             }
             ("whir-zk", None) => {
-                let $p = &zk_pcs(hash)?;
+                let $p = &zk_pcs()?;
                 $body
             }
             ("whir" | "whir-zk", Some(openings)) => {
-                let $p = &zk_pcs(hash)?.with_masks(openings);
+                let $p = &zk_pcs()?.with_masks(openings);
                 $body
             }
             (other, _) => anyhow::bail!("unknown commitment {other}"),
@@ -335,7 +327,7 @@ macro_rules! with_pcs {
 /// that a published `com_W` or `com_KV` is remade by the provers which open it; it is
 /// the prover's secret. The hiding commitment alone is not zero-knowledge: the
 /// claims and the sumchecks of the proofs are in the clear but under `--zk` (M11).
-fn zk_pcs(hash: ProofHash) -> anyhow::Result<ZkWhirPcs> {
+fn zk_pcs() -> anyhow::Result<ZkWhirPcs> {
     let mut ledger = None;
     let key = match std::env::var_os("ZKTFM_ZK_KEY") {
         None => zktfm::pcs::hiding::os_seed(),
@@ -360,26 +352,16 @@ fn zk_pcs(hash: ProofHash) -> anyhow::Result<ZkWhirPcs> {
                 .map_err(|_| anyhow::anyhow!("{}: a key is 32 bytes", path.display()))?
         }
     };
-    let pcs = ZkWhirPcs::new(whir_params(hash), key);
+    let pcs = ZkWhirPcs::new(Default::default(), key);
     Ok(match ledger {
         Some(path) => pcs.with_ledger(path),
         None => pcs,
     })
 }
 
-/// The parameters of WHIR, the default ones under `hash`.
-fn whir_params(hash: ProofHash) -> zktfm::pcs::WhirParams {
-    zktfm::pcs::WhirParams {
-        hash,
-        ..Default::default()
-    }
-}
-
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let hash = ProofHash::parse(&cli.hash)
-        .with_context(|| format!("unknown hash {}, poseidon2 or keccak", cli.hash))?;
-    let zk = (cli.zk.then_some(cli.zk_openings), hash);
+    let zk = cli.zk.then_some(cli.zk_openings);
     match cli.command {
         Command::CheckExport { dir } => check_export(dir.unwrap_or_else(default_export_dir)),
         Command::CheckModel { dir, run, widths } => {
@@ -419,7 +401,7 @@ fn main() -> anyhow::Result<()> {
         } => {
             // A published com_W of the hiding commitment must be remade by its provers,
             // i.e. under a key they hold.
-            if (pcs == "whir-zk" || (zk.0.is_some() && pcs == "whir"))
+            if (pcs == "whir-zk" || (zk.is_some() && pcs == "whir"))
                 && std::env::var_os("ZKTFM_ZK_KEY").is_none()
             {
                 anyhow::bail!(

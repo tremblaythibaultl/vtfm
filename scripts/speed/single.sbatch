@@ -3,15 +3,14 @@
 # query (row 0) at 16 threads and block 3 of the cut by blocks at 32, three runs of
 # each variant, the repeats interleaved. MODE chooses the variants:
 #
-#   hash     the baseline (4e48868), this tree under Poseidon2 and under Keccak-256;
+#   hash     the baseline (4e48868) against this tree, under its own hash;
 #   alloc    this tree under the system allocator, with huge pages through glibc, and
 #            under mimalloc (and under jemalloc, a feature since removed);
 #   pin      the processes bound to the cores and memory of one NUMA node or socket;
 #   threads  block 3 at 16, 32, 64 and 96 threads (and under jemalloc);
-#   best     mimalloc and Keccak-256 together, and the hash benchmark again;
-#   ab       the baseline's query against this tree's, six times each, free and pinned;
+#   best     mimalloc and the hash of this tree together, and the hash benchmark again;
 #   strace   the system calls of the baseline and of mimalloc;
-#   tune     mimalloc without purging, on large pages, and pinned with Keccak-256;
+#   tune     mimalloc without purging, on large pages, and pinned;
 #   profile  perf stat and perf record of the query and block 3, of the baseline or
 #            of PBIN with the options POPTS.
 #
@@ -41,11 +40,9 @@ case "$MODE" in
   hash)
     for rep in 1 2 3; do
       query "query-base-$rep" base
-      query "query-poseidon2-$rep" new
-      query "query-keccak-$rep" new --hash keccak
+      query "query-new-$rep" new
       chunk "chunk-base-$rep" base
-      chunk "chunk-poseidon2-$rep" new
-      chunk "chunk-keccak-$rep" new --hash keccak
+      chunk "chunk-new-$rep" new
     done ;;
   alloc)
     for rep in 1 2 3; do
@@ -75,21 +72,13 @@ case "$MODE" in
       done
     done ;;
   best)
-    # mimalloc and Keccak-256 together, after the hash benchmark rebuilt from this tree.
+    # mimalloc and the hash of this tree together, after the hash benchmark rebuilt from it.
     (export RUSTFLAGS="-C target-cpu=native" CARGO_TARGET_DIR=$SLURM_TMPDIR/target
      cargo build --release --offline --example hashes && cp "$CARGO_TARGET_DIR/release/examples/hashes" "$OUT/hashes")
     for t in 1 16 32; do RAYON_NUM_THREADS=$t "$OUT/hashes" > "$OUT/hashes-t$t.txt"; grep merkle "$OUT/hashes-t$t.txt"; done
     for rep in 1 2 3; do
-      query "query-best-$rep" new-mimalloc --hash keccak
-      chunk "chunk-best-$rep" new-mimalloc --hash keccak
-    done ;;
-  ab)
-    # The baseline against this tree under the same allocator and hash, alternated.
-    for rep in 1 2 3 4 5 6; do
-      query "query-base-$rep" base
-      query "query-new-$rep" new
-      PREFIX="numactl --physcpubind=0-15 --localalloc" query "query-pinbase-$rep" base
-      PREFIX="numactl --physcpubind=0-15 --localalloc" query "query-pinnew-$rep" new
+      query "query-best-$rep" new-mimalloc
+      chunk "chunk-best-$rep" new-mimalloc
     done ;;
   strace)
     # The system calls of the baseline and of mimalloc, counted and timed by strace.
@@ -106,8 +95,8 @@ case "$MODE" in
       PREFIX="env MIMALLOC_PURGE_DELAY=-1" chunk "chunk-nopurge-$rep" new-mimalloc
       PREFIX="env MIMALLOC_ALLOW_LARGE_OS_PAGES=1" query "query-large-$rep" new-mimalloc
       PREFIX="env MIMALLOC_ALLOW_LARGE_OS_PAGES=1" chunk "chunk-large-$rep" new-mimalloc
-      PREFIX="numactl --physcpubind=0-15 --localalloc" query "query-pinmi-$rep" new-mimalloc --hash keccak
-      PREFIX="numactl --physcpubind=0-31 --localalloc" chunk "chunk-pinmi-$rep" new-mimalloc --hash keccak
+      PREFIX="numactl --physcpubind=0-15 --localalloc" query "query-pinmi-$rep" new-mimalloc
+      PREFIX="numactl --physcpubind=0-31 --localalloc" chunk "chunk-pinmi-$rep" new-mimalloc
     done ;;
   profile)
     PERF=$(type -P perf)

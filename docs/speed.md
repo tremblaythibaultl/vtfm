@@ -2,155 +2,140 @@
 
 This note takes the first set of cheap speedups. They keep the architecture of
 `final.md`: the same protocol, WHIR at the same rate and in the same decoding regime,
-the same range checks and the same cut by blocks. They are three:
+the same range checks and the same cut by blocks. They are four:
 
-1. a choice of hash for the Merkle trees of WHIR and for the transcript, Keccak-256
-   beside Poseidon2, the default;
+1. Keccak-256 as the hash of the Merkle trees of WHIR and of the transcript;
 2. the cause of the system time of `m8.md` (43 to 49% of the CPU time of phase A), and
    what removes it: a global allocator and the binding of the threads;
-3. the 12 block chunks of phase A proven by as many processes, and verified together.
+3. the 12 block chunks of phase A proven by as many processes, and verified together;
+4. BLAKE2s-256 in place of Keccak-256, the one hash of the crate since.
 
 The before is the crate at `4e48868`, re-measured here on the same nodes; no number
 below is compared with the older code of `m8.md`. A query is row 0 of
 PhishingWebsites at N = 1024 (F = 30) at 16 threads, a chunk is block 3 of its cut by
-blocks at 32 threads, and the whole phase is its 12 block chunks. The measurements
-predate the proven clamps (`clamps.md`), which were merged after them.
+blocks at 32 threads, and the whole phase is its 12 block chunks. The measurements of
+Sections 1 to 3 predate the proven clamps (`clamps.md`), which were merged after them,
+and are under Keccak-256 but for Tables 4 to 6, which were measured under the hash the
+trees had before it; those compare allocators, bindings and thread counts under one
+hash, and we keep them as measured. Section 4 is measured after the clamps.
 
-The code is `src/hash.rs` for the hash of the trees, `src/sumcheck/transcript.rs` for
-the transcript, `WhirParams::hash` and `Pcs::transcript` in `src/pcs/`, the option
-`--hash` and the commands of item 3 in `src/main.rs`, and `examples/hashes.rs` for the
-hashes alone. The cluster scripts are in `scripts/speed/`: `build.sbatch` builds the
-binaries, `single.sbatch` runs the single proofs under one `MODE` each, `phase.sbatch`
-the whole phase, `summarise.py` and `phases.py` print the medians and ranges below.
-The outputs are in `results/speed/`: `single.csv`, one row per process and the median
-and range of each variant, `phases.csv`, one row per run of the whole phase, and
-`raw.tar.xz`, the printouts, the reports of GNU time, `perf` and `strace`.
+The code is `src/hash.rs` for the hash, `src/sumcheck/transcript.rs` for the
+transcript, `Pcs::transcript` in `src/pcs.rs`, the commands of item 3 in
+`src/main.rs`, and `examples/hashes.rs` for the hashes alone. The cluster scripts are
+in `scripts/speed/`: `build.sbatch` builds the binaries, `single.sbatch` runs the
+single proofs under one `MODE` each, `phase.sbatch` the whole phase, `hashes.sbatch`
+the hash benchmark of Section 4, `verify.sbatch` the heavy test suites, and
+`summarise.py` and `phases.py` print the medians and ranges below. The outputs of
+Sections 1 to 3 are in `results/speed/`: `single.csv`, one row per process and the
+median and range of each variant, `phases.csv`, one row per run of the whole phase,
+and `raw.tar.xz`, the printouts, the reports of GNU time, `perf` and `strace`.
 
 ## The runs
 
 Every cluster number comes from Rorqual CPU nodes, two AMD EPYC 9654 of 96 cores each
 in 8 NUMA nodes of 24 cores, 768 GB, transparent huge pages `always` with defrag on
-`madvise`, glibc 2.37, under `rrg-ebrahimi_cpu`, on 2026-11-04. Each measured process
-ran under GNU time on a node of its own (`--exclusive`), with `RAYON_NUM_THREADS` set
-and the exports staged to node-local disk; the binaries were built on the node type
-with `-C target-cpu=native`:
+`madvise`, glibc 2.37, under `rrg-ebrahimi_cpu`, on 2026-11-04 (Sections 1 to 3) and
+2026-11-05 (Section 4). Each measured process ran under GNU time on a node of its own
+(`--exclusive`), with `RAYON_NUM_THREADS` set and the exports staged to node-local
+disk; the binaries were built on the node type with `-C target-cpu=native`:
 
 - `base`, the crate at `4e48868`;
 - `new`, this tree under the system allocator (`--no-default-features`), and
   `new-mimalloc`, this tree under mimalloc, the new default;
 - `hashes`, `examples/hashes.rs`.
 
-The jobs are 25683057 (build, fingerprint, hash benchmark); 25683058 (hash),
-25683059 (allocators), 25683060 (binding), 25683061 (threads), 25683062 and 25687342
-(profiles), 25687339 (mimalloc with Keccak), 25687340 (`strace`), 25687341 (mimalloc's
-options, and the three items together) and 25688730 (an A/B of the baseline), each
-variant three times, six in the A/B; and 25683063 to 25683071 and 25686902 to
-25686907, the whole phase, three runs of each way. Every proof verified. "Prover" is the binary's prover time, without the
-setup; "peak" is GNU time's maximum resident set; "sys" is GNU time's system time,
-summed over the threads. The tables give the median and, in brackets, the range of the
-runs.
+The jobs of Sections 1 to 3 are 25683057 (build, fingerprint, hash benchmark);
+25683058 (hash), 25683059 (allocators), 25683060 (binding), 25683061 (threads),
+25683062 and 25687342 (profiles), 25687339 (mimalloc with Keccak), 25687340
+(`strace`) and 25687341 (mimalloc's options, and the three items together), each
+variant three times; and 25683063 to 25683071 and 25686902 to 25686907, the whole
+phase, three runs of each way. Those of Section 4 are given there. Every proof
+verified. "Prover" is the binary's prover time, without the setup; "peak" is GNU
+time's maximum resident set; "sys" is GNU time's system time, summed over the
+threads. The tables give the median and, in brackets, the range of the runs.
 
-The default fingerprint is unchanged: the 16 lines of `examples/fingerprint.txt` on
-the laptop with `--features test-hooks`, and the first 10 on a node.
+`examples/fingerprint.txt` is made on one thread: its 16 lines on the laptop with
+`--features test-hooks`, and the first 10 on a node. It changed with item 4.
 
 ## 1. The hash
 
-`ProofHash` (`src/hash.rs`) is Poseidon2 or Keccak. It is a field of `WhirParams`,
-which `describe` names when it is not Poseidon2, so that the label of `com_W`, of
-`com_X` and `com_KV` through it, and every statement bind it while the default
-statements stay those of `4e48868`. Every prover and verifier seeds its transcript
-from the commitment (`Pcs::transcript`): the chunks, the preprocessing, the views and
-widths proofs of `com_W`, the queries and ensembles, the plan walk of a masked proof,
-and the transcripts WHIR commits on. The hiding WHIR builds its trees from the same
-parameters. `--hash keccak` is a global option of the binary; the trivial commitment
-refuses it. Under `--features test-hooks`, `ZKTFM_HASH=keccak` runs the test suite
-under Keccak, as `ZKTFM_ZK=1` runs it masked.
+The hash of the Merkle trees of WHIR and of the transcript was Keccak-256 until item 4
+(`src/hash.rs`). `WhirParams::describe` names the hash, so that the label of `com_W`,
+of `com_X` and `com_KV` through it, and every statement bind it. Every prover and
+verifier seeds its transcript from the commitment (`Pcs::transcript`): the chunks, the
+preprocessing, the views and widths proofs of `com_W`, the queries and ensembles, the
+plan walk of a masked proof, and the transcripts WHIR commits on. The hiding WHIR
+builds its trees from the same parameters.
 
-Under Keccak a Merkle digest is still four Goldilocks elements: the 32 bytes of the
-hash read as four little-endian words, each reduced modulo p, which loses less than
-2^-31 of a bit per word. The commitments, the openings and the transcript's
-observation of a root keep their types and sizes. A leaf is hashed after a byte 0 and
-a node after a byte 1. A packed row, 8 rows at once on AVX-512, goes to
+A Merkle digest is four Goldilocks elements: the 32 bytes of the hash read as four
+little-endian words, each reduced modulo p, which loses less than 2^-31 of a bit per
+word. The commitments, the openings and the transcript's observation of a root are
+vectors of the field. Under Keccak a leaf was hashed after a byte 0 and a node after
+a byte 1, and a packed row, 8 rows at once on AVX-512, went to
 `Keccak256Hash::hash_many` of `p3-keccak`, which runs the 8 messages on the 8 lanes of
 its AVX-512 permutation. The transcript is Plonky3's `SerializingChallenger64` over a
-Keccak-256 hash chain, whose grinding is batched the same way.
+hash chain, then of Keccak-256.
 
-**Table 1: the hashes alone on a node (`examples/hashes.rs`, job 25687339, and
-25683057 for the grinding at 32 threads), in ns per message, per row or per round,
+**Table 1: the hashes alone on a node (`examples/hashes.rs` at the time, job 25687339,
+and 25683057 for the grinding at 32 threads), in ns per message, per row or per round,
 and ms per grinding.**
 
-| Work | Threads | Poseidon2 | Keccak-256 | BLAKE3, batch | BLAKE3, one by one |
-|---|---|---|---|---|---|
-| a leaf of 16 elements (128 B) | 1 | 1,159 | 91 | 18.1 | 149 |
-| a node (64 B) | 1 | 299 | 68 | 9.4 | 63 |
-| Merkle tree of 2^20 rows of 16 | 1 | 1,485 | 175 | | |
-| | 16 | 105 | 19.8 | | |
-| | 32 | 59.0 | 13.3 | | |
-| Merkle tree of 2^20 rows of 32 | 1 | 2,642 | 262 | | |
-| | 32 | 93.2 | 16.3 | | |
-| a sumcheck round of the transcript | 1 | 1,990 | 741 | | |
-| grinding of 16 bits | 1 | 33.0 | 2.60 | | |
-| | 32 | 1.94 | 0.15 | | |
-
-Poseidon2 and Keccak are hashed in lanes of 8 rows; "BLAKE3, batch" is the crate's
-own 16 lanes on AVX-512, `blake3::platform::Platform::hash_many`, which the crate marks
-"undocumented and unstable, for benchmarks only"; "one by one" is `blake3::hash`.
-
-We observe that a Keccak-256 tree costs an eighth to a tenth of a Poseidon2 tree on
-one thread and a quarter to a sixth of it at 32 threads. BLAKE3 through its batch is faster still, 5 to
-7 times Keccak per message, but only through that unstable interface; one message at a
-time it is slower than Keccak's batch.
-
-**Table 2: the profile of the user time, `perf record` of the whole process at 499 Hz
-(job 25683062 for the baseline, 25687342 for mimalloc and Keccak). `perf` samples user
-space only on these nodes (`cycles:u`).**
-
-| Share of the user cycles | Query, baseline | Chunk, baseline | Query, Keccak | Chunk, Keccak |
+| Work | Threads | Keccak-256 | BLAKE3, batch | BLAKE3, one by one |
 |---|---|---|---|---|
-| Poseidon2, all of it | 42.4% | 22.4% | 0 | 0 |
-| of which of width 16: the transcript and its grinding | 0.5% | 0.2% | 0 | 0 |
-| Keccak-256 (`p3_keccak::avx512::hash_many`) | 0 | 0 | 5.5% | 2.1% |
-| rayon: stealing, the epoch, idle threads | 18.4% | 12.2% | 29.4% | 14.6% |
-| the DFT | 4.5% | 3.8% | 7.6% | 6.0% |
+| a leaf of 16 elements (128 B) | 1 | 91 | 18.1 | 149 |
+| a node (64 B) | 1 | 68 | 9.4 | 63 |
+| Merkle tree of 2^20 rows of 16 | 1 | 175 | | |
+| | 16 | 19.8 | | |
+| | 32 | 13.3 | | |
+| Merkle tree of 2^20 rows of 32 | 1 | 262 | | |
+| | 32 | 16.3 | | |
+| a sumcheck round of the transcript | 1 | 741 | | |
+| grinding of 16 bits | 1 | 2.60 | | |
+| | 32 | 0.15 | | |
 
-"Keccak" is `new-mimalloc --hash keccak`. The query's process includes its setup,
-`com_W` and `com_KV`, which is mostly hashing. We observe that Poseidon2 is a fifth of a chunk's user time and two fifths of
-a query's process, almost all of it in the trees: the transcript is below 1%. Under
-Keccak the trees are 2 to 6%.
+Keccak is hashed in lanes of 8 rows; "BLAKE3, batch" is the crate's own 16 lanes on
+AVX-512, `blake3::platform::Platform::hash_many`, which the crate marks "undocumented
+and unstable, for benchmarks only"; "one by one" is `blake3::hash`. The grinding is
+Plonky3's search, before the deterministic one of Section 3. The example has since
+dropped BLAKE3 and measures BLAKE2 instead (Section 4).
 
-**Table 3: the hash, the baseline and this tree under the system allocator, unpinned,
-three runs each (job 25683058).**
+We observe that BLAKE3 through its batch is 5 to 7 times faster than Keccak per
+message, but only through that unstable interface; one message at a time it is
+slower than Keccak's batch.
 
-| Proof | Binary | Prover (s) | Verifier (s) | Proof (MB) | Peak (GB) | User (s) | Sys (s) |
-|---|---|---|---|---|---|---|---|
-| query | `base` | 8.86 (8.85 to 8.95) | 0.393 | 1.97 | 4.8 | 74.8 | 23.7 |
-| | `new`, Poseidon2 | 9.56 (8.73 to 9.72) | 0.394 | 1.97 | 4.8 | 81.2 | 24.6 |
-| | `new`, Keccak | 7.90 (7.50 to 7.93) | 0.224 | 1.97 | 4.9 | 50.5 | 24.0 |
-| block 3 | `base` | 102.4 (102.2 to 102.6) | 0.804 | 17.94 | 58.1 | 1,767 | 300 |
-| | `new`, Poseidon2 | 102.4 (101.7 to 102.6) | 0.808 | 17.94 | 58.1 | 1,726 | 303 |
-| | `new`, Keccak | 90.4 (89.5 to 90.4) | 0.497 | 17.94 | 58.1 | 1,379 | 304 |
+**Table 2: the profile of the user time under mimalloc and Keccak, `perf record` of
+the whole process at 499 Hz (job 25687342). `perf` samples user space only on these
+nodes (`cycles:u`).**
 
-The default of this tree is the baseline's: in an A/B of six alternated runs on one
-node (job 25688730), the query took 9.55 s (9.23 to 9.68) under `base` and 9.33 s
-(9.10 to 9.64) under `new`, and pinned to 16 cores 6.20 s (6.15 to 6.24) and 6.19 s
-(6.13 to 6.21). The query's prover varies by about 8% from node to node (8.9 s on the
-node of Table 3, 9.5 s on that of the A/B), so that only runs on one node are compared.
+| Share of the user cycles | Query | Chunk |
+|---|---|---|
+| Keccak-256 (`p3_keccak::avx512::hash_many`) | 5.5% | 2.1% |
+| rayon: stealing, the epoch, idle threads | 29.4% | 14.6% |
+| the DFT | 7.6% | 6.0% |
 
-We observe that Keccak takes 12% off a chunk and 11% off a query against the
-baseline (17% against this tree under Poseidon2 on the same node), a fifth to a third
-of their user time, and that the proofs keep their size: a Keccak digest is 32
-bytes like a Poseidon2 one. The verifier is 38 to 43% faster, its Merkle paths being
-hashed again. The system time does not move; Section 2 is about it.
+The query's process includes its setup, `com_W` and `com_KV`, which is mostly
+hashing. We observe that the trees are 2 to 6% of the user time.
 
-*The choice.* Keccak-256, for three reasons. It is the faster of the two batched
-hashes Plonky3 offers in a stable interface, 8.5 to 10 times Poseidon2 on one thread
-for a tree. BLAKE3 would be faster per message only through an interface its crate calls
-unstable, and the trees it would speed up are now 2 to 6% of the user time (Table 2):
-were BLAKE3's trees free, a chunk would gain at most 2% and a query 5% (estimate, from
-the shares of Table 2). And Keccak-256 is already the hash of the crate's digests
-(`gkr::proof`, `setup`, `offline`) and of the trivial commitment. Poseidon2 stays the
-default, as asked; we recommend Keccak for every proof that is not recursed into,
-i.e. all of them.
+**Table 3: this tree under Keccak and the system allocator, unpinned, three runs each
+(job 25683058).**
+
+| Proof | Prover (s) | Verifier (s) | Proof (MB) | Peak (GB) | User (s) | Sys (s) |
+|---|---|---|---|---|---|---|
+| query | 7.90 (7.50 to 7.93) | 0.224 | 1.97 | 4.9 | 50.5 | 24.0 |
+| block 3 | 90.4 (89.5 to 90.4) | 0.497 | 17.94 | 58.1 | 1,379 | 304 |
+
+A digest is 32 bytes, four field elements, so that the proofs are 1.97 MB for a query
+and 17.94 MB for a chunk. The system time, 24 s of a query and 304 s of a chunk, is
+the subject of Section 2.
+
+*The choice.* Keccak-256, for three reasons. Plonky3 batches it on AVX-512 in a
+stable interface. BLAKE3 would be faster per message only through an interface its
+crate calls unstable, and the trees it would speed up are 2 to 6% of the user time
+(Table 2): were BLAKE3's trees free, a chunk would gain at most 2% and a query 5%
+(estimate, from the shares of Table 2). And Keccak-256 was already the hash of the
+crate's digests (`gkr::proof`, `setup`, `offline`) and of the trivial commitment. The
+proofs are never recursed into, so that a hash of the field buys nothing. Section 4
+compares Keccak-256 with BLAKE2 and replaces it.
 
 ## 2. The kernel time
 
@@ -183,12 +168,12 @@ There are two causes, and their weights depend on the thread count.
 The page faults are the larger cause at 16 and 32 threads, the threads past 32: under
 mimalloc, which keeps its memory mapped, the faults of a chunk fall from 11.2 M to
 3.6 M and its system time from 306 to 92 s, while its system calls stay those of the
-baseline. Table 2 adds that 12 to 29% of the user time is rayon's stealing and idle
+baseline. Table 2 adds that 15 to 29% of the user time is rayon's stealing and idle
 spinning. Allocator contention is not a cause: mimalloc spends 0.4 to 0.8% of the
 user cycles. Neither is rayon oversubscription: the process has the one pool, of
 `RAYON_NUM_THREADS` threads, which p3 shares.
 
-**Table 5: the allocators, this tree under Poseidon2, unpinned, three runs each (jobs
+**Table 5: the allocators, this tree under its former hash, unpinned, three runs each (jobs
 25683059 and 25687341).**
 
 | Allocator | Query (s) | Query sys (s) | Query faults | Chunk (s) | Chunk sys (s) | Chunk faults | Chunk peak (GB) |
@@ -207,7 +192,7 @@ Asking glibc for huge pages changes nothing, and neither does asking mimalloc fo
 (the nodes give transparent huge pages already). mimalloc without purging trades the
 remaining faults for 3.3 GB of peak and a slower chunk.
 
-**Table 6: the binding of the threads, `new` under the system allocator and Poseidon2,
+**Table 6: the binding of the threads, `new` under the system allocator and its former hash,
 three runs each (job 25683060). "Cores" is `numactl --physcpubind=0-15` for a query
 and `0-31` for a chunk, with `--localalloc`; "NUMA node 0" is
 `--cpunodebind=0 --membind=0`, 24 cores.**
@@ -247,18 +232,17 @@ against `com_W` and `com_X` remade from the export, as `prove-offline` remakes t
 JSON, about 3 times the proof's size (565 MB of files for 191 MB of proofs).
 
 *Same bytes.* The 12 proofs of cmc at N = 128, written by one process and by 12
-separate processes, are the same bytes at one thread (`sha256`, under Poseidon2 and
-under Keccak, on the laptop), and `verify-offline` accepts the 12 files and refuses 11
-of them. At more than one thread, no two runs give the same bytes, one process or
-twelve, under the baseline too: Plonky3's proof-of-work search (`grind`) returns
-whichever witness a thread finds first, which then changes every later challenge of
-the opening. That is why the fingerprint runs on one thread. Since then, the
-transcript grinds for the smallest witness (`sumcheck::grind`), and a chunk is the
-same bytes at 1 and 8 threads under either hash; the timings of this note were taken
-before that change, whose search costs about twice Plonky3's under Poseidon2 (some 4%
-of a proof on the laptop) and more under Keccak. All 12 parallel runs of
-PhishingWebsites below committed the same `com_KV` as the others of their hash,
-the statement being deterministic, and verified.
+separate processes, are the same bytes at one thread (`sha256`, on the laptop), and
+`verify-offline` accepts the 12 files and refuses 11 of them. At more than one
+thread, no two runs give the same bytes, one process or twelve, under the baseline
+too: Plonky3's proof-of-work search (`grind`) returns whichever witness a thread finds
+first, which then changes every later challenge of the opening. That is why the
+fingerprint runs on one thread. Since then, the transcript grinds for the smallest
+witness (`sumcheck::grind`), and a chunk is the same bytes at 1 and 8 threads; the
+timings of this note were taken before that change, whose search, one candidate at a
+time, costs more than Plonky3's batched one under Keccak. All 12 parallel runs of
+PhishingWebsites below committed the same `com_KV`, the statement being
+deterministic, and verified.
 
 **Table 7: the whole one-time phase, PhishingWebsites at N = 1024 cut by blocks,
 three runs each. The wall-clock time is that of the proving, every process's setup
@@ -267,56 +251,141 @@ chunks, then the longest chunk.**
 
 | Way | Binary | Wall-clock (s) | Prover, sum (s) | Longest chunk (s) | Verifier (s) | Proofs (MB) | Peak (GB) |
 |---|---|---|---|---|---|---|---|
-| one process, 32 threads | `base` | 1,343.7 (1,333.9 to 1,343.7) | 1,128.8 (1,120.2 to 1,128.9) | 124.5 | 8.69 | 191.4 | 59.3 |
-| 12 processes of 32 threads on 2 nodes | `new` | 122.1 (117.1 to 128.6) | 859.8 (855.6 to 859.9) | 94.6 | 8.87 | 191.4 | 59.0 per process |
-| 12 processes on 1 node, 6 at a time | `new` | 228.9 (224.2 to 258.5) | 854.4 (848.8 to 855.9) | 90.1 | 8.87 | 191.4 | 59.0 per process |
 | 12 processes of 32 threads on 2 nodes | `new-mimalloc`, Keccak | 86.9 (86.8 to 91.9) | 596.5 (590.6 to 600.7) | 57.4 | 5.24 | 191.4 | 60.2 per process |
 | 12 processes on 1 node, 6 at a time | `new-mimalloc`, Keccak | 175.6 (168.0 to 188.6) | 596.8 (595.2 to 596.8) | 57.0 | 5.25 | 191.4 | 60.1 per process |
 
 The verifier of the parallel runs is `verify-offline` on the 12 files, after reading
 them (1.1 to 3.0 s) and remaking `com_W` and `com_X` (0.4 to 0.8 s), which the table
-leaves out; that of the sequential run is the sum of the in-process verifications.
-The 6 processes of a node hold at most 356 GB of the 768 together (the sum of the 6
+leaves out. The 6 processes of a node hold at most 356 GB of the 768 together (the sum of the 6
 largest peaks, an upper bound, the processes overlapping); 12 on one node would hold
 about 720 GB (estimate, twice that), which we did not try.
 
-We observe that the 12 processes on two nodes prove the phase in 2.0 minutes against
-22.4 minutes in one process, and in 1.4 minutes with Keccak and mimalloc: 15 times
-faster in wall-clock time. The `m8.md` estimate of 2.5 minutes holds. Each process
-pays its own setup, the pass of phase A and the commitments, 8 to 12 s, and the
-witness of its chunk, about 16 s (the advice and the limbs, outside the prover time),
-which makes the wall-clock time 27 to 30 s more than the longest chunk's prover. The sum of the
-provers falls by a quarter without changing the binary's code: `srun` binds each
-process to its 32 cores (Table 6). On one node, two waves of 6 take 1.9 to 2.0 times
-two nodes.
+We observe that the 12 processes on two nodes prove the phase in 1.4 minutes with
+Keccak and mimalloc. The `m8.md` estimate of 2.5 minutes holds. Each process pays its
+own setup, the pass of phase A and the commitments, 8 to 12 s, and the witness of its
+chunk, about 16 s (the advice and the limbs, outside the prover time), which makes the
+wall-clock time about 30 s more than the longest chunk's prover. On one node, two
+waves of 6 take 2.0 times two nodes.
 
-## Before and after
+## 4. BLAKE2s-256
 
-**Table 8: before, the baseline at `4e48868` unpinned as `m8.md` ran it; after, mimalloc,
-Keccak-256 and the threads bound to their cores (jobs 25683058, 25687341 and the runs
-of Table 7).**
+`examples/hashes.rs` now measures, on the work of Table 1, Keccak-256 as the crate
+had it against BLAKE2b-256 and BLAKE2s-256 of the `blake2` crate, one message at a
+time, and of `blake2b_simd` and `blake2s_simd`, through their batches of 4 and 8
+lanes on AVX2 (`many::hash_many`; neither crate has an AVX-512 path). A BLAKE2 leaf
+or node is told apart from the other either by a leading byte, as Keccak's, or by
+the personalisation of its parameter block, which keeps a leaf of 128 bytes to two
+blocks of BLAKE2s and one of BLAKE2b instead of three and two. Each process ran bound
+to its first cores (`numactl --physcpubind=0-<t-1> --localalloc`), all candidates in
+one process, three processes per thread count on one node, rc12718 (job 25731666,
+`scripts/speed/hashes.sbatch`, 2026-11-05). Each figure is the median of the three
+processes, each the median of 5 repeats, and the range of the three. The grinding is
+the deterministic search of Section 3, a challenger cloned per candidate, as the
+proofs run it.
 
-| Proof | Measure | Before | After | Ratio |
-|---|---|---|---|---|
-| query | prover (s) | 8.86 (8.85 to 8.95) | 3.76 (3.74 to 3.76) | 2.36 |
-| | verifier (s) | 0.393 | 0.217 | 1.81 |
-| | proof (MB) | 1.97 | 1.97 | 1 |
-| | peak (GB) | 4.8 | 5.1 | 0.94 |
-| | system time share | 23.9% | 19.6% | |
-| block 3 | prover (s) | 102.4 (102.2 to 102.6) | 52.4 (51.9 to 52.5) | 1.95 |
-| | verifier (s) | 0.804 | 0.583 | 1.38 |
-| | proof (MB) | 17.94 | 17.94 | 1 |
-| | peak (GB) | 58.1 | 59.2 | 0.98 |
-| | system time share | 14.5% | 7.0% | |
-| phase A | wall-clock (s) | 1,343.7 (1,333.9 to 1,343.7) | 86.9 (86.8 to 91.9) | 15.5 |
-| | prover, sum (s) | 1,128.8 | 596.5 | 1.89 |
-| | verifier (s) | 8.69 | 5.24 | 1.66 |
-| | proofs (MB) | 191.4 | 191.4 | 1 |
-| | peak (GB) | 59.3 | 60.2 per process, 2 nodes | |
+**Table 9: the hashes alone, in ns per message, per row or per round, and ms per
+grinding. BLAKE2 under its personalisation, but the `blake2` crate under a leading
+byte; the transcript and the grinding under the plain hash.**
 
-Under the default hash, Poseidon2, we measured each of the other two items alone, not
-together: binding alone gives a chunk of 76.2 s (Table 6) and mimalloc alone one of
-87.2 s (Table 5).
+| Work | Threads | Keccak-256 | BLAKE2s, `blake2s_simd` | BLAKE2b, `blake2b_simd` | BLAKE2s, `blake2` | BLAKE2b, `blake2` |
+|---|---|---|---|---|---|---|
+| a leaf of 16 elements (128 B) | 1 | 92.8 (82.9 to 93.1) | 86.7 (86.4 to 99.4) | 108.9 (107.2 to 123.2) | 357.5 | 377.8 |
+| a node (64 B) | 1 | 69.7 (67.7 to 69.8) | 63.9 (63.4 to 66.5) | 103.5 (102.9 to 109.7) | 236.3 | 200.5 |
+| Merkle tree of 2^20 rows of 16 | 1 | 174.4 (174.3 to 175.4) | 175.1 (174.9 to 175.6) | 243.7 | 610.4 | 593.8 |
+| | 16 | 20.0 (17.0 to 20.8) | 15.6 (14.1 to 15.7) | 19.7 (18.6 to 20.2) | 44.0 | 42.1 |
+| | 32 | 11.2 (11.2 to 11.4) | 11.6 (11.6 to 11.7) | 13.9 (13.5 to 13.9) | 25.9 | 25.5 |
+| Merkle tree of 2^20 rows of 32 | 1 | 256.2 (254.5 to 258.8) | 230.0 (230.0 to 231.1) | 304.3 | 836.0 | 758.9 |
+| | 16 | 21.8 (21.3 to 23.8) | 20.4 (19.3 to 20.8) | 25.1 (23.9 to 25.2) | 59.3 | 53.8 |
+| | 32 | 14.2 (14.1 to 14.3) | 13.7 (13.6 to 13.8) | 15.9 (15.8 to 16.2) | 33.7 | 30.9 |
+| a sumcheck round of the transcript | 1 | 734.4 (731.7 to 735.0) | 261.1 (260.5 to 261.6) | 202.6 (196.7 to 209.4) | 304.2 | 258.9 |
+| grinding of 16 bits | 1 | 143.60 (143.59 to 143.61) | 20.71 (20.66 to 21.78) | 35.57 (35.49 to 36.37) | 22.81 | 47.12 |
+| | 16 | 10.54 (10.48 to 10.55) | 1.72 (1.71 to 1.73) | 2.68 (2.67 to 2.74) | 1.94 | 3.50 |
+| | 32 | 5.78 (5.75 to 5.78) | 1.23 (1.15 to 1.25) | 1.63 (1.63 to 1.65) | 1.32 | 2.15 |
+
+Under a leading byte instead, the trees of 16 under `blake2s_simd` take 17.8 ns per
+row (17.3 to 18.4) at 16 threads and 12.9 (12.8 to 12.9) at 32, those under
+`blake2b_simd` 22.3 (21.7 to 22.9) and 15.1 (15.0 to 15.3).
+
+We observe that BLAKE2s through `blake2s_simd` matches Keccak-256 on the trees, 22%
+faster at 16 threads on rows of 16 and 4% slower at 32, within 10% on all four trees
+of a query and a chunk, and that it is 2.8 times faster on a round of the transcript
+and 4.7 to 6.9 times on the grinding. A Keccak permutation one message at a time costs
+more than a BLAKE2s compression, and the transcript and the grinding hash one message
+at a time. BLAKE2b gains on the transcript but loses on the trees, its batch being of
+4 lanes; the `blake2` crate has no batch and loses everywhere.
+
+We then built the crate under each hash of its trees and transcript, BLAKE2s-256
+through `blake2s_simd` under the personalisations `leaf` and `node` (the digests of
+the statements, a few hashes per proof, stayed Keccak-256's in both builds), and ran a query at 16 threads bound to cores 0-15
+and block 3 at 32 threads bound to cores 0-31, both with `--localalloc`, under
+mimalloc, three runs of each alternated on one node, rc12626 (job 25732665,
+2026-11-05).
+
+**Table 10: Keccak-256 and BLAKE2s-256 end to end, after the proven clamps.**
+
+| Proof | Hash | Prover (s) | Verifier (s) | Proof (MB) | Peak (GB) | User (s) |
+|---|---|---|---|---|---|---|
+| query | Keccak-256 | 4.310 (4.284 to 4.349) | 0.230 (0.230 to 0.232) | 2.08 | 5.1 | 38.9 |
+| | BLAKE2s-256 | 4.133 (4.130 to 4.139) | 0.191 (0.188 to 0.206) | 2.08 | 5.1 | 36.1 |
+| block 3 | Keccak-256 | 64.689 (64.639 to 65.398) | 0.832 (0.638 to 1.237) | 21.37 | 71.7 | 1,273 |
+| | BLAKE2s-256 | 63.228 (62.906 to 63.279) | 0.388 (0.387 to 0.390) | 21.36 | 71.9 | 1,223 |
+
+We observe that BLAKE2s takes 4.1% off the prover of a query and 2.3% off that of a
+chunk, the ranges apart, and 17% and 53% off their verifiers; the proofs keep their
+size, within the few kilobytes by which the encoding of the openings varies. The in-process benchmark of the two builds on the same node, one run each,
+agrees: under BLAKE2s a tree of 16 takes 14.1 ns per row at 16 threads and 10.2 at
+32, and the grinding 1.68 and 1.21 ms; under Keccak 16.1 and 15.9 ns, and 10.57 and
+5.88 ms.
+
+*The choice.* BLAKE2s-256, the faster of the two end to end, and now the one hash of
+the crate: the trees of WHIR, the transcript, the trivial commitment, the digests of
+the statements (`gkr::proof`, `setup`, `offline`, `prep`), the seeds of the hiding
+commitments and the fingerprint (`src/hash.rs`, `ByteHash` for all but the trees of
+WHIR). A leaf and a node are told apart by their personalisation, `leaf` and `node`;
+every other use is the plain BLAKE2s-256, and the trivial commitment keeps its leading
+bytes 0 and 1. A digest of WHIR is still four Goldilocks elements, as above, so that
+the proofs keep their size. `WhirParams::describe` ends with `hash blake2s-256`, so
+that the labels, the statements and every proof change: the 16 lines of
+`examples/fingerprint.txt` were made again, on one thread, and its first 10 lines
+are the same on a node. The heavy suites (`-- --ignored`), a masked query and a
+masked chunk 3 (`--zk`) pass on a node (job 25733934, `scripts/speed/verify.sbatch`).
+
+*Security.* The rounds of `whir.md` keep their bits. A WHIR term is bounded by
+`p3-whir` from the code, the field and the 16 bits of grinding, not from the hash,
+which the bound takes as a random oracle; BLAKE2s-256 gives the same 256-bit output
+as Keccak-256, of which the grinding samples its bits. A Merkle root binds its leaves
+up to a collision of BLAKE2s-256, at about 2^128 work, or of the four reduced words,
+which lose less than 2^-29 of a bit together, far above the 100 bits of a term. The
+personalisations make the leaf, the node and the plain hash three functions, so that
+neither a leaf nor a node is ever a message of another use. The grinding of LogUp
+draws its bits from the same transcript and keeps its bits too.
+
+## Items 1 to 3 together
+
+**Table 8: mimalloc, Keccak-256 and the threads bound to their cores (job 25687341 and
+the runs of Table 7).**
+
+| Proof | Measure | Value |
+|---|---|---|
+| query | prover (s) | 3.76 (3.74 to 3.76) |
+| | verifier (s) | 0.217 |
+| | proof (MB) | 1.97 |
+| | peak (GB) | 5.1 |
+| | system time share | 19.6% |
+| block 3 | prover (s) | 52.4 (51.9 to 52.5) |
+| | verifier (s) | 0.583 |
+| | proof (MB) | 17.94 |
+| | peak (GB) | 59.2 |
+| | system time share | 7.0% |
+| phase A | wall-clock (s) | 86.9 (86.8 to 91.9) |
+| | prover, sum (s) | 596.5 |
+| | verifier (s) | 5.24 |
+| | proofs (MB) | 191.4 |
+| | peak (GB) | 60.2 per process, 2 nodes |
+
+Under the former hash, we measured each of the other two items alone, not together:
+binding alone gives a chunk of 76.2 s (Table 6) and mimalloc alone one of 87.2 s
+(Table 5).
 
 ## What did not help
 
@@ -331,7 +400,7 @@ together: binding alone gives a chunk of 76.2 s (Table 6) and mimalloc alone one
 ## Left for later
 
 - The remaining system time, 7 to 20% of the CPU time, is rayon's idle threads, and
-  12 to 29% of the user time its stealing (Tables 2 and 4). Coarser parallel work, or
+  15 to 29% of the user time its stealing (Tables 2 and 4). Coarser parallel work, or
   fewer threads per process with more processes, are the next lever; neither is in
   the scope of this note.
 - A search for the smallest witness as fast as Plonky3's, over ordered blocks of
@@ -344,15 +413,17 @@ together: binding alone gives a chunk of 76.2 s (Table 6) and mimalloc alone one
     # On the login node, from ~/zktfm-speed with the crate at 4e48868 in ~/zktfm-speed-base:
     module load StdEnv/2023 rust && cargo fetch && (cd ~/zktfm-speed-base && cargo fetch)
     sbatch scripts/speed/build.sbatch
-    for m in hash alloc pin threads profile strace tune best ab; do
+    for m in hash alloc pin threads profile strace tune best; do
       sbatch --export=ALL,MODE=$m scripts/speed/single.sbatch
     done
-    sbatch --export=ALL,MODE=seq,BIN=base scripts/speed/phase.sbatch
-    sbatch --nodes=2 --export=ALL,MODE=par,BIN=new scripts/speed/phase.sbatch
-    sbatch --nodes=2 --export=ALL,MODE=par,BIN=new-mimalloc,OPTS=--hash=keccak scripts/speed/phase.sbatch
-    sbatch --export=ALL,MODE=waves,BIN=new-mimalloc,OPTS=--hash=keccak scripts/speed/phase.sbatch
+    sbatch --nodes=2 --export=ALL,MODE=par,BIN=new-mimalloc scripts/speed/phase.sbatch
+    sbatch --export=ALL,MODE=waves,BIN=new-mimalloc scripts/speed/phase.sbatch
     python3 scripts/speed/summarise.py speed/single-*
     python3 scripts/speed/phases.py speed/phase-*
+    sbatch scripts/speed/hashes.sbatch
+    sbatch scripts/speed/verify.sbatch
 
 The jemalloc rows were measured under a feature since removed (`tikv-jemallocator`
-0.6 as the global allocator, three lines of `src/main.rs`).
+0.6 as the global allocator, three lines of `src/main.rs`). The scripts build this
+tree, whose hash is now BLAKE2s-256; the Keccak-256 build of Table 10 was this tree
+under a feature since removed, `blake2s` off.

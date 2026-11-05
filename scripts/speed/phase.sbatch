@@ -7,7 +7,7 @@
 #         6 per node on two nodes, then `verify-offline` on the 12 files;
 #   waves the same 12 processes on one node, 6 at a time.
 #
-# BIN is the binary of $BINS, OPTS options of every process (e.g. "--hash keccak").
+# BIN is the binary of $BINS, OPTS options of every process (e.g. "--zk").
 # The proofs land in $PROOFS, on scratch.
 #
 #     sbatch --export=ALL,MODE=seq,BIN=base scripts/speed/phase.sbatch

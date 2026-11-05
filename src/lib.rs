@@ -15,7 +15,7 @@
 
 /// Tensor-operation graph, commit policy, claim manager, prover, verifier and cost attribution (M4).
 pub mod gkr;
-/// The hash of the Merkle trees and the transcript: Poseidon2 or Keccak-256.
+/// The hash of the crate, BLAKE2s-256: the Merkle trees, the transcript and the digests.
 pub mod hash;
 /// LogUp-GKR lookups: multi-column lookups, multiplicities, range and small tables, grouping.
 pub mod logup;

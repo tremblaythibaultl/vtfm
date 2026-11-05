@@ -401,7 +401,7 @@ point the citations at the tag.
    Masked proofs are made deterministic by the one seam through which every fresh
    randomness of a prover passes, `pcs::hiding::os_seed`. Under the `test-hooks`
    feature only, the example sets a label (`fingerprint_label`) and `os_seed`
-   returns Keccak(label, count). The example also covers the knobs Table 2a keeps:
+   returns BLAKE2s(label, count). The example also covers the knobs Table 2a keeps:
    - the reduced quotients;
    - `limb_bits` = 16;
    - a column chunk;

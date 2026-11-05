@@ -129,8 +129,8 @@ outside its table, exactly as `logup::multiplicities` does.
 commitment to a tensor, its binding in the transcript by the same call on both sides,
 an opening at the point of a claim, and its verification against the layout, with the
 check of the padding when the graph asks for it. The trivial commitment is a Merkle
-tree under Keccak-256 with eight base-field elements per leaf, the leaves and the inner
-nodes hashed under different prefixes. The opening is every value, and the verifier
+tree under BLAKE2s-256 (`speed.md`, Section 4) with eight base-field elements per
+leaf, the leaves and the inner nodes hashed under different prefixes. The opening is every value, and the verifier
 rebuilds the root, checks the padded positions when asked and evaluates the polynomial
 at the claim's point itself. (Since M7, 2026-10-18, `whir.md`: a commitment is to a
 group of tensors, opened once per proof for every claim on it; the trivial commitment

@@ -1,4 +1,4 @@
-//! The fingerprint of the proofs of the crate, one Keccak digest per proof kind, so
+//! The fingerprint of the proofs of the crate, one BLAKE2s digest per proof kind, so
 //! that two versions of the crate can be compared; `examples/fingerprint.txt` holds
 //! the baseline. The example builds rayon's global pool, which p3's parallelism
 //! shares, with one thread, whatever `RAYON_NUM_THREADS` says. Every proof is
@@ -23,11 +23,11 @@
 
 use std::fmt::Debug;
 
-use p3_keccak::Keccak256Hash;
 use p3_symmetric::CryptographicHasher;
 use serde::Serialize;
 use zktfm::gkr;
 use zktfm::gkr::CommitPolicy;
+use zktfm::hash::ByteHash;
 use zktfm::model::Params;
 use zktfm::model::export::{Run, export_dir_v2, export_dir_v2p};
 use zktfm::pcs::{Pcs, TrivialPcs, WhirPcs};
@@ -42,7 +42,7 @@ use zktfm::tabpfn::{
 };
 
 fn hex(text: &str) -> String {
-    let d: [u8; 32] = Keccak256Hash.hash_iter_slices([text.as_bytes()]);
+    let d: [u8; 32] = ByteHash.hash_iter_slices([text.as_bytes()]);
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 

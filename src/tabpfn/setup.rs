@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use p3_keccak::Keccak256Hash;
+use crate::hash::ByteHash;
 use p3_symmetric::CryptographicHasher;
 
 use super::{Result, TabpfnError};
@@ -116,7 +116,7 @@ pub fn clip_table() -> Result<Table<F>> {
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
-    Keccak256Hash.hash_iter_slices([bytes])
+    ByteHash.hash_iter_slices([bytes])
 }
 
 /// The members of a commitment to tensors of the given layouts, in name order.

@@ -1,17 +1,17 @@
-# cargo run --release --example fingerprint --features test-hooks (one thread, set by the example), after the proven clamps (docs/clamps.md, a Class B change: every proof of the model's graphs moves, the views, preprocessing and widths proofs do not); the first 10 lines without the feature
-views: 23a26ed5f4f2256514afe1fc255065ed5a5ff1c40cc3ad44cf41b793d2cefa34
-query: 1b5b27dbcfd000ef119b27ca022b9babeb9d60035a22e5d6fbb68b9bde94068e
-batch of 2: 15821b543178d9357f4f24072cdf55c321404cd24091685fb5d39e75495a075f
-block 3: 93631e3a5008a54e6900cd0ec43cf9535f7fb1fb7861f44c17a86ca0f98f0dc0
-prep: e7c6afbce85b6f67704c57769ffab3c573615dade7824c6d30f75fe2dec97676
-raw query: 800cf9016f83e5d22dfcf29a08b82709b87865e71864e52eac123fba389b09f4
-block 3, reduced quotients: cd6c2cce88286f245284054557e579642f5afe6a68f513d02a42607f814e2e9f
-query, limbs of 16: 87b8d282ebf58b264cb9f43b54bd58c98f20bc32c59b72620601e76d2f9c9b37
-column 3 0: b55fbf7915e54f14ee1e2777d72c0c70daccaa51c6a74815f92d87bedd05466e
-trivial query: ce99c9548814697964501dbd1283990735a7a3f976b8f1430ef0256e37fb12a8
-zk query: fa6d1f0c5804e088f002e8855f2796d8942716f271a508e08ea44eb80dae8589
-zk block 3: d188fa07f113a80e3c2ab8c45f17791fc44ac5ea454e7303af5444f47f267b6b
-zk hidden setup: b488b2255cd92ec519416306585115772b9984cd28473d70ced715e1c9017d02
-zk hidden query: 0f75580e6e0d9778a467ef2d344a8738f0c01b45055a105f4c33fe5fb18f2c8b
-whir-zk hidden setup: b851e15e9f9d1243ac71be40b51eff635f1aff53683b115144345498ed19f228
-whir-zk hidden query: 0d5d5382c45081d6b6f95e309656982ce6dd493c8aa8030f4140b201f8114e4d
+# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint --features test-hooks (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the first 10 lines without the feature
+views: 0595558eb31b5af66eb487c27bf8281fa72caa686ab6fe009b3d592ead12fcaa
+query: 77bc154da35f405c8bc4d06a8b057bf499683f685d2aa8741542ca4fc9ee8683
+batch of 2: f41213eb31b83a5b764daada0a35fd8eb553dbf8c9991f979c14f967891deb8c
+block 3: ff1566c024a3fac53437b5284c2899dd04d0ae15ceff51b8bd623b76466f8cb6
+prep: e0a3572c9f6e6c3c84a3862bf5879a798b6ff10d5b87a9da6ddc5a32e285820e
+raw query: ee2f6a5757a6c9754807682ee6ff97abda8c9277587c947a308269cfa0933680
+block 3, reduced quotients: ae5d2f670cf8b596e68a4583adf7f24cbeef2634fa8357b2a4410710731fc7ee
+query, limbs of 16: 0fbe8badf17e02da0fcbe08900a14ea9ace63150fdef039f8231631e8d365101
+column 3 0: d4537f1fb3bbc32c044eb747129dcbdebf0003b1938fafa40e6a9a052510ae70
+trivial query: fb4f60cd52e06264b999a39de44b23c3f3784f2378ce6410a5030fd8b11e4049
+zk query: 91249ccd0cc4ee074ed9101479059bd430559c3558bf9648fa6af7c755edb9eb
+zk block 3: d3ab84496f0b6f284f6d068b0d8e026da8ff915ddafa98f7b16ee0c39aa8086f
+zk hidden setup: 9b16d15f134204b73fde15203817e8b19177315abf9262cd9a9e0480f17a94ee
+zk hidden query: ede4e233e81fd504dd155755f0cb45632b572ec638b5eabde9a37eff13078b75
+whir-zk hidden setup: 1de8f5713e3607d41499698ce9f1b15d40b5b90d878e36dc8df958ecdfe9cd46
+whir-zk hidden query: 8ea2c5a8e38ed9737f13e06c00576b3ca41ccf3f65527eb5db448b82ba6b2c5f

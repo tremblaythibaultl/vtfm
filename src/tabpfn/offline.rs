@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use p3_keccak::Keccak256Hash;
+use crate::hash::ByteHash;
 use p3_symmetric::CryptographicHasher;
 
 use super::chunk::{Chunk, ChunkGraph, Cut, boundary_layouts, com_x_layouts, plan};
@@ -215,7 +215,7 @@ fn statement_digest(
     bytes.extend_from_slice(&(cut.name().len() as u64).to_le_bytes());
     bytes.extend_from_slice(cut.name().as_bytes());
     bytes.extend_from_slice(boundaries);
-    Keccak256Hash.hash_iter_slices([&bytes[..]])
+    ByteHash.hash_iter_slices([&bytes[..]])
 }
 
 /// A chunk's transcript: the statement, then the chunk.

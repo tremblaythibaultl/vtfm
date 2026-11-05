@@ -142,9 +142,9 @@ impl<F: Field, C: FieldChallenger<F>> FieldChallenger<F> for Canonical<C> {
 
 #[cfg(test)]
 mod tests {
-    use p3_challenger::{DuplexChallenger, HashChallenger, SerializingChallenger64};
-    use p3_goldilocks::{Goldilocks, default_goldilocks_poseidon2_16};
-    use p3_keccak::Keccak256Hash;
+    use crate::hash::ByteHash;
+    use p3_challenger::{HashChallenger, SerializingChallenger64};
+    use p3_goldilocks::Goldilocks;
 
     use super::*;
 
@@ -193,22 +193,9 @@ mod tests {
     }
 
     #[test]
-    fn smallest_witness_under_poseidon2() {
+    fn smallest_witness_under_the_hash_chain() {
         smallest_on_every_pool(|seed| {
-            let mut c =
-                DuplexChallenger::<Goldilocks, _, 16, 8>::new(default_goldilocks_poseidon2_16());
-            // A partly filled rate, as before most grinds of a proof.
-            for i in 0..=seed {
-                c.observe(Goldilocks::from_u64(i));
-            }
-            c
-        });
-    }
-
-    #[test]
-    fn smallest_witness_under_keccak() {
-        smallest_on_every_pool(|seed| {
-            let inner = HashChallenger::<u8, _, 32>::new(vec![seed as u8], Keccak256Hash);
+            let inner = HashChallenger::<u8, _, 32>::new(vec![seed as u8], ByteHash);
             let mut c = SerializingChallenger64::<Goldilocks, _>::new(inner);
             c.observe(Goldilocks::from_u64(seed));
             c

@@ -46,11 +46,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::hash::ByteHash;
 use chacha20::ChaCha20Rng;
 use chacha20::rand_core::SeedableRng;
 use p3_commit::MultilinearPcs;
 use p3_field::{PrimeCharacteristicRing, PrimeField64};
-use p3_keccak::Keccak256Hash;
 use p3_multilinear_util::point::Point;
 use p3_multilinear_util::poly::Poly;
 use p3_symmetric::CryptographicHasher;
@@ -185,7 +185,7 @@ impl ZkWhirPcs {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(e) => return Err(io(e)),
         };
-        let id: String = Keccak256Hash
+        let id: String = ByteHash
             .hash_iter_slices([&b"zktfm openings"[..], &stack.seed])
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -289,8 +289,7 @@ impl ZkWhirPcs {
                 Some(tag) => self.seed(tag, part, &logical[..used]),
                 None => os_seed(),
             };
-            let mut rng =
-                ChaCha20Rng::from_seed(Keccak256Hash.hash_iter_slices([&seed[..], b"tail"]));
+            let mut rng = ChaCha20Rng::from_seed(ByteHash.hash_iter_slices([&seed[..], b"tail"]));
             for x in &mut logical[used..] {
                 *x = uniform(&mut rng);
             }
@@ -325,7 +324,7 @@ impl ZkWhirPcs {
         Ok(HidingWhirPcs::new(
             self.config::<T>(nv)?,
             self.dft.clone(),
-            self.mmcs.clone(),
+            self.mmcs,
             ChaCha20Rng::from_seed(seed),
         ))
     }
@@ -345,7 +344,7 @@ impl ZkWhirPcs {
             .iter()
             .flat_map(|x| x.as_canonical_u64().to_le_bytes())
             .collect();
-        Keccak256Hash.hash_iter_slices([&head[..], &body[..]])
+        ByteHash.hash_iter_slices([&head[..], &body[..]])
     }
 
     fn commit_stack(
@@ -449,7 +448,7 @@ pub fn uniform(rng: &mut impl chacha20::rand_core::Rng) -> F {
 }
 
 /// Under `test-hooks` only, for `examples/fingerprint.rs`: while a label is set, `os_seed`
-/// is Keccak(label, count), the count restarting whenever the label is set.
+/// is BLAKE2s(label, count), the count restarting whenever the label is set.
 #[cfg(feature = "test-hooks")]
 static FINGERPRINT: Mutex<Option<(String, u64)>> = Mutex::new(None);
 
@@ -466,7 +465,7 @@ pub fn os_seed() -> [u8; 32] {
         let mut at = FINGERPRINT.lock().expect("the fingerprint's label");
         if let Some((label, count)) = at.as_mut() {
             *count += 1;
-            return Keccak256Hash.hash_iter_slices([label.as_bytes(), &count.to_le_bytes()]);
+            return ByteHash.hash_iter_slices([label.as_bytes(), &count.to_le_bytes()]);
         }
     }
     use std::io::Read;
@@ -538,10 +537,6 @@ impl Pcs<F, EF> for ZkWhirPcs {
             self.zk.ell_zk,
             self.zk.mask_log_inv_rate
         )
-    }
-
-    fn hash(&self) -> crate::hash::ProofHash {
-        self.params.hash
     }
 
     fn recomputable(&self) -> Option<Self> {

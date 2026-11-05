@@ -81,14 +81,14 @@ flat activation with its coordinates permuted.
 
 The transcript is our trait over a Plonky3 field challenger: it observes base and
 extension elements and samples extension challenges, and it observes a claim as the
-bytes of the tensor's name, the point and the value. Its one instantiation is a duplex
-sponge of width 16 and rate 8 over Poseidon2 on Goldilocks. The sumcheck transcripts
-of `p3-sumcheck` borrow the same sponge for their rounds and bind a fingerprint of
-their shape, the round count and the degree, before the first round, so that one
-sequence of challenges runs through a proof. The prover and the verifier of every
-driver observe the input claims, every prover message and the intermediate values a
-later challenge depends on, in the same order; the test of the transcript checks
-that two sponges fed the same observations sample the same challenges and that one
+bytes of the tensor's name, the point and the value. Its one instantiation is a hash
+chain over BLAKE2s-256 which observes each field element as its 8 canonical bytes
+(`speed.md`). The sumcheck transcripts of `p3-sumcheck` borrow the same chain for
+their rounds and bind a fingerprint of their shape, the round count and the degree,
+before the first round, so that one sequence of challenges runs through a proof. The
+prover and the verifier of every driver observe the input claims, every prover
+message and the intermediate values a later challenge depends on, in the same order;
+the test of the transcript checks that two transcripts fed the same observations sample the same challenges and that one
 observation apart changes every later challenge. Every use of `p3-sumcheck` and
 `p3-challenger` sits in `sumcheck`; the rest of the crate sees the trait, `Claim`,
 the shapes, the proofs and the drivers.

@@ -45,13 +45,10 @@ done
 mkdir -p "$SLURM_TMPDIR/fp/v2p"
 ZKTFM_EXPORT_DIR_V2=$SLURM_TMPDIR/exports ZKTFM_EXPORT_DIR_V2P=${EXPORT}p \
   "$BINS/fingerprint" | tee "$OUT/fingerprint.txt" || echo "fingerprint FAILED"
-# Smoke tests: both hashes, a chunk written and verified apart.
+# Smoke tests: a query, and a chunk written and verified apart.
 export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
-for h in poseidon2 keccak; do
-  "$BINS/new" --hash "$h" prove-online --run cmc_s0_N128 | tail -n 30 > "$OUT/smoke-online-$h.txt"
-  grep -E 'prover|verifier' "$OUT/smoke-online-$h.txt" | head -n 3
-  "$BINS/new" --hash "$h" prove-offline --run cmc_s0_N128 --chunk 3 --out "$OUT/proofs-$h" \
-    > "$OUT/smoke-offline-$h.txt"
-  grep -E '^block|^total' "$OUT/smoke-offline-$h.txt"
-done
+"$BINS/new" prove-online --run cmc_s0_N128 | tail -n 30 > "$OUT/smoke-online.txt"
+grep -E 'prover|verifier' "$OUT/smoke-online.txt" | head -n 3
+"$BINS/new" prove-offline --run cmc_s0_N128 --chunk 3 --out "$OUT/proofs" > "$OUT/smoke-offline.txt"
+grep -E '^block|^total' "$OUT/smoke-offline.txt"
 echo "build done"
