@@ -581,6 +581,7 @@ impl Pcs<F, EF> for WhirPcs {
         let mut roots = Vec::with_capacity(plan.parts.len());
         let mut parts = Vec::with_capacity(plan.parts.len());
         for (part, &(_, nv)) in plan.parts.iter().enumerate() {
+            let t0 = std::time::Instant::now();
             let stack = plan.stack(part, &tensors);
             let table = Table::new(RowMajorMatrix::new(stack.clone(), stack.len()));
             let witness = <Stack as p3_sumcheck::layout::Layout<F, EF>>::new_witness(
@@ -599,6 +600,11 @@ impl Pcs<F, EF> for WhirPcs {
                 Layout::new(&[("stack", 1 << nv)]).map_err(|e| PcsError::Commit(e.to_string()))?;
             let stack = Tensor::new(layout, stack).map_err(|e| PcsError::Commit(e.to_string()))?;
             parts.push((stack, data));
+            crate::profile!(
+                "whir-commit-stack members={} part={part} nv={nv} s={:.6}",
+                ms.len(),
+                t0.elapsed().as_secs_f64()
+            );
         }
         Ok((roots, Arc::new(WhirData { parts })))
     }
@@ -722,6 +728,7 @@ where
     let on: Vec<usize> = claims.iter().map(|c| c.member).collect();
     let mut out = Vec::new();
     for (part, entries) in plan.order(&on) {
+        let t0 = std::time::Instant::now();
         let stack = stacks[part];
         let mut values = Vec::with_capacity(entries.len());
         let mut on_stack = Vec::with_capacity(entries.len());
@@ -742,9 +749,19 @@ where
             on_stack.push(Claim::new(STACK, point, v));
         }
         t.observe_exts(&values);
+        let t1 = std::time::Instant::now();
         let (batch, claim) = crate::sumcheck::batch::prove::<F, EF, T>(stack, STACK, &on_stack, t)
             .map_err(|e| PcsError::Commit(e.to_string()))?;
+        let t2 = std::time::Instant::now();
         let w = finish(part, stack.num_variables(), &claim, t)?;
+        crate::profile!(
+            "whir-open-stack part={part} nv={} claims={} values_s={:.6} batch_s={:.6} whir_s={:.6}",
+            stack.num_variables(),
+            entries.len(),
+            (t1 - t0).as_secs_f64(),
+            (t2 - t1).as_secs_f64(),
+            t2.elapsed().as_secs_f64()
+        );
         out.push((values, batch, w));
     }
     Ok(out)

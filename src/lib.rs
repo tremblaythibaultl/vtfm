@@ -25,6 +25,7 @@ pub mod model;
 pub mod pcs;
 /// Tensors as multilinear polynomials: named axes, padding, masks, restriction, relabelings.
 pub mod poly;
+pub mod profile;
 /// Sumcheck drivers: the transcript, Thaler matrix products, zero-checks, fraction, sum and product trees, claim batching.
 pub mod sumcheck;
 /// The model mapped to the graph: the setup commitments, the graph and advice of a query, the online proof (M5).

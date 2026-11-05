@@ -134,7 +134,18 @@ impl<P: Pcs<F, EF>> Offline<P> {
         let pass_time = start.elapsed();
         let start = Instant::now();
         let com_kv = super::setup::commit_cache(pcs, cache.clone())?;
+        crate::profile!("setup com_kv s={:.6}", start.elapsed().as_secs_f64());
+        let b0 = Instant::now();
         let boundaries = Commitments::apart(pcs, "boundaries", &pass.boundaries)?;
+        crate::profile!(
+            "setup boundaries count={} entries={} s={:.6}",
+            pass.boundaries.len(),
+            pass.boundaries
+                .values()
+                .map(|t| t.layout().len())
+                .sum::<usize>(),
+            b0.elapsed().as_secs_f64()
+        );
         let statement = statement_digest(
             &com_w.digest,
             &com_x.digest,

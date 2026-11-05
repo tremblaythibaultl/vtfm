@@ -836,6 +836,11 @@ where
             })
             .collect();
         let (c, d) = pcs.commit(&tensors)?;
+        crate::profile!(
+            "commit group=advice members={} s={:.6}",
+            tensors.len(),
+            s.elapsed().as_secs_f64()
+        );
         pcs.observe(&c, t);
         proof.advice = Some(c);
         spread(
@@ -908,6 +913,13 @@ where
         proof
             .openings
             .push(pcs.open(datas[g], &groups[g].member_layouts(), &opened, t)?);
+        crate::profile!(
+            "open group={g} first={} members={} claims={} s={:.6}",
+            groups[g].members.first().map_or("", |(n, _)| n.as_str()),
+            groups[g].members.len(),
+            opened.len(),
+            s.elapsed().as_secs_f64()
+        );
         spread(
             &mut timer,
             graph,
@@ -930,6 +942,12 @@ where
         proof
             .openings
             .push(pcs.open(d, &advice_members, &opened, t)?);
+        crate::profile!(
+            "open group=advice first=advice members={} claims={} s={:.6}",
+            advice_members.len(),
+            opened.len(),
+            s.elapsed().as_secs_f64()
+        );
         spread(
             &mut timer,
             graph,

@@ -1082,7 +1082,10 @@ fn prove_offline<P: Pcs<F, EF>>(
     };
     let start = Instant::now();
     let com_w = tabpfn::commit_params(pcs, &params)?;
+    zktfm::profile!("setup com_w s={:.6}", start.elapsed().as_secs_f64());
+    let x0 = Instant::now();
     let com_x = offline::commit_inputs(pcs, &run)?;
+    zktfm::profile!("setup com_x s={:.6}", x0.elapsed().as_secs_f64());
     let commit_wx = start.elapsed().as_secs_f64();
     let mut off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
     let graphs: Vec<gkr::Graph> = selected
