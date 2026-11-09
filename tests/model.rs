@@ -50,8 +50,9 @@ fn check_small_case(dir: &Path, config_name: &str) {
     // Phase A then phase B is the one-shot pass.
     check_one_shot(&params, &run, &check.logits).unwrap();
 
-    // Each test row alone is its row of the batch.
-    let rows: Vec<usize> = (0..run.dims.M).collect();
+    // The first and the last test row alone are their rows of the batch: each row
+    // takes the same path, and every row of the batch is checked above.
+    let rows = [0, run.dims.M - 1];
     check_rows(&params, &run, &check.cache, &check.logits, &rows).unwrap();
 }
 

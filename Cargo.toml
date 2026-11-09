@@ -66,3 +66,14 @@ debug = 1
 
 [profile.bench]
 debug = 1
+
+# The test budget (`plan.md`, Section 0: `cargo test` under 3 minutes). Unoptimised,
+# the field arithmetic, the DFT, the hashing and the grinding of the tests run more
+# than ten times slower. The dependencies are optimised in every debug build, shared by
+# `cargo build` and `cargo test`; the crate's tests at opt-level 1, which keeps the
+# debug assertions and the overflow checks of `dev`.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test]
+opt-level = 1

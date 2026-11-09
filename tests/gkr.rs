@@ -9,6 +9,7 @@
 use std::time::Instant;
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
+use rayon::prelude::*;
 use zktfm::gkr::toy::{Toy, ToyDims};
 use zktfm::gkr::{
     CommitPolicy, CostSheet, GkrError, Graph, Kind, Witness, complete, prove, statement, verify,
@@ -205,10 +206,11 @@ fn mutations_are_rejected() {
         ("ln.rem", "zero-check ln:rescale"),
         ("mlp.gelu", "lookup gelu"),
     ];
-    for (name, relation) in expected {
+    // The mutations are independent: one proof each, in parallel.
+    expected.par_iter().for_each(|&(name, relation)| {
         let result = mutated(&graph, &given, name);
         assert!(rejected_at(&result, relation), "{name}: {result:?}");
-    }
+    });
     let limb = graph
         .nodes
         .iter()

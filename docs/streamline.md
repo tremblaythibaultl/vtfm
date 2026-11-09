@@ -79,6 +79,22 @@ The lines come from four sources:
   removed mode stays reachable there, together with the scripts and results that
   measured it.
 
+**The test budget, after Phase 1.** On `e57e53a` a plain `cargo test` took 11
+minutes on the laptop (8 cores, 16 GB), 7 of them in the unit tests of the library.
+The debug build was the cause: the field arithmetic, the hashing and above all the
+grinding of WHIR ran unoptimised. We now build the dependencies at opt-level 3 in every
+debug build (`[profile.dev.package."*"]`) and the crate's tests at opt-level 1
+(`[profile.test]`), which keeps the debug assertions and the overflow checks. Four
+tests ran the hiding WHIR at its default target for logic which does not depend on it:
+`forged_ends_are_refused`, `hiding_open_and_reject`, `published_openings_are_counted`
+and `hidden_setup_is_accepted`. They now run it at 40 bits with 4 bits of grinding.
+`hiding_security_at_sizes` still checks the default parameters, and
+`hidden_query_and_chunk` proves under them with `--ignored`. `mutations_are_rejected`
+proves its mutations in parallel, and the model's small case checks two rows alone
+instead of eight. No test is removed or newly ignored, and the fingerprint is
+unchanged. A warm `cargo test` now takes about 20 s. A cold build takes about 140 s,
+against 40 s before.
+
 ## 3. Decisions for the author
 
 *Taken by the author on 2026-10-28.* The principle is to keep the versatility needed
