@@ -1,0 +1,647 @@
+model,binding,threads,binary,profile,component,median_s
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,advice,0.1520
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category GELU,0.0307
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category LayerNorm,0.2294
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category attention products,0.2227
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category linear layers,1.2964
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category proof: input,0.0289
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category proof: tables,0.8396
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category proof: witness,0.0844
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category residual additions,0.0112
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,category softmax,0.1078
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,commit advice,0.1459
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,graph,0.0080
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,limbs+mult,0.1570
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open advice,0.7600
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open advice: WHIR,0.2407
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open advice: batch sumcheck,0.4787
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open advice: values,0.0486
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_KV,0.0289
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_KV: WHIR,0.0072
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_KV: batch sumcheck,0.0127
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_KV: values,0.0091
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_W,0.5917
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_W: WHIR,0.2605
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_W: batch sumcheck,0.3096
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,open com_W: values,0.0213
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,prover,2.7990
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,setup com_KV,0.0030
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,setup com_W,0.7330
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type batch,0.0574
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type commit,0.1459
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type evaluate,0.0844
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type hadamard,0.1158
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type limbs,0.0059
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type linear,0.0173
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type lookup,0.1163
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type matmul,0.0403
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type multiplicity,0.0503
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type open,1.3805
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type product,0.0224
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type range,0.3261
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type table,0.4294
+taco-PhishingWebsites_s0_N1024_r1_m4096,cores,16,build-26206672,prof,type zerocheck,0.0732
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,advice,0.2690
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category GELU,0.0499
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category LayerNorm,0.3478
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category attention products,0.3497
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category linear layers,1.9138
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category proof: input,0.0443
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category proof: tables,1.3356
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category proof: witness,0.1874
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category residual additions,0.0153
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,category softmax,0.1687
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,commit advice,0.2068
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,graph,0.0090
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,limbs+mult,0.2760
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open advice,1.2450
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open advice: WHIR,0.2421
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open advice: batch sumcheck,0.9323
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open advice: values,0.0621
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_KV,0.0443
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_KV: WHIR,0.0126
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_KV: batch sumcheck,0.0234
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_KV: values,0.0091
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_W,0.8018
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_W: WHIR,0.2676
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_W: batch sumcheck,0.5364
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,open com_W: values,0.0242
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,prover,4.3690
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,setup com_KV,0.0060
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,setup com_W,0.8620
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type batch,0.0778
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type commit,0.2069
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type evaluate,0.1874
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type hadamard,0.1471
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type limbs,0.0051
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type linear,0.0175
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type lookup,0.1872
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type matmul,0.0454
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type multiplicity,0.0575
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type open,2.0911
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type product,0.0380
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type range,0.5365
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type table,0.7082
+taco-PhishingWebsites_s0_N1024_r1_m4096,none,16,build-26206672,prof,type zerocheck,0.0768
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,advice,0.1500
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category GELU,0.0259
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category LayerNorm,0.2069
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category attention products,0.1626
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category linear layers,1.1254
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category proof: input,0.0157
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category proof: tables,0.7244
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category proof: witness,0.0778
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category residual additions,0.0105
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,category softmax,0.0630
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,commit advice,0.0680
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,graph,0.0080
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,limbs+mult,0.1440
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open advice,0.5541
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open advice: WHIR,0.1007
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open advice: batch sumcheck,0.4092
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open advice: values,0.0444
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_KV,0.0157
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_KV: WHIR,0.0109
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_KV: batch sumcheck,0.0030
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_KV: values,0.0017
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_W,0.5130
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_W: WHIR,0.2250
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_W: batch sumcheck,0.2736
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,open com_W: values,0.0223
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,prover,2.3750
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,setup com_KV,0.0010
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,setup com_W,0.7350
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type batch,0.0506
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type commit,0.0681
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type evaluate,0.0778
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type hadamard,0.1142
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type limbs,0.0050
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type linear,0.0167
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type lookup,0.1096
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type matmul,0.0398
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type multiplicity,0.0465
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type open,1.0785
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type product,0.0135
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type range,0.2949
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type table,0.4211
+taco-PhishingWebsites_s0_N128_r1_m4096,cores,16,build-26206672,prof,type zerocheck,0.0677
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,advice,0.1450
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category GELU,0.0353
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category LayerNorm,0.2365
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category attention products,0.2442
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category linear layers,1.3186
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category proof: input,0.1104
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category proof: tables,0.9275
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category proof: witness,0.0904
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category residual additions,0.0105
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,category softmax,0.2279
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,commit advice,0.2185
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,graph,0.0080
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,limbs+mult,0.1650
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open advice,0.8915
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open advice: WHIR,0.3561
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open advice: batch sumcheck,0.4883
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open advice: values,0.0524
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_KV,0.1104
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_KV: WHIR,0.0339
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_KV: batch sumcheck,0.0299
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_KV: values,0.0523
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_W,0.5575
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_W: WHIR,0.2331
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_W: batch sumcheck,0.2997
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,open com_W: values,0.0211
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,prover,3.1120
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,setup com_KV,0.0090
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,setup com_W,0.7140
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type batch,0.0609
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type commit,0.2185
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type evaluate,0.0904
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type hadamard,0.1242
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type limbs,0.0047
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type linear,0.0191
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type lookup,0.1195
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type matmul,0.0414
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type multiplicity,0.0761
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type open,1.5432
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type product,0.0474
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type range,0.3404
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type table,0.4310
+taco-PhishingWebsites_s0_N4096_r1_m1024,cores,16,build-26206672,prof,type zerocheck,0.0780
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,advice,0.1440
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category GELU,0.0315
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category LayerNorm,0.2237
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category attention products,0.2258
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category linear layers,1.2471
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category proof: input,0.0751
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category proof: tables,0.8818
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category proof: witness,0.0864
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category residual additions,0.0102
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,category softmax,0.2205
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,commit advice,0.2152
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,graph,0.0080
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,limbs+mult,0.1760
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open advice,0.7465
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open advice: WHIR,0.2070
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open advice: batch sumcheck,0.4862
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open advice: values,0.0483
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_KV,0.0751
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_KV: WHIR,0.0218
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_KV: batch sumcheck,0.0243
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_KV: values,0.0289
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_W,0.5529
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_W: WHIR,0.2304
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_W: batch sumcheck,0.3018
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,open com_W: values,0.0209
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,prover,2.9280
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,setup com_KV,0.0070
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,setup com_W,0.7390
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type batch,0.0582
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type commit,0.2152
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type evaluate,0.0864
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type hadamard,0.1201
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type limbs,0.0049
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type linear,0.0190
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type lookup,0.1201
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type matmul,0.0408
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type multiplicity,0.0820
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type open,1.3724
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type product,0.0350
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type range,0.3347
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type table,0.4259
+taco-PhishingWebsites_s0_N4096_r1_m4096,cores,16,build-26206672,prof,type zerocheck,0.0770
+v2,cores,16,prof-5185cd3,prof,advice,0.3780
+v2,cores,16,prof-5185cd3,prof,category GELU,0.0231
+v2,cores,16,prof-5185cd3,prof,category LayerNorm,0.1952
+v2,cores,16,prof-5185cd3,prof,category attention products,0.1814
+v2,cores,16,prof-5185cd3,prof,category linear layers,1.0022
+v2,cores,16,prof-5185cd3,prof,category proof: input,0.6600
+v2,cores,16,prof-5185cd3,prof,category proof: tables,0.7610
+v2,cores,16,prof-5185cd3,prof,category proof: witness,0.1643
+v2,cores,16,prof-5185cd3,prof,category residual additions,0.0114
+v2,cores,16,prof-5185cd3,prof,category softmax,1.2483
+v2,cores,16,prof-5185cd3,prof,commit advice,0.1571
+v2,cores,16,prof-5185cd3,prof,graph,0.0080
+v2,cores,16,prof-5185cd3,prof,limbs+mult,0.3110
+v2,cores,16,prof-5185cd3,prof,open advice,0.8798
+v2,cores,16,prof-5185cd3,prof,open advice: WHIR,0.1991
+v2,cores,16,prof-5185cd3,prof,open advice: batch sumcheck,0.5923
+v2,cores,16,prof-5185cd3,prof,open advice: values,0.0844
+v2,cores,16,prof-5185cd3,prof,open com_KV,0.6600
+v2,cores,16,prof-5185cd3,prof,open com_KV: WHIR,0.1883
+v2,cores,16,prof-5185cd3,prof,open com_KV: batch sumcheck,0.2252
+v2,cores,16,prof-5185cd3,prof,open com_KV: values,0.2452
+v2,cores,16,prof-5185cd3,prof,open com_W,0.4526
+v2,cores,16,prof-5185cd3,prof,open com_W: WHIR,0.2071
+v2,cores,16,prof-5185cd3,prof,open com_W: batch sumcheck,0.2249
+v2,cores,16,prof-5185cd3,prof,open com_W: values,0.0219
+v2,cores,16,prof-5185cd3,prof,prover,4.1100
+v2,cores,16,prof-5185cd3,prof,setup com_KV,0.1810
+v2,cores,16,prof-5185cd3,prof,setup com_W,0.3750
+v2,cores,16,prof-5185cd3,prof,type batch,0.1165
+v2,cores,16,prof-5185cd3,prof,type commit,0.1571
+v2,cores,16,prof-5185cd3,prof,type evaluate,0.1643
+v2,cores,16,prof-5185cd3,prof,type hadamard,0.1461
+v2,cores,16,prof-5185cd3,prof,type limbs,0.0165
+v2,cores,16,prof-5185cd3,prof,type linear,0.0404
+v2,cores,16,prof-5185cd3,prof,type lookup,0.2159
+v2,cores,16,prof-5185cd3,prof,type matmul,0.0520
+v2,cores,16,prof-5185cd3,prof,type multiplicity,0.1407
+v2,cores,16,prof-5185cd3,prof,type open,1.9966
+v2,cores,16,prof-5185cd3,prof,type product,0.1103
+v2,cores,16,prof-5185cd3,prof,type range,0.6095
+v2,cores,16,prof-5185cd3,prof,type table,0.3945
+v2,cores,16,prof-5185cd3,prof,type zerocheck,0.0962
+v2,cores,16,build-26206672,noprof,advice,0.3880
+v2,cores,16,build-26206672,noprof,category GELU,0.0237
+v2,cores,16,build-26206672,noprof,category LayerNorm,0.1947
+v2,cores,16,build-26206672,noprof,category attention products,0.1817
+v2,cores,16,build-26206672,noprof,category linear layers,1.0132
+v2,cores,16,build-26206672,noprof,category proof: input,0.6652
+v2,cores,16,build-26206672,noprof,category proof: tables,0.7676
+v2,cores,16,build-26206672,noprof,category proof: witness,0.1387
+v2,cores,16,build-26206672,noprof,category residual additions,0.0113
+v2,cores,16,build-26206672,noprof,category softmax,1.2573
+v2,cores,16,build-26206672,noprof,graph,0.0080
+v2,cores,16,build-26206672,noprof,limbs+mult,0.2930
+v2,cores,16,build-26206672,noprof,prover,4.1100
+v2,cores,16,build-26206672,noprof,setup com_KV,0.1880
+v2,cores,16,build-26206672,noprof,setup com_W,0.3790
+v2,cores,16,build-26206672,noprof,type batch,0.1176
+v2,cores,16,build-26206672,noprof,type commit,0.1610
+v2,cores,16,build-26206672,noprof,type evaluate,0.1387
+v2,cores,16,build-26206672,noprof,type hadamard,0.1477
+v2,cores,16,build-26206672,noprof,type limbs,0.0147
+v2,cores,16,build-26206672,noprof,type linear,0.0400
+v2,cores,16,build-26206672,noprof,type lookup,0.2125
+v2,cores,16,build-26206672,noprof,type matmul,0.0521
+v2,cores,16,build-26206672,noprof,type multiplicity,0.1408
+v2,cores,16,build-26206672,noprof,type open,2.0052
+v2,cores,16,build-26206672,noprof,type product,0.1156
+v2,cores,16,build-26206672,noprof,type range,0.6117
+v2,cores,16,build-26206672,noprof,type table,0.3967
+v2,cores,16,build-26206672,noprof,type zerocheck,0.0963
+v2,cores,16,build-26206672,prof,advice,0.3780
+v2,cores,16,build-26206672,prof,category GELU,0.0232
+v2,cores,16,build-26206672,prof,category LayerNorm,0.1950
+v2,cores,16,build-26206672,prof,category attention products,0.1822
+v2,cores,16,build-26206672,prof,category linear layers,1.0096
+v2,cores,16,build-26206672,prof,category proof: input,0.6733
+v2,cores,16,build-26206672,prof,category proof: tables,0.7664
+v2,cores,16,build-26206672,prof,category proof: witness,0.1683
+v2,cores,16,build-26206672,prof,category residual additions,0.0116
+v2,cores,16,build-26206672,prof,category softmax,1.2539
+v2,cores,16,build-26206672,prof,commit advice,0.1612
+v2,cores,16,build-26206672,prof,graph,0.0080
+v2,cores,16,build-26206672,prof,limbs+mult,0.3090
+v2,cores,16,build-26206672,prof,open advice,0.8759
+v2,cores,16,build-26206672,prof,open advice: WHIR,0.2066
+v2,cores,16,build-26206672,prof,open advice: batch sumcheck,0.5827
+v2,cores,16,build-26206672,prof,open advice: values,0.0816
+v2,cores,16,build-26206672,prof,open com_KV,0.6733
+v2,cores,16,build-26206672,prof,open com_KV: WHIR,0.1897
+v2,cores,16,build-26206672,prof,open com_KV: batch sumcheck,0.2257
+v2,cores,16,build-26206672,prof,open com_KV: values,0.2564
+v2,cores,16,build-26206672,prof,open com_W,0.4540
+v2,cores,16,build-26206672,prof,open com_W: WHIR,0.2086
+v2,cores,16,build-26206672,prof,open com_W: batch sumcheck,0.2223
+v2,cores,16,build-26206672,prof,open com_W: values,0.0224
+v2,cores,16,build-26206672,prof,prover,4.1430
+v2,cores,16,build-26206672,prof,setup com_KV,0.1870
+v2,cores,16,build-26206672,prof,setup com_W,0.3800
+v2,cores,16,build-26206672,prof,type batch,0.1188
+v2,cores,16,build-26206672,prof,type commit,0.1612
+v2,cores,16,build-26206672,prof,type evaluate,0.1683
+v2,cores,16,build-26206672,prof,type hadamard,0.1500
+v2,cores,16,build-26206672,prof,type limbs,0.0160
+v2,cores,16,build-26206672,prof,type linear,0.0405
+v2,cores,16,build-26206672,prof,type lookup,0.2142
+v2,cores,16,build-26206672,prof,type matmul,0.0523
+v2,cores,16,build-26206672,prof,type multiplicity,0.1395
+v2,cores,16,build-26206672,prof,type open,2.0028
+v2,cores,16,build-26206672,prof,type product,0.1167
+v2,cores,16,build-26206672,prof,type range,0.6128
+v2,cores,16,build-26206672,prof,type table,0.3982
+v2,cores,16,build-26206672,prof,type zerocheck,0.0967
+v2,cores,32,build-26206672,prof,advice,0.5400
+v2,cores,32,build-26206672,prof,category GELU,0.0279
+v2,cores,32,build-26206672,prof,category LayerNorm,0.2285
+v2,cores,32,build-26206672,prof,category attention products,0.2155
+v2,cores,32,build-26206672,prof,category linear layers,1.1151
+v2,cores,32,build-26206672,prof,category proof: input,0.6292
+v2,cores,32,build-26206672,prof,category proof: tables,0.8835
+v2,cores,32,build-26206672,prof,category proof: witness,0.1753
+v2,cores,32,build-26206672,prof,category residual additions,0.0147
+v2,cores,32,build-26206672,prof,category softmax,1.5123
+v2,cores,32,build-26206672,prof,commit advice,0.1372
+v2,cores,32,build-26206672,prof,graph,0.0090
+v2,cores,32,build-26206672,prof,limbs+mult,0.3450
+v2,cores,32,build-26206672,prof,open advice,1.1107
+v2,cores,32,build-26206672,prof,open advice: WHIR,0.1623
+v2,cores,32,build-26206672,prof,open advice: batch sumcheck,0.8656
+v2,cores,32,build-26206672,prof,open advice: values,0.0858
+v2,cores,32,build-26206672,prof,open com_KV,0.6292
+v2,cores,32,build-26206672,prof,open com_KV: WHIR,0.1453
+v2,cores,32,build-26206672,prof,open com_KV: batch sumcheck,0.2482
+v2,cores,32,build-26206672,prof,open com_KV: values,0.2375
+v2,cores,32,build-26206672,prof,open com_W,0.4398
+v2,cores,32,build-26206672,prof,open com_W: WHIR,0.1518
+v2,cores,32,build-26206672,prof,open com_W: batch sumcheck,0.2654
+v2,cores,32,build-26206672,prof,open com_W: values,0.0224
+v2,cores,32,build-26206672,prof,prover,4.6480
+v2,cores,32,build-26206672,prof,setup com_KV,0.1690
+v2,cores,32,build-26206672,prof,setup com_W,0.3870
+v2,cores,32,build-26206672,prof,type batch,0.1421
+v2,cores,32,build-26206672,prof,type commit,0.1373
+v2,cores,32,build-26206672,prof,type evaluate,0.1753
+v2,cores,32,build-26206672,prof,type hadamard,0.1626
+v2,cores,32,build-26206672,prof,type limbs,0.0141
+v2,cores,32,build-26206672,prof,type linear,0.0418
+v2,cores,32,build-26206672,prof,type lookup,0.2610
+v2,cores,32,build-26206672,prof,type matmul,0.0587
+v2,cores,32,build-26206672,prof,type multiplicity,0.1551
+v2,cores,32,build-26206672,prof,type open,2.1753
+v2,cores,32,build-26206672,prof,type product,0.1550
+v2,cores,32,build-26206672,prof,type range,0.7404
+v2,cores,32,build-26206672,prof,type table,0.4723
+v2,cores,32,build-26206672,prof,type zerocheck,0.1008
+v2,node0,16,build-26206672,prof,advice,0.4080
+v2,node0,16,build-26206672,prof,category GELU,0.0246
+v2,node0,16,build-26206672,prof,category LayerNorm,0.2002
+v2,node0,16,build-26206672,prof,category attention products,0.1875
+v2,node0,16,build-26206672,prof,category linear layers,1.0308
+v2,node0,16,build-26206672,prof,category proof: input,0.6729
+v2,node0,16,build-26206672,prof,category proof: tables,0.8057
+v2,node0,16,build-26206672,prof,category proof: witness,0.1656
+v2,node0,16,build-26206672,prof,category residual additions,0.0116
+v2,node0,16,build-26206672,prof,category softmax,1.3047
+v2,node0,16,build-26206672,prof,commit advice,0.1599
+v2,node0,16,build-26206672,prof,graph,0.0080
+v2,node0,16,build-26206672,prof,limbs+mult,0.3000
+v2,node0,16,build-26206672,prof,open advice,0.8999
+v2,node0,16,build-26206672,prof,open advice: WHIR,0.1991
+v2,node0,16,build-26206672,prof,open advice: batch sumcheck,0.6133
+v2,node0,16,build-26206672,prof,open advice: values,0.0862
+v2,node0,16,build-26206672,prof,open com_KV,0.6729
+v2,node0,16,build-26206672,prof,open com_KV: WHIR,0.1925
+v2,node0,16,build-26206672,prof,open com_KV: batch sumcheck,0.2374
+v2,node0,16,build-26206672,prof,open com_KV: values,0.2413
+v2,node0,16,build-26206672,prof,open com_W,0.4545
+v2,node0,16,build-26206672,prof,open com_W: WHIR,0.2058
+v2,node0,16,build-26206672,prof,open com_W: batch sumcheck,0.2262
+v2,node0,16,build-26206672,prof,open com_W: values,0.0223
+v2,node0,16,build-26206672,prof,prover,4.2500
+v2,node0,16,build-26206672,prof,setup com_KV,0.1840
+v2,node0,16,build-26206672,prof,setup com_W,0.3850
+v2,node0,16,build-26206672,prof,type batch,0.1195
+v2,node0,16,build-26206672,prof,type commit,0.1599
+v2,node0,16,build-26206672,prof,type evaluate,0.1656
+v2,node0,16,build-26206672,prof,type hadamard,0.1530
+v2,node0,16,build-26206672,prof,type limbs,0.0136
+v2,node0,16,build-26206672,prof,type linear,0.0410
+v2,node0,16,build-26206672,prof,type lookup,0.2374
+v2,node0,16,build-26206672,prof,type matmul,0.0518
+v2,node0,16,build-26206672,prof,type multiplicity,0.1461
+v2,node0,16,build-26206672,prof,type open,2.0286
+v2,node0,16,build-26206672,prof,type product,0.1163
+v2,node0,16,build-26206672,prof,type range,0.6532
+v2,node0,16,build-26206672,prof,type table,0.4265
+v2,node0,16,build-26206672,prof,type zerocheck,0.0955
+v2,none,16,prof-5185cd3,prof,advice,0.6870
+v2,none,16,prof-5185cd3,prof,category GELU,0.0383
+v2,none,16,prof-5185cd3,prof,category LayerNorm,0.2845
+v2,none,16,prof-5185cd3,prof,category attention products,0.2859
+v2,none,16,prof-5185cd3,prof,category linear layers,1.5115
+v2,none,16,prof-5185cd3,prof,category proof: input,1.0717
+v2,none,16,prof-5185cd3,prof,category proof: tables,1.2185
+v2,none,16,prof-5185cd3,prof,category proof: witness,0.2588
+v2,none,16,prof-5185cd3,prof,category residual additions,0.0160
+v2,none,16,prof-5185cd3,prof,category softmax,2.0976
+v2,none,16,prof-5185cd3,prof,commit advice,0.1759
+v2,none,16,prof-5185cd3,prof,graph,0.0090
+v2,none,16,prof-5185cd3,prof,limbs+mult,0.4720
+v2,none,16,prof-5185cd3,prof,open advice,1.5632
+v2,none,16,prof-5185cd3,prof,open advice: WHIR,0.2831
+v2,none,16,prof-5185cd3,prof,open advice: batch sumcheck,1.1837
+v2,none,16,prof-5185cd3,prof,open advice: values,0.0974
+v2,none,16,prof-5185cd3,prof,open com_KV,1.0717
+v2,none,16,prof-5185cd3,prof,open com_KV: WHIR,0.2900
+v2,none,16,prof-5185cd3,prof,open com_KV: batch sumcheck,0.3699
+v2,none,16,prof-5185cd3,prof,open com_KV: values,0.4118
+v2,none,16,prof-5185cd3,prof,open com_W,0.6386
+v2,none,16,prof-5185cd3,prof,open com_W: WHIR,0.2818
+v2,none,16,prof-5185cd3,prof,open com_W: batch sumcheck,0.3350
+v2,none,16,prof-5185cd3,prof,open com_W: values,0.0229
+v2,none,16,prof-5185cd3,prof,prover,6.5550
+v2,none,16,prof-5185cd3,prof,setup com_KV,0.1980
+v2,none,16,prof-5185cd3,prof,setup com_W,0.4320
+v2,none,16,prof-5185cd3,prof,type batch,0.1606
+v2,none,16,prof-5185cd3,prof,type commit,0.1760
+v2,none,16,prof-5185cd3,prof,type evaluate,0.2588
+v2,none,16,prof-5185cd3,prof,type hadamard,0.2082
+v2,none,16,prof-5185cd3,prof,type limbs,0.0154
+v2,none,16,prof-5185cd3,prof,type linear,0.0513
+v2,none,16,prof-5185cd3,prof,type lookup,0.3751
+v2,none,16,prof-5185cd3,prof,type matmul,0.0714
+v2,none,16,prof-5185cd3,prof,type multiplicity,0.2043
+v2,none,16,prof-5185cd3,prof,type open,3.2666
+v2,none,16,prof-5185cd3,prof,type product,0.2002
+v2,none,16,prof-5185cd3,prof,type range,1.0303
+v2,none,16,prof-5185cd3,prof,type table,0.6663
+v2,none,16,prof-5185cd3,prof,type zerocheck,0.1102
+v2,none,16,build-26206672,noprof,advice,0.6520
+v2,none,16,build-26206672,noprof,category GELU,0.0372
+v2,none,16,build-26206672,noprof,category LayerNorm,0.2870
+v2,none,16,build-26206672,noprof,category attention products,0.2836
+v2,none,16,build-26206672,noprof,category linear layers,1.5091
+v2,none,16,build-26206672,noprof,category proof: input,1.0131
+v2,none,16,build-26206672,noprof,category proof: tables,1.2008
+v2,none,16,build-26206672,noprof,category proof: witness,0.2519
+v2,none,16,build-26206672,noprof,category residual additions,0.0162
+v2,none,16,build-26206672,noprof,category softmax,2.0563
+v2,none,16,build-26206672,noprof,graph,0.0090
+v2,none,16,build-26206672,noprof,limbs+mult,0.4340
+v2,none,16,build-26206672,noprof,prover,6.4670
+v2,none,16,build-26206672,noprof,setup com_KV,0.1980
+v2,none,16,build-26206672,noprof,setup com_W,0.4370
+v2,none,16,build-26206672,noprof,type batch,0.1592
+v2,none,16,build-26206672,noprof,type commit,0.1783
+v2,none,16,build-26206672,noprof,type evaluate,0.2519
+v2,none,16,build-26206672,noprof,type hadamard,0.2020
+v2,none,16,build-26206672,noprof,type limbs,0.0152
+v2,none,16,build-26206672,noprof,type linear,0.0501
+v2,none,16,build-26206672,noprof,type lookup,0.3773
+v2,none,16,build-26206672,noprof,type matmul,0.0694
+v2,none,16,build-26206672,noprof,type multiplicity,0.1972
+v2,none,16,build-26206672,noprof,type open,3.1053
+v2,none,16,build-26206672,noprof,type product,0.1985
+v2,none,16,build-26206672,noprof,type range,1.0452
+v2,none,16,build-26206672,noprof,type table,0.6644
+v2,none,16,build-26206672,noprof,type zerocheck,0.1085
+v2,none,16,build-26206672,prof,advice,0.6470
+v2,none,16,build-26206672,prof,category GELU,0.0391
+v2,none,16,build-26206672,prof,category LayerNorm,0.2877
+v2,none,16,build-26206672,prof,category attention products,0.2873
+v2,none,16,build-26206672,prof,category linear layers,1.5373
+v2,none,16,build-26206672,prof,category proof: input,1.0256
+v2,none,16,build-26206672,prof,category proof: tables,1.2169
+v2,none,16,build-26206672,prof,category proof: witness,0.2462
+v2,none,16,build-26206672,prof,category residual additions,0.0159
+v2,none,16,build-26206672,prof,category softmax,2.0954
+v2,none,16,build-26206672,prof,commit advice,0.1811
+v2,none,16,build-26206672,prof,graph,0.0090
+v2,none,16,build-26206672,prof,limbs+mult,0.4390
+v2,none,16,build-26206672,prof,open advice,1.5400
+v2,none,16,build-26206672,prof,open advice: WHIR,0.2737
+v2,none,16,build-26206672,prof,open advice: batch sumcheck,1.1718
+v2,none,16,build-26206672,prof,open advice: values,0.1004
+v2,none,16,build-26206672,prof,open com_KV,1.0256
+v2,none,16,build-26206672,prof,open com_KV: WHIR,0.2789
+v2,none,16,build-26206672,prof,open com_KV: batch sumcheck,0.3551
+v2,none,16,build-26206672,prof,open com_KV: values,0.3992
+v2,none,16,build-26206672,prof,open com_W,0.6532
+v2,none,16,build-26206672,prof,open com_W: WHIR,0.2857
+v2,none,16,build-26206672,prof,open com_W: batch sumcheck,0.3362
+v2,none,16,build-26206672,prof,open com_W: values,0.0244
+v2,none,16,build-26206672,prof,prover,6.5820
+v2,none,16,build-26206672,prof,setup com_KV,0.2110
+v2,none,16,build-26206672,prof,setup com_W,0.4390
+v2,none,16,build-26206672,prof,type batch,0.1617
+v2,none,16,build-26206672,prof,type commit,0.1811
+v2,none,16,build-26206672,prof,type evaluate,0.2462
+v2,none,16,build-26206672,prof,type hadamard,0.2066
+v2,none,16,build-26206672,prof,type limbs,0.0167
+v2,none,16,build-26206672,prof,type linear,0.0551
+v2,none,16,build-26206672,prof,type lookup,0.3834
+v2,none,16,build-26206672,prof,type matmul,0.0707
+v2,none,16,build-26206672,prof,type multiplicity,0.1989
+v2,none,16,build-26206672,prof,type open,3.2260
+v2,none,16,build-26206672,prof,type product,0.2013
+v2,none,16,build-26206672,prof,type range,1.0378
+v2,none,16,build-26206672,prof,type table,0.6665
+v2,none,16,build-26206672,prof,type zerocheck,0.1094
+v2,none,192,build-26206672,prof,advice,2.5170
+v2,none,192,build-26206672,prof,category GELU,0.0970
+v2,none,192,build-26206672,prof,category LayerNorm,0.7277
+v2,none,192,build-26206672,prof,category attention products,0.7337
+v2,none,192,build-26206672,prof,category linear layers,3.5984
+v2,none,192,build-26206672,prof,category proof: input,1.3587
+v2,none,192,build-26206672,prof,category proof: tables,2.6651
+v2,none,192,build-26206672,prof,category proof: witness,0.7517
+v2,none,192,build-26206672,prof,category residual additions,0.0347
+v2,none,192,build-26206672,prof,category softmax,5.8301
+v2,none,192,build-26206672,prof,commit advice,0.1917
+v2,none,192,build-26206672,prof,graph,0.0190
+v2,none,192,build-26206672,prof,limbs+mult,0.8890
+v2,none,192,build-26206672,prof,open advice,5.1342
+v2,none,192,build-26206672,prof,open advice: WHIR,0.2557
+v2,none,192,build-26206672,prof,open advice: batch sumcheck,4.7630
+v2,none,192,build-26206672,prof,open advice: values,0.1113
+v2,none,192,build-26206672,prof,open com_KV,1.3587
+v2,none,192,build-26206672,prof,open com_KV: WHIR,0.3653
+v2,none,192,build-26206672,prof,open com_KV: batch sumcheck,0.5325
+v2,none,192,build-26206672,prof,open com_KV: values,0.4523
+v2,none,192,build-26206672,prof,open com_W,1.2216
+v2,none,192,build-26206672,prof,open com_W: WHIR,0.2988
+v2,none,192,build-26206672,prof,open com_W: batch sumcheck,0.8788
+v2,none,192,build-26206672,prof,open com_W: values,0.0293
+v2,none,192,build-26206672,prof,prover,15.5710
+v2,none,192,build-26206672,prof,setup com_KV,0.2340
+v2,none,192,build-26206672,prof,setup com_W,1.1020
+v2,none,192,build-26206672,prof,type batch,0.6011
+v2,none,192,build-26206672,prof,type commit,0.1918
+v2,none,192,build-26206672,prof,type evaluate,0.7517
+v2,none,192,build-26206672,prof,type hadamard,0.3290
+v2,none,192,build-26206672,prof,type limbs,0.0238
+v2,none,192,build-26206672,prof,type linear,0.1139
+v2,none,192,build-26206672,prof,type lookup,0.8365
+v2,none,192,build-26206672,prof,type matmul,0.1575
+v2,none,192,build-26206672,prof,type multiplicity,0.2116
+v2,none,192,build-26206672,prof,type open,7.6619
+v2,none,192,build-26206672,prof,type product,0.6773
+v2,none,192,build-26206672,prof,type range,2.5533
+v2,none,192,build-26206672,prof,type table,1.5286
+v2,none,192,build-26206672,prof,type zerocheck,0.1793
+v2,socket,16,build-26206672,prof,advice,0.3820
+v2,socket,16,build-26206672,prof,category GELU,0.0239
+v2,socket,16,build-26206672,prof,category LayerNorm,0.1957
+v2,socket,16,build-26206672,prof,category attention products,0.1838
+v2,socket,16,build-26206672,prof,category linear layers,0.9992
+v2,socket,16,build-26206672,prof,category proof: input,0.6314
+v2,socket,16,build-26206672,prof,category proof: tables,0.7765
+v2,socket,16,build-26206672,prof,category proof: witness,0.1573
+v2,socket,16,build-26206672,prof,category residual additions,0.0116
+v2,socket,16,build-26206672,prof,category softmax,1.2581
+v2,socket,16,build-26206672,prof,commit advice,0.1519
+v2,socket,16,build-26206672,prof,graph,0.0080
+v2,socket,16,build-26206672,prof,limbs+mult,0.3060
+v2,socket,16,build-26206672,prof,open advice,0.8663
+v2,socket,16,build-26206672,prof,open advice: WHIR,0.1886
+v2,socket,16,build-26206672,prof,open advice: batch sumcheck,0.5945
+v2,socket,16,build-26206672,prof,open advice: values,0.0807
+v2,socket,16,build-26206672,prof,open com_KV,0.6314
+v2,socket,16,build-26206672,prof,open com_KV: WHIR,0.1761
+v2,socket,16,build-26206672,prof,open com_KV: batch sumcheck,0.2218
+v2,socket,16,build-26206672,prof,open com_KV: values,0.2320
+v2,socket,16,build-26206672,prof,open com_W,0.4403
+v2,socket,16,build-26206672,prof,open com_W: WHIR,0.2009
+v2,socket,16,build-26206672,prof,open com_W: batch sumcheck,0.2177
+v2,socket,16,build-26206672,prof,open com_W: values,0.0219
+v2,socket,16,build-26206672,prof,prover,4.0890
+v2,socket,16,build-26206672,prof,setup com_KV,0.1710
+v2,socket,16,build-26206672,prof,setup com_W,0.3700
+v2,socket,16,build-26206672,prof,type batch,0.1185
+v2,socket,16,build-26206672,prof,type commit,0.1519
+v2,socket,16,build-26206672,prof,type evaluate,0.1573
+v2,socket,16,build-26206672,prof,type hadamard,0.1495
+v2,socket,16,build-26206672,prof,type limbs,0.0166
+v2,socket,16,build-26206672,prof,type linear,0.0404
+v2,socket,16,build-26206672,prof,type lookup,0.2178
+v2,socket,16,build-26206672,prof,type matmul,0.0523
+v2,socket,16,build-26206672,prof,type multiplicity,0.1406
+v2,socket,16,build-26206672,prof,type open,1.9389
+v2,socket,16,build-26206672,prof,type product,0.1156
+v2,socket,16,build-26206672,prof,type range,0.6269
+v2,socket,16,build-26206672,prof,type table,0.4126
+v2,socket,16,build-26206672,prof,type zerocheck,0.0964
+v2,spread,16,build-26206672,prof,advice,0.6350
+v2,spread,16,build-26206672,prof,category GELU,0.0392
+v2,spread,16,build-26206672,prof,category LayerNorm,0.2913
+v2,spread,16,build-26206672,prof,category attention products,0.2892
+v2,spread,16,build-26206672,prof,category linear layers,1.5104
+v2,spread,16,build-26206672,prof,category proof: input,1.1124
+v2,spread,16,build-26206672,prof,category proof: tables,1.2364
+v2,spread,16,build-26206672,prof,category proof: witness,0.2244
+v2,spread,16,build-26206672,prof,category residual additions,0.0174
+v2,spread,16,build-26206672,prof,category softmax,2.0760
+v2,spread,16,build-26206672,prof,commit advice,0.1782
+v2,spread,16,build-26206672,prof,graph,0.0100
+v2,spread,16,build-26206672,prof,limbs+mult,0.4450
+v2,spread,16,build-26206672,prof,open advice,1.4414
+v2,spread,16,build-26206672,prof,open advice: WHIR,0.2682
+v2,spread,16,build-26206672,prof,open advice: batch sumcheck,1.0697
+v2,spread,16,build-26206672,prof,open advice: values,0.1021
+v2,spread,16,build-26206672,prof,open com_KV,1.1124
+v2,spread,16,build-26206672,prof,open com_KV: WHIR,0.2709
+v2,spread,16,build-26206672,prof,open com_KV: batch sumcheck,0.3717
+v2,spread,16,build-26206672,prof,open com_KV: values,0.4540
+v2,spread,16,build-26206672,prof,open com_W,0.6198
+v2,spread,16,build-26206672,prof,open com_W: WHIR,0.2658
+v2,spread,16,build-26206672,prof,open com_W: batch sumcheck,0.3224
+v2,spread,16,build-26206672,prof,open com_W: values,0.0251
+v2,spread,16,build-26206672,prof,prover,6.5840
+v2,spread,16,build-26206672,prof,setup com_KV,0.2310
+v2,spread,16,build-26206672,prof,setup com_W,0.4840
+v2,spread,16,build-26206672,prof,type batch,0.1795
+v2,spread,16,build-26206672,prof,type commit,0.1782
+v2,spread,16,build-26206672,prof,type evaluate,0.2244
+v2,spread,16,build-26206672,prof,type hadamard,0.2226
+v2,spread,16,build-26206672,prof,type limbs,0.0156
+v2,spread,16,build-26206672,prof,type linear,0.0522
+v2,spread,16,build-26206672,prof,type lookup,0.3761
+v2,spread,16,build-26206672,prof,type matmul,0.0708
+v2,spread,16,build-26206672,prof,type multiplicity,0.2164
+v2,spread,16,build-26206672,prof,type open,3.1903
+v2,spread,16,build-26206672,prof,type product,0.2013
+v2,spread,16,build-26206672,prof,type range,1.0591
+v2,spread,16,build-26206672,prof,type table,0.6812
+v2,spread,16,build-26206672,prof,type zerocheck,0.1104

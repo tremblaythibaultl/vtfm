@@ -542,27 +542,46 @@ pub fn check_run(params: &Params, run: &Run) -> Result<Stats> {
         ));
     }
     let (bits, frac) = input_format(params)?;
-    let test = RawRows {
-        values: p.test_values.clone(),
-        codes: p.test_codes.clone(),
-    };
-    if features(&stats, &RawRows::train(run)?, bits, frac)? != run.train_features
-        || features(&stats, &test, bits, frac)? != run.test_features
-    {
+    if features(&stats, &RawRows::train(run)?, bits, frac)? != run.train_features {
         return Err(TabpfnError::Witness(
             "the model features differ from the export".into(),
         ));
     }
     let train_targets: Vec<i64> = p.labels.data.iter().flat_map(|&y| [y << frac, 0]).collect();
-    let test_targets: Vec<i64> = (0..run.dims.M)
-        .flat_map(|_| [stats.test_target << frac, NAN_CODE << frac])
-        .collect();
-    if run.train_targets.data != train_targets || run.test_targets.data != test_targets {
+    if run.train_targets.data != train_targets {
         return Err(TabpfnError::Witness(
             "the model targets differ from the export".into(),
         ));
     }
+    check_queries(params, run, &stats)?;
     Ok(stats)
+}
+
+/// The model inputs of a run's test rows must be those its raw test rows give under
+/// the statistics: the features derived, and the targets `(T, NaN)` of the statistics'
+/// target `T`. A query of TACO (T2) is checked by this alone, against the statistics
+/// of `com_Sq`, whose target is not the one its training rows fit.
+pub fn check_queries(params: &Params, run: &Run, stats: &Stats) -> Result<()> {
+    let p = prep_of(run)?;
+    let (bits, frac) = input_format(params)?;
+    let test = RawRows {
+        values: p.test_values.clone(),
+        codes: p.test_codes.clone(),
+    };
+    if features(stats, &test, bits, frac)? != run.test_features {
+        return Err(TabpfnError::Witness(
+            "the model features differ from the export".into(),
+        ));
+    }
+    let test_targets: Vec<i64> = (0..run.dims.M)
+        .flat_map(|_| [stats.test_target << frac, NAN_CODE << frac])
+        .collect();
+    if run.test_targets.data != test_targets {
+        return Err(TabpfnError::Witness(
+            "the model targets differ from the export".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The clamp of the features' input site and the fractional bits of the grid.

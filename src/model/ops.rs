@@ -784,6 +784,7 @@ mod tests {
             gelu: (100..108).collect(),
             clamp_bits,
             hidden: None,
+            taco: None,
         }
     }
 

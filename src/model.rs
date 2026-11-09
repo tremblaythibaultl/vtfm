@@ -7,12 +7,16 @@
 //! primitives, under the site names of the Python; `trace` streams the output of every
 //! operation to a digest or to a comparison with the exported trace; `check` is the
 //! checks of a run against its export, which the tests and `check-model` share.
+//! `taco_export` and `taco` are the files and the forward pass of TACO (T1): the
+//! compressor, the MLP and the predictor from a stream, on the same primitives.
 //! Nothing here computes in floating point: the tables are inputs.
 
 pub mod check;
 pub mod export;
 pub mod forward;
 pub mod ops;
+pub mod taco;
+pub mod taco_export;
 pub mod tensor;
 pub mod trace;
 
@@ -23,5 +27,7 @@ pub use forward::{
     phase_a_block, phase_b, predict,
 };
 pub use ops::{LayerNormStats, ModelError, Ops, SiteStats, layernorm_stats};
+pub use taco::{TacoError, TacoOutput, check_taco_run, taco_forward};
+pub use taco_export::{TacoParams, TacoRun};
 pub use tensor::IntTensor;
 pub use trace::{CheckSink, NullSink, TraceError, TraceSink};

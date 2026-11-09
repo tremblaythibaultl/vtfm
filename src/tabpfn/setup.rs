@@ -401,6 +401,14 @@ pub fn metadata(params: &Params) -> String {
             out.push_str(&format!("width {name}={bits}\n"));
         }
     }
+    // The part of a TACO checkpoint (T2): its predictor has the configuration and the
+    // configuration hash of TabPFN v2, and the checkpoint is what tells them apart.
+    if let Some(t) = &params.taco {
+        out.push_str(&format!(
+            "taco part={} checkpoint={} sha256={}\n",
+            t.part, t.checkpoint, t.checkpoint_sha256
+        ));
+    }
     out
 }
 

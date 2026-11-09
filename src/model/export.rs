@@ -41,16 +41,16 @@ pub enum ExportError {
     Invalid(String),
 }
 
-type Result<T> = std::result::Result<T, ExportError>;
+pub(super) type Result<T> = std::result::Result<T, ExportError>;
 
 /// One safetensors file in memory, with typed access to its metadata.
-struct File {
+pub(super) struct File {
     bytes: Vec<u8>,
     meta: HashMap<String, String>,
 }
 
 impl File {
-    fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path)?;
         let (_, metadata) = SafeTensors::read_metadata(&bytes)?;
         let meta = metadata.metadata().clone().unwrap_or_default();
@@ -62,21 +62,42 @@ impl File {
         Ok(file)
     }
 
-    fn string(&self, key: &str) -> Result<&str> {
+    pub(super) fn string(&self, key: &str) -> Result<&str> {
         self.meta
             .get(key)
             .map(String::as_str)
             .ok_or_else(|| ExportError::MissingMeta(key.to_string()))
     }
 
-    fn json<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Result<T> {
+    pub(super) fn json<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Result<T> {
         Ok(serde_json::from_str(self.string(key)?)?)
     }
 
+    /// The SHA-256 of the whole file, in hexadecimal.
+    pub(super) fn sha256(&self) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&self.bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
     fn tensors(&self) -> Result<BTreeMap<String, IntTensor>> {
+        self.tensors_where(|_| true)
+    }
+
+    /// The tensors whose name passes `keep`; the others are neither checked nor
+    /// copied.
+    pub(super) fn tensors_where(
+        &self,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<BTreeMap<String, IntTensor>> {
         let st = SafeTensors::deserialize(&self.bytes)?;
         let mut out = BTreeMap::new();
         for (name, view) in st.tensors() {
+            if !keep(&name) {
+                continue;
+            }
             if view.dtype() != Dtype::I64 {
                 return Err(ExportError::NotInt64(name));
             }
@@ -91,7 +112,7 @@ impl File {
     }
 }
 
-fn take(tensors: &mut BTreeMap<String, IntTensor>, name: &str) -> Result<IntTensor> {
+pub(super) fn take(tensors: &mut BTreeMap<String, IntTensor>, name: &str) -> Result<IntTensor> {
     tensors
         .remove(name)
         .ok_or_else(|| ExportError::MissingTensor(name.to_string()))
@@ -218,15 +239,52 @@ pub struct Params {
     /// The statement binds the widths, and the setup proves every parameter within
     /// its width, so that a verifier reads the widths here and never the weights.
     pub hidden: Option<BTreeMap<String, u32>>,
+    /// The part of a TACO checkpoint the file holds (T2), when its metadata says
+    /// `model` = `taco`; `None` for TabPFN v2. The digest of `com_W` binds it.
+    pub taco: Option<TacoPart>,
+}
+
+/// The part of a TACO checkpoint which a parameter file holds: `g`, the compressor
+/// and the MLP, or `f`, the predictor, with the checkpoint's name and SHA-256. The
+/// predictor's file has the configuration and the configuration hash of TabPFN v2,
+/// so that only these fields tell its `com_W` from that of a TabPFN v2 checkpoint
+/// in the label of its digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TacoPart {
+    pub part: String,
+    pub checkpoint: String,
+    pub checkpoint_sha256: String,
+}
+
+/// The tables of a parameter file as its metadata lists them: a TACO compressor file
+/// has no head exponential, since TACO never applies the compressor's head.
+#[derive(Clone, Debug, Deserialize)]
+struct TablesMeta {
+    exp_body: TableMeta,
+    #[serde(default)]
+    exp_head: Option<TableMeta>,
+    gelu: TableMeta,
 }
 
 impl Params {
     pub fn load(path: &Path) -> Result<Self> {
-        let file = File::open(path)?;
+        Self::from_v1_or_v2_file(File::open(path)?)
+    }
+
+    /// The loader of `Params::load` on a file already read.
+    pub(super) fn from_v1_or_v2_file(file: File) -> Result<Self> {
         let config_name = file.string("config_name")?;
         if !CONFIG_NAMES.contains(&config_name) {
             return Err(ExportError::Config(config_name.to_string()));
         }
+        Self::from_file(file, true)
+    }
+
+    /// The parameters of a file whose configuration name the caller has accepted.
+    /// Without `head_table`, the file must not have the head exponential, and the
+    /// table is left empty: one entry 0 at index 0, so that an output softmax on these
+    /// parameters fails on its zero row sum.
+    pub(super) fn from_file(file: File, head_table: bool) -> Result<Self> {
         let formats: Formats = file.json("formats")?;
         let qk_frac_bits = formats.qk_frac_bits.unwrap_or(formats.stream_frac_bits);
         let mut tensors = file.tensors()?;
@@ -284,9 +342,30 @@ impl Params {
                 },
             );
         }
-        let tables: Tables = file.json("tables")?;
+        let meta: TablesMeta = file.json("tables")?;
+        let (exp_head_meta, exp_head) = match (head_table, meta.exp_head) {
+            (true, Some(m)) => (m, take(&mut tensors, "table/exp_head")?.data),
+            (true, None) => return Err(ExportError::MissingMeta("tables.exp_head".into())),
+            (false, None) => (
+                TableMeta {
+                    size: 0,
+                    bound: None,
+                    shift: 0,
+                },
+                vec![0],
+            ),
+            (false, Some(_)) => {
+                return Err(ExportError::Invalid(
+                    "a file without a head has no head exponential".into(),
+                ));
+            }
+        };
+        let tables = Tables {
+            exp_body: meta.exp_body,
+            exp_head: exp_head_meta,
+            gelu: meta.gelu,
+        };
         let exp_body = take(&mut tensors, "table/exp_body")?.data;
-        let exp_head = take(&mut tensors, "table/exp_head")?.data;
         let gelu = take(&mut tensors, "table/gelu")?.data;
         if exp_body.len() != tables.exp_body.size + 1
             || exp_head.len() != tables.exp_head.size + 1
@@ -321,6 +400,15 @@ impl Params {
                 tensors.keys().collect::<Vec<_>>()
             )));
         }
+        let taco = match file.meta.get("model").map(String::as_str) {
+            None => None,
+            Some("taco") => Some(TacoPart {
+                part: file.string("part")?.to_string(),
+                checkpoint: file.string("checkpoint")?.to_string(),
+                checkpoint_sha256: file.string("checkpoint_sha256")?.to_string(),
+            }),
+            Some(other) => return Err(ExportError::Invalid(format!("the model {other}"))),
+        };
         Ok(Self {
             config_name: file.string("config_name")?.to_string(),
             config_hash: file.string("config_hash")?.to_string(),
@@ -338,6 +426,7 @@ impl Params {
             gelu,
             clamp_bits,
             hidden: None,
+            taco,
         })
     }
 
@@ -638,6 +727,16 @@ pub fn export_dir_v2p() -> PathBuf {
         return dir.into();
     }
     default_export_dir().join("v2p")
+}
+
+/// The directory of the TACO exports (T0), `params_g.safetensors`,
+/// `params_f.safetensors` and the runs: `$ZKTFM_EXPORT_DIR_TACO`, else the `taco`
+/// subdirectory of the default export directory.
+pub fn export_dir_taco() -> PathBuf {
+    if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR_TACO") {
+        return dir.into();
+    }
+    default_export_dir().join("taco")
 }
 
 /// The run files of an export directory, `run_<name>.safetensors`, as `(name, path)`

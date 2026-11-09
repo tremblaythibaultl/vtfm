@@ -124,11 +124,26 @@ enum Command {
         pcs: String,
     },
     /// Commit to the parameters and the large tables of an export (`com_W`) and
-    /// print or write the commitments and their digest.
+    /// print or write the commitments and their digest. A TACO export (T2), whose
+    /// directory holds `params_g.safetensors` and `params_f.safetensors`, gives
+    /// `com_Wg` and `com_Wf` under one checkpoint digest.
     CommitParams {
-        /// The export directory (default: the v2 exports).
+        /// The export directory (default: the v2 exports, or the TACO exports under
+        /// `--taco`).
         #[arg(long)]
         dir: Option<PathBuf>,
+        /// The TACO exports (T2): `$ZKTFM_EXPORT_DIR_TACO`, else `taco` in the export
+        /// directory.
+        #[arg(long)]
+        taco: bool,
+        /// TACO's compression rate in percent, which the checkpoint digest binds
+        /// (default: the parameter files').
+        #[arg(long)]
+        rate: Option<f64>,
+        /// TACO's largest shard, which the checkpoint digest binds (default: the
+        /// parameter files').
+        #[arg(long)]
+        n_max: Option<usize>,
         /// Write the commitments as JSON.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -145,11 +160,18 @@ enum Command {
         width_floor: u32,
     },
     /// Prove and verify a query: test row `row` of a run against `com_W` and the
-    /// cache of its training set (`com_KV`), and print the times, sizes and costs.
+    /// cache of its training set (`com_KV`), and print the times, sizes and costs. A
+    /// run of a TACO export (T2) is proven against `com_Wf` and the exported cache of
+    /// its predictor, of `K_tot` keys, and from its raw row against `com_Sq`.
     ProveOnline {
-        /// The export directory (default: the v2 exports).
+        /// The export directory (default: the v2 exports, the v2p exports under
+        /// `--raw`, or the TACO exports under `--taco`).
         #[arg(long)]
         dir: Option<PathBuf>,
+        /// The TACO exports (T2): `$ZKTFM_EXPORT_DIR_TACO`, else `taco` in the export
+        /// directory. A directory with `params_f.safetensors` is TACO's in any case.
+        #[arg(long)]
+        taco: bool,
         /// The run, e.g. `cmc_s0_N128`.
         #[arg(long)]
         run: String,
@@ -394,11 +416,23 @@ fn main() -> anyhow::Result<()> {
         }
         Command::CommitParams {
             dir,
+            taco,
+            rate,
+            n_max,
             out,
             pcs,
             hidden,
             width_floor,
         } => {
+            let dir = dir.unwrap_or_else(if taco {
+                zktfm::model::export::export_dir_taco
+            } else {
+                zktfm::model::export::export_dir_v2
+            });
+            let taco = taco || is_taco(&dir);
+            if taco {
+                plain_taco(zk, &pcs, hidden)?;
+            }
             // A published com_W of the hiding commitment must be remade by its provers,
             // i.e. under a key they hold.
             if (pcs == "whir-zk" || (zk.is_some() && pcs == "whir"))
@@ -408,12 +442,16 @@ fn main() -> anyhow::Result<()> {
                     "commit-params under the hiding WHIR needs the key file $ZKTFM_ZK_KEY"
                 );
             }
-            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
             let hidden = hidden.then_some(width_floor);
-            with_pcs!(pcs, zk, |p| commit_params(p, dir, out, hidden))
+            if taco {
+                with_pcs!(pcs, zk, |p| commit_taco_params(p, dir, out, rate, n_max))
+            } else {
+                with_pcs!(pcs, zk, |p| commit_params(p, dir, out, hidden))
+            }
         }
         Command::ProveOnline {
             dir,
+            taco,
             run,
             row,
             policy,
@@ -432,11 +470,16 @@ fn main() -> anyhow::Result<()> {
                 limb_bits,
                 grouping: parse_grouping(&grouping)?,
             };
-            let dir = dir.unwrap_or_else(if raw {
+            let dir = dir.unwrap_or_else(if taco {
+                zktfm::model::export::export_dir_taco
+            } else if raw {
                 zktfm::model::export::export_dir_v2p
             } else {
                 zktfm::model::export::export_dir_v2
             });
+            if taco || is_taco(&dir) {
+                plain_taco(zk, &pcs, hidden)?;
+            }
             with_pcs!(pcs, zk, |p| prove_online(
                 p,
                 dir,
@@ -667,11 +710,51 @@ fn prove_online<P: Pcs<F, EF>>(
     raw: bool,
     hidden: Option<u32>,
 ) -> anyhow::Result<()> {
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
-    let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
-    run.check_against(&params)?;
+    let taco = is_taco(&dir);
     let start = Instant::now();
-    let com_w = tabpfn::commit_params(pcs, &params)?;
+    let (params, verifier, run, checkpoint) = if taco {
+        // TACO (T2): the predictor's file, and the run of the queries in the layout of
+        // a v2 run, its every model input remade from its raw rows first.
+        let tp = zktfm::model::TacoParams::load(&dir)?;
+        let tr = zktfm::model::TacoRun::load(&dir.join(format!("run_{name}.safetensors")))?;
+        tr.check_against(&tp)?;
+        let q = tabpfn::taco::check_inputs(&tp, &tr)?;
+        let run = tabpfn::taco::query_run(&tr, &q)?;
+        let rate = zktfm::model::taco_export::Defaults {
+            r: tr.dims.r,
+            n_max: tr.dims.N_max,
+        };
+        println!(
+            "TACO run {name}: N = {}, {} shards, K_tot = {}, r = {}%, N_max = {}; inputs remade from the raw rows in {:.3} s",
+            tr.dims.N,
+            tr.dims.shards,
+            tr.dims.K_tot,
+            rate.r,
+            rate.n_max,
+            start.elapsed().as_secs_f64()
+        );
+        (tp.f.clone(), tp.f.clone(), run, Some((tp, rate, q)))
+    } else {
+        let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+        let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
+        run.check_against(&params)?;
+        (params, verifier, run, None)
+    };
+    let start = Instant::now();
+    let (com_w, checkpoint) = match checkpoint {
+        Some((tp, rate, q)) => {
+            let c = tabpfn::taco::commit_checkpoint(pcs, &tp, &rate)?;
+            let trusted = tabpfn::taco::TrustedCheckpoint::of(&c);
+            println!(
+                "checkpoint digest {}, com_Wg {}, com_Wf {}",
+                hex(&c.digest),
+                c.com_wg.hex_digest(),
+                c.com_wf.hex_digest()
+            );
+            (c.com_wf, Some((trusted, q)))
+        }
+        None => (tabpfn::commit_params(pcs, &params)?, None),
+    };
     let commit_w = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let cache = tabpfn::cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C)?;
@@ -682,37 +765,70 @@ fn prove_online<P: Pcs<F, EF>>(
     let rows: Vec<usize> = rows.collect();
     // A benchmark shortcut: com_S is committed from the export's statistics, without
     // the preprocessing proof which a verifier of the training set would require
-    // (`prove-prep`); the query's proof is the same either way.
-    let stats = if raw {
-        let schema = prep::Schema::of_run(&params, &run)?;
-        let dims = tabpfn::QueryDims {
-            n: run.dims.N,
-            g: run.dims.G,
-        };
-        let com_s = prep::commit_stats(pcs, &schema, dims, &prep::Stats::of_run(&run)?)?;
-        Some((com_s, schema))
-    } else {
-        None
+    // (`prove-prep`); the query's proof is the same either way. Under TACO it is
+    // com_Sq, the statistics of shard 0 with the target of a query, which T4 derives
+    // from com_S_0 in the one-time phase.
+    let stats = match (raw, &checkpoint) {
+        (false, _) => None,
+        (true, Some((_, q))) => Some((
+            tabpfn::taco::commit_query_stats(pcs, &run, q)?,
+            q.schema.clone(),
+        )),
+        (true, None) => {
+            let schema = prep::Schema::of_run(&params, &run)?;
+            let dims = tabpfn::QueryDims {
+                n: run.dims.N,
+                g: run.dims.G,
+            };
+            let com_s = prep::commit_stats(pcs, &schema, dims, &prep::Stats::of_run(&run)?)?;
+            Some((com_s, schema))
+        }
     };
-    let (queries, proof, report) = match &stats {
-        Some((com_s, _)) => tabpfn::prove_raw_rows(
+    let (queries, proof, report) = match (&stats, &checkpoint) {
+        (_, Some(_)) => tabpfn::taco::prove_queries(
+            pcs,
+            &params,
+            &com_w,
+            &com_kv,
+            stats.as_ref().map(|(c, _)| c),
+            &run,
+            &rows,
+            settings,
+            &mut tp,
+        )?,
+        (Some((com_s, _)), None) => tabpfn::prove_raw_rows(
             pcs, &params, &com_w, &com_kv, com_s, &run, &rows, settings, &mut tp,
         )?,
-        None => tabpfn::prove_rows(
+        (None, None) => tabpfn::prove_rows(
             pcs, &params, &com_w, &com_kv, &run, &rows, settings, &mut tp,
         )?,
     };
     let trusted = tabpfn::Trusted::of(&com_w, &com_kv)?;
     let start = Instant::now();
     let mut tv = pcs.transcript(b"zktfm-query");
-    match &stats {
-        Some((com_s, schema)) => {
+    let stats_trusted = stats
+        .as_ref()
+        .map(|(com_s, schema)| prep::TrustedStats::of(com_s, schema.clone()));
+    match (&stats, &checkpoint) {
+        // TACO (T2): one entry point, which binds com_W to the checkpoint first.
+        (_, Some((c, _))) => tabpfn::taco::verify_queries(
+            pcs,
+            &verifier,
+            c,
+            &trusted,
+            stats_trusted.as_ref(),
+            &queries,
+            settings,
+            &proof,
+            &mut tv,
+        )?,
+        (Some((com_s, schema)), None) => {
             let s = prep::TrustedStats::of(com_s, schema.clone());
             tabpfn::verify_raw_rows(
                 pcs, &verifier, &trusted, &s, &queries, settings, &proof, &mut tv,
             )?
         }
-        None => tabpfn::verify_rows(
+        (None, None) => tabpfn::verify_rows(
             pcs, &verifier, &trusted, &queries, settings, &proof, &mut tv,
         )?,
     }
@@ -795,6 +911,106 @@ fn prove_online<P: Pcs<F, EF>>(
     }
     for &k in cache_openings {
         open_cache(pcs, &com_kv, &cache, k)?;
+    }
+    Ok(())
+}
+
+/// TACO has neither zero-knowledge nor hidden weights (Decision 11 of `taco.md`):
+/// `--zk`, the hiding WHIR and `--hidden` are refused before anything is loaded.
+fn plain_taco(zk: Option<usize>, pcs: &str, hidden: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        zk.is_none() && pcs != "whir-zk" && !hidden,
+        "TACO has neither zero-knowledge nor hidden weights (taco.md, Decision 11): \
+         --zk, --pcs whir-zk and --hidden are refused"
+    );
+    Ok(())
+}
+
+/// Whether an export directory is TACO's (T2): it holds the predictor's file.
+fn is_taco(dir: &Path) -> bool {
+    dir.join("params_f.safetensors").exists()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `com_Wg` and `com_Wf` of a TACO export under one checkpoint digest, at the rate and
+/// `N_max` given or the files' defaults, each with its views proof verified.
+fn commit_taco_params<P: Pcs<F, EF>>(
+    pcs: &P,
+    dir: PathBuf,
+    out: Option<PathBuf>,
+    rate: Option<f64>,
+    n_max: Option<usize>,
+) -> anyhow::Result<()>
+where
+    P::Commitment: PartialEq,
+{
+    let start = Instant::now();
+    let params = zktfm::model::TacoParams::load(&dir)?;
+    let load = start.elapsed().as_secs_f64();
+    let rate = zktfm::model::taco_export::Defaults {
+        r: rate.unwrap_or(params.defaults.r),
+        n_max: n_max.unwrap_or(params.defaults.n_max),
+    };
+    let start = Instant::now();
+    let c = tabpfn::taco::commit_checkpoint(pcs, &params, &rate)?;
+    let commit = start.elapsed().as_secs_f64();
+    let t = params.f.taco.as_ref().expect("a TACO part");
+    println!(
+        "TACO checkpoint {} (sha256 {}...), r = {}%, N_max = {} under {}: digest {}",
+        t.checkpoint,
+        &t.checkpoint_sha256[..12],
+        rate.r,
+        rate.n_max,
+        pcs.name(),
+        hex(&c.digest)
+    );
+    let mut parts = Vec::new();
+    for (name, p, com) in [
+        ("com_Wg", &params.g, &c.com_wg),
+        ("com_Wf", &params.f, &c.com_wf),
+    ] {
+        let layouts = com.layouts();
+        let entries: usize = layouts.values().map(Layout::len).sum();
+        let start = Instant::now();
+        let views = tabpfn::prove_views(pcs, p, com)?;
+        let prove = start.elapsed().as_secs_f64();
+        let start = Instant::now();
+        tabpfn::ComW::verified(pcs, p, com.commitments(), com.digest(), &views)?;
+        let verify = start.elapsed().as_secs_f64();
+        println!(
+            "{name} of {} ({}): {} tensors, {entries} padded entries, digest {}; views proof {prove:.3} s, verified in {verify:.3} s",
+            p.config_name,
+            p.config_hash,
+            layouts.len(),
+            com.hex_digest()
+        );
+        parts.push(serde_json::json!({
+            "name": name,
+            "config_name": p.config_name,
+            "config_hash": p.config_hash,
+            "digest": com.hex_digest(),
+            "commitments": com.commitments(),
+            "tensors": layouts.keys().collect::<Vec<_>>(),
+        }));
+    }
+    println!("time: load {load:.3} s, commit both {commit:.3} s");
+    if let Some(path) = out {
+        let json = serde_json::json!({
+            "model": "taco",
+            "checkpoint": t.checkpoint,
+            "checkpoint_sha256": t.checkpoint_sha256,
+            "r": rate.r,
+            "n_max": rate.n_max,
+            "pcs": pcs.name(),
+            "digest": hex(&c.digest),
+            "parts": parts,
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&json)?)
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote {}", path.display());
     }
     Ok(())
 }

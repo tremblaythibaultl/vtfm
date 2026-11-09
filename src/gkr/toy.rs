@@ -261,6 +261,7 @@ fn params(
         gelu: (-gelu_bound..gelu_bound).map(gelu).collect(),
         clamp_bits: clamp.clone(),
         hidden: None,
+        taco: None,
     }
 }
 

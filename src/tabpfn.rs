@@ -21,6 +21,7 @@ pub mod offline;
 pub mod prep;
 pub mod query;
 pub mod setup;
+pub mod taco;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
