@@ -779,7 +779,14 @@ mod tests {
         let mut w = Witness::default();
         w.insert("x", random(&layout, &mut rng, 1000));
         {
-            let pcs = &crate::pcs::ZkWhirPcs::new(Default::default(), [8; 32]).with_masks(2);
+            // WHIR at a lower target and grinding, so that the four proofs are cheap
+            // in a debug build; the forgeries of the end do not depend on them.
+            let light = crate::pcs::WhirParams {
+                security_level: 40,
+                pow_bits: 4,
+                ..Default::default()
+            };
+            let pcs = &crate::pcs::ZkWhirPcs::new(light, [8; 32]).with_masks(2);
             let public = statement(&graph, pcs, &w).unwrap();
             let end = |forge: EndForge| {
                 let (proof, _) = prove_end_forged(

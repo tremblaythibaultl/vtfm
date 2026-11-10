@@ -13,7 +13,7 @@ use zktfm::gkr::GkrError;
 use zktfm::gkr::toy::{Toy, ToyDims};
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{Params, Run};
-use zktfm::pcs::{Pcs, TrivialPcs, ZkWhirPcs};
+use zktfm::pcs::{Pcs, TrivialPcs, WhirParams, ZkWhirPcs};
 use zktfm::poly::{EF, F};
 use zktfm::sumcheck::new_transcript;
 use zktfm::tabpfn::chunk::{Chunk, Cut};
@@ -76,7 +76,15 @@ where
 fn hidden_setup_is_accepted() {
     let params = toy_params();
     published(&TrivialPcs, &params).unwrap();
-    published(&ZkWhirPcs::new(Default::default(), [3; 32]), &params).unwrap();
+    // The hiding WHIR at a lower target and grinding, so that the setup proofs are
+    // cheap in a debug build; acceptance does not depend on them. The setup at the
+    // default parameters is `hidden_query_and_chunk`'s, with `--ignored`.
+    let light = WhirParams {
+        security_level: 40,
+        pow_bits: 4,
+        ..WhirParams::default()
+    };
+    published(&ZkWhirPcs::new(light, [3; 32]), &params).unwrap();
     // The digest binds the widths: one more bit declared is another statement.
     let pcs = TrivialPcs;
     let com_w = commit_params(&pcs, &params).unwrap();

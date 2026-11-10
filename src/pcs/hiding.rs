@@ -747,6 +747,17 @@ mod tests {
     use super::*;
     use crate::sumcheck::new_transcript;
 
+    /// WHIR at a lower target and grinding, so that an opening is cheap in a debug
+    /// build; the refusals do not depend on them. `hiding_security_at_sizes` checks
+    /// the default parameters.
+    fn light() -> WhirParams {
+        WhirParams {
+            security_level: 40,
+            pow_bits: 4,
+            ..WhirParams::default()
+        }
+    }
+
     fn rand_ext(rng: &mut SmallRng) -> EF {
         EF::from_basis_coefficients_fn(|_| rng.random::<F>())
     }
@@ -782,7 +793,7 @@ mod tests {
             .iter()
             .map(|t| Member::new(t.layout().clone(), true))
             .collect();
-        let pcs = ZkWhirPcs::new(WhirParams::default(), [5; 32]).without_masks();
+        let pcs = ZkWhirPcs::new(light(), [5; 32]).without_masks();
         let (c, data) = pcs.commit_tagged("t", &refs).unwrap();
         // One key, one tag, one commitment; another key, another tag or no tag, which
         // draws fresh randomness, another.
@@ -792,7 +803,7 @@ mod tests {
         assert_ne!(pcs.commit(&refs).unwrap().0, pcs.commit(&refs).unwrap().0);
         assert_ne!(
             c,
-            ZkWhirPcs::new(WhirParams::default(), [6; 32])
+            ZkWhirPcs::new(light(), [6; 32])
                 .without_masks()
                 .commit_tagged("t", &refs)
                 .unwrap()
@@ -879,6 +890,16 @@ mod masked_layouts {
 
     use super::*;
     use crate::poly::eq_table;
+
+    /// WHIR at a lower target and grinding: the counting of the openings does not
+    /// depend on them, and each opening is then cheap in a debug build.
+    fn light() -> WhirParams {
+        WhirParams {
+            security_level: 40,
+            pow_bits: 4,
+            ..WhirParams::default()
+        }
+    }
 
     fn ext(rng: &mut SmallRng) -> EF {
         EF::from_basis_coefficients_fn(|_| rng.random::<F>())
@@ -971,7 +992,7 @@ mod masked_layouts {
             )
             .map(|_| ())
         };
-        let pcs = ZkWhirPcs::new(WhirParams::default(), [5; 32]).with_masks(2);
+        let pcs = ZkWhirPcs::new(light(), [5; 32]).with_masks(2);
         let (_, data) = pcs
             .masked_commit(&refs, Role::Published, Some("p"))
             .unwrap();
