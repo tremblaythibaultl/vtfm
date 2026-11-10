@@ -21,9 +21,11 @@ use crate::model::Params;
 use crate::poly::{F, Layout};
 use crate::sumcheck::matmul::Operand;
 
-/// The exponential's index has 16 bits and its remainder 7.
+/// The exponential's index has 16 bits. Its remainder has the shift of the table,
+/// 7 bits in TabPFN v2 and the predictor of TACO, whose scores have 16 fractional
+/// bits, and 11 in the compressor of TACO, whose queries and keys have 10 fractional
+/// bits and its scores 20 (`t0.md`, Decision 9).
 pub(super) const EXP_BITS: u32 = 16;
-pub(super) const EXP_SHIFT: u32 = 7;
 
 /// How the bias of a linear layer enters its accumulator.
 pub(super) enum Bias {
@@ -75,6 +77,8 @@ pub(super) struct Heads<'s> {
 pub(super) struct Arith<'a> {
     pub params: &'a Params,
     pub b: Builder,
+    /// The shift of the exponential's index, `params.tables.exp_body.shift`.
+    exp_shift: u32,
 }
 
 impl<'a> Arith<'a> {
@@ -87,17 +91,24 @@ impl<'a> Arith<'a> {
         limb_bits: u32,
         (exp, gelu): (bool, bool),
     ) -> Result<Self> {
-        if !params.formats.deferred_division || params.formats.qk_frac_bits != Some(8) {
+        // The formats of v2: queries and keys of their own format, 8 fractional bits
+        // in TabPFN v2 and 10 in the compressor of TACO, scores with no rescale, and
+        // the deferred division.
+        let f = &params.formats;
+        if !f.deferred_division
+            || !matches!(f.qk_frac_bits, Some(8 | 10))
+            || f.score_shift != 0
+            || f.score_frac_bits != 2 * f.qk_frac_bits.unwrap_or(0)
+        {
             return Err(TabpfnError::Statement(format!(
                 "the graphs prove v2, not {}",
                 params.config_name
             )));
         }
-        let (f, at) = (
-            params.formats.stream_frac_bits,
-            params.formats.attn_out_frac_bits,
-        );
-        if f != at || params.tables.exp_body.shift != EXP_SHIFT {
+        let exp_shift = params.tables.exp_body.shift;
+        if f.stream_frac_bits != f.attn_out_frac_bits
+            || !(1..f.score_frac_bits).contains(&exp_shift)
+        {
             return Err(TabpfnError::Statement(
                 "the division and the exponential index of v2 as exported".into(),
             ));
@@ -132,7 +143,11 @@ impl<'a> Arith<'a> {
         b.table(lnpow_table()?)?;
         b.table(lnrem_table(params))?;
         b.table(clip_table()?)?;
-        Ok(Self { params, b })
+        Ok(Self {
+            params,
+            b,
+            exp_shift,
+        })
     }
 
     /// The clamp of the integer `x` to the signed range `[L, H]` of `bits` bits,
@@ -296,8 +311,7 @@ impl<'a> Arith<'a> {
     }
 
     /// The softmax of v2 on `scores` over the axis `key`, rows `rows`: the committed
-    /// maximum and its product tree, the exponential remainder in the table of 7
-    /// bits, the select of the pairs beyond the table, the lookup of
+    /// maximum and its product tree, the exponential remainder of the table's shift, the select of the pairs beyond the table, the lookup of
     /// `(ι, e, σ)` and the row sums. Returns the exponentials and their sums.
     pub fn softmax(
         &mut self,
@@ -320,8 +334,8 @@ impl<'a> Arith<'a> {
             "activation",
         )?;
         let rho = self.b.advice(&format!("{site}.exp.rem"), &pair)?;
-        self.b.range_check(rho, EXP_SHIFT, false)?;
-        let inv = pow2(EXP_SHIFT).inverse();
+        self.b.range_check(rho, self.exp_shift, false)?;
+        let inv = pow2(self.exp_shift).inverse();
         let h = self.b.combine(
             &format!("{site}.h"),
             &[(diff, inv), (rho, -inv)],
@@ -347,8 +361,11 @@ impl<'a> Arith<'a> {
             &[(sh, F::ONE), (sigma, -pow2(EXP_BITS))],
             "activation",
         )?;
-        self.b
-            .range_check(over, score_bits.saturating_sub(EXP_SHIFT).max(1), false)?;
+        self.b.range_check(
+            over,
+            score_bits.saturating_sub(self.exp_shift).max(1),
+            false,
+        )?;
         let leaves = self.b.linear(
             &format!("{site}.leaves"),
             &pair,

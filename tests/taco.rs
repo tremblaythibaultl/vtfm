@@ -1352,7 +1352,8 @@ fn stats_weights_and_cache_are_bound() {
 
 /// TACO has neither zero-knowledge nor hidden weights (Decision 11 of `taco.md`): the
 /// command line refuses `--zk`, `--pcs whir-zk` and `--hidden` for TACO before it loads
-/// anything, and the setup and the prover of `tabpfn::taco` refuse a masked commitment
+/// anything, `prove-offline` and `verify-offline` of the one-time phase (T3) as well,
+/// and the setup and the prover of `tabpfn::taco` refuse a masked commitment
 /// and hidden weights.
 #[test]
 fn zk_is_refused() {
@@ -1381,6 +1382,28 @@ fn zk_is_refused() {
     refused(&["--zk", "commit-params", "--taco"]);
     refused(&["commit-params", "--taco", "--pcs", "whir-zk"]);
     refused(&["commit-params", "--taco", "--hidden"]);
+    // The one-time phase (T3).
+    refused(&[&["--zk", "prove-offline", "--taco"], &run[..]].concat());
+    refused(&[&["prove-offline", "--taco", "--pcs", "whir-zk"], &run[..]].concat());
+    refused(&[&["prove-offline", "--taco", "--hidden"], &run[..]].concat());
+    let proofs = ["--proofs", "."];
+    refused(&[&["--zk", "verify-offline", "--taco"], &run[..], &proofs[..]].concat());
+    refused(
+        &[
+            &["verify-offline", "--taco", "--pcs", "whir-zk"],
+            &run[..],
+            &proofs[..],
+        ]
+        .concat(),
+    );
+    refused(
+        &[
+            &["verify-offline", "--taco", "--hidden"],
+            &run[..],
+            &proofs[..],
+        ]
+        .concat(),
+    );
 
     let Some(dir) = exports() else { return };
     let params = TacoParams::load(&dir).unwrap();

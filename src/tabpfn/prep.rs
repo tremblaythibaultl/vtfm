@@ -86,7 +86,7 @@ const _: () = assert!((1u128 << SQUARES_BITS) << (2 * DIV_SHIFT) < 1 << 63);
 const IMPUTE: usize = 0;
 const MEAN: usize = 1;
 const DIVISOR: usize = 2;
-const TARGET: usize = 3;
+pub(super) const TARGET: usize = 3;
 const STATS: usize = 4;
 const SLOTS: usize = 2;
 
@@ -609,7 +609,7 @@ fn com_r_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
 }
 
 /// The layout of `com_S`.
-fn com_s_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
+pub(super) fn com_s_layouts(dims: QueryDims) -> Result<BTreeMap<String, Layout>> {
     Ok([(
         "stats".to_string(),
         Layout::new(&[("stat", STATS), ("group", dims.g), ("slot", SLOTS)])?,
@@ -1533,7 +1533,7 @@ impl<C: Clone> TrustedStats<C> {
 
 /// The proof of the preprocessing: the prover's commitments to the model inputs and
 /// the statistics, and the proof of the graph.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrepProof<C, O> {
     pub com_x: C,
     pub com_s: C,

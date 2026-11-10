@@ -213,6 +213,11 @@ enum Command {
         /// parameter of at most 24 bits at 24.
         #[arg(long, default_value_t = 0)]
         width_floor: u32,
+        /// Under TACO (T3), the digest of `com_KV` which `verify-offline` returned:
+        /// the queries are proven and verified against that cache, and refused if the
+        /// run's cache commits to another.
+        #[arg(long)]
+        trust_com_kv: Option<String>,
     },
     /// Prove and verify the preprocessing of a run (M9): that the model inputs of its
     /// training rows (`com_X`) and its statistics (`com_S`) are those of its raw rows
@@ -233,16 +238,27 @@ enum Command {
     /// then prove and verify each chunk in turn, or one chunk; print the times, sizes
     /// and costs of each.
     ProveOffline {
-        /// The export directory (default: the v2 exports).
+        /// The export directory (default: the v2 exports, or the TACO exports under
+        /// `--taco`).
         #[arg(long)]
         dir: Option<PathBuf>,
+        /// The TACO exports (T3): the one-time phase of a run of one shard, the
+        /// preprocessing of the shard, phase A of the compressor, its test rows and
+        /// phase A of the predictor under one statement. A directory with
+        /// `params_f.safetensors` is TACO's in any case.
+        #[arg(long)]
+        taco: bool,
         /// The run, e.g. `cmc_s0_N128`.
         #[arg(long)]
         run: String,
         /// The cut: `block` (one proof per block), `column` (the item attention of
-        /// each column apart too) or `none` (one proof).
+        /// each column apart too) or `none` (one proof); under TACO, the compressor's.
         #[arg(long, default_value = "block")]
         cut: String,
+        /// Under TACO, the predictor's cut: by default one chunk for `K_tot` ≤ 256
+        /// and by blocks above (Decision 9 of `taco.md`).
+        #[arg(long)]
+        cut_f: Option<String>,
         /// Prove only the chunks of these indices in the cut's order, comma-separated,
         /// e.g. the share of one task of a job array; `--list` prints the chunks.
         #[arg(long, value_delimiter = ',')]
@@ -286,9 +302,14 @@ enum Command {
     /// process or several: they must share one statement and cover the cut, each
     /// chunk once, against `com_W` and `com_X` remade from the export.
     VerifyOffline {
-        /// The export directory (default: the v2 exports).
+        /// The export directory (default: the v2 exports, or the TACO exports under
+        /// `--taco`).
         #[arg(long)]
         dir: Option<PathBuf>,
+        /// The TACO exports (T3); a directory with `params_f.safetensors` is TACO's in
+        /// any case.
+        #[arg(long)]
+        taco: bool,
         /// The run, e.g. `cmc_s0_N128`.
         #[arg(long)]
         run: String,
@@ -464,6 +485,7 @@ fn main() -> anyhow::Result<()> {
             raw,
             hidden,
             width_floor,
+            trust_com_kv,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -489,7 +511,8 @@ fn main() -> anyhow::Result<()> {
                 csv,
                 &cache_openings,
                 raw,
-                hidden.then_some(width_floor)
+                hidden.then_some(width_floor),
+                trust_com_kv.as_deref(),
             ))
         }
         Command::ProvePrep { dir, run, pcs } => {
@@ -498,8 +521,10 @@ fn main() -> anyhow::Result<()> {
         }
         Command::ProveOffline {
             dir,
+            taco,
             run,
             cut,
+            cut_f,
             chunk,
             list,
             policy,
@@ -517,13 +542,27 @@ fn main() -> anyhow::Result<()> {
                 limb_bits,
                 grouping: parse_grouping(&grouping)?,
             };
-            let cut = match cut.as_str() {
-                "block" => Cut::Block,
-                "column" => Cut::Column,
-                "none" => Cut::None,
-                other => anyhow::bail!("unknown cut {other}"),
-            };
-            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
+            let cut = parse_cut(&cut)?;
+            let dir = dir.unwrap_or_else(if taco {
+                zktfm::model::export::export_dir_taco
+            } else {
+                zktfm::model::export::export_dir_v2
+            });
+            if taco || is_taco(&dir) {
+                plain_taco(zk, &pcs, hidden)?;
+                let cut_f = cut_f.as_deref().map(parse_cut).transpose()?;
+                return with_pcs!(pcs, zk, |p| prove_offline_taco(
+                    p,
+                    dir,
+                    &run,
+                    (cut, cut_f),
+                    chunk,
+                    list,
+                    &settings,
+                    (csv, cost_csv, out.as_deref()),
+                ));
+            }
+            anyhow::ensure!(cut_f.is_none(), "--cut-f is TACO's");
             with_pcs!(pcs, zk, |p| prove_offline(
                 p,
                 dir,
@@ -538,6 +577,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::VerifyOffline {
             dir,
+            taco,
             run,
             proofs,
             policy,
@@ -552,7 +592,17 @@ fn main() -> anyhow::Result<()> {
                 limb_bits,
                 grouping: parse_grouping(&grouping)?,
             };
-            let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
+            let dir = dir.unwrap_or_else(if taco {
+                zktfm::model::export::export_dir_taco
+            } else {
+                zktfm::model::export::export_dir_v2
+            });
+            if taco || is_taco(&dir) {
+                plain_taco(zk, &pcs, hidden)?;
+                return with_pcs!(pcs, zk, |p| verify_offline_taco(
+                    p, dir, &run, &proofs, &settings
+                ));
+            }
             with_pcs!(pcs, zk, |p| verify_offline(
                 p,
                 dir,
@@ -577,6 +627,15 @@ fn statement(params: Params, hidden: Option<u32>) -> (Params, Params) {
         }
         None => (params.clone(), params),
     }
+}
+
+fn parse_cut(cut: &str) -> anyhow::Result<Cut> {
+    Ok(match cut {
+        "block" => Cut::Block,
+        "column" => Cut::Column,
+        "none" => Cut::None,
+        other => anyhow::bail!("unknown cut {other}"),
+    })
 }
 
 fn parse_policy(policy: &str) -> anyhow::Result<CommitPolicy> {
@@ -709,8 +768,13 @@ fn prove_online<P: Pcs<F, EF>>(
     cache_openings: &[usize],
     raw: bool,
     hidden: Option<u32>,
+    trust_com_kv: Option<&str>,
 ) -> anyhow::Result<()> {
     let taco = is_taco(&dir);
+    anyhow::ensure!(
+        taco || trust_com_kv.is_none(),
+        "--trust-com-kv is TACO's (T3)"
+    );
     let start = Instant::now();
     let (params, verifier, run, checkpoint) = if taco {
         // TACO (T2): the predictor's file, and the run of the queries in the layout of
@@ -760,6 +824,16 @@ fn prove_online<P: Pcs<F, EF>>(
     let cache = tabpfn::cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C)?;
     let com_kv = tabpfn::commit_cache(pcs, cache.clone())?;
     let commit_kv = start.elapsed().as_secs_f64();
+    // The cache of the one-time phase (T3): the verifier of queries trusts the digest
+    // which the verifier of the one-time phase returned.
+    if let Some(want) = trust_com_kv {
+        anyhow::ensure!(
+            com_kv.hex_digest() == want,
+            "the run's cache commits to com_KV {}, not to the proven {want}",
+            com_kv.hex_digest()
+        );
+        println!("com_KV {want}: the cache of the proven one-time phase");
+    }
     let mut tp = pcs.transcript(b"zktfm-query");
     let (row, batch) = (rows.start, rows.len());
     let rows: Vec<usize> = rows.collect();
@@ -2212,5 +2286,340 @@ fn bench(sizes: &[u32], only: &[String], csv: Option<PathBuf>) -> anyhow::Result
         std::fs::write(&path, out)?;
         println!("benchmarks written to {}", path.display());
     }
+    Ok(())
+}
+
+/// The proof of a chunk of TACO's one-time phase as `prove-offline --taco --out`
+/// writes it: the statement it is proven against, i.e. the proof of the statement
+/// without its chunks, the preprocessing proof and every commitment included, then
+/// the chunk and its proof.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TacoChunkFile<S, T, C, P> {
+    run: S,
+    statement: String,
+    skeleton: T,
+    chunk: C,
+    proof: P,
+}
+
+type TacoChunkFileOf<P> = TacoChunkFile<
+    String,
+    tabpfn::taco_offline::OneTimeProofOf<P>,
+    tabpfn::taco_offline::TacoChunk,
+    gkr::ProofOf<P>,
+>;
+
+/// What a verifier of TACO's one-time phase trusts, remade from the export: the
+/// checkpoint at the run's rate and `com_R` of the run's raw rows, with the run.
+#[allow(clippy::type_complexity)]
+fn taco_one_time<P: Pcs<F, EF>>(
+    pcs: &P,
+    dir: &Path,
+    name: &str,
+) -> anyhow::Result<(
+    zktfm::model::TacoParams,
+    zktfm::model::TacoRun,
+    tabpfn::taco::Checkpoint<P>,
+    tabpfn::Commitments<P>,
+    tabpfn::taco_offline::TrustedOneTime<P::Commitment>,
+)> {
+    let tp = zktfm::model::TacoParams::load(dir)?;
+    let tr = zktfm::model::TacoRun::load(&dir.join(format!("run_{name}.safetensors")))?;
+    tr.check_against(&tp)?;
+    anyhow::ensure!(
+        tr.dims.shards == 1,
+        "{name} has {} shards, and T3 proves the one-time phase of one",
+        tr.dims.shards
+    );
+    tabpfn::taco::check_inputs(&tp, &tr)?;
+    let rate = zktfm::model::taco_export::Defaults {
+        r: tr.dims.r,
+        n_max: tr.dims.N_max,
+    };
+    let checkpoint = tabpfn::taco::commit_checkpoint(pcs, &tp, &rate)?;
+    let view = tabpfn::taco_offline::shard_run(&tr, 0)?;
+    let com_r = prep::commit_raw(pcs, &tp.g, &view)?;
+    let schema = prep::Schema::of_run(&tp.g, &view)?;
+    let dims = train_dims(&view);
+    let trusted = tabpfn::taco_offline::TrustedOneTime::of(&checkpoint, &com_r, dims, schema);
+    Ok((tp, tr, checkpoint, com_r, trusted))
+}
+
+/// `prove-offline --taco`: the one-time phase of a TACO run of one shard (T3), its
+/// statement made once, then each chunk, or the chunks selected, proven and verified
+/// in turn.
+#[allow(clippy::too_many_arguments)]
+fn prove_offline_taco<P: Pcs<F, EF>>(
+    pcs: &P,
+    dir: PathBuf,
+    name: &str,
+    (cut_g, cut_f): (Cut, Option<Cut>),
+    only: Vec<usize>,
+    list: bool,
+    settings: &Settings,
+    (csv, cost_csv, out): (Option<PathBuf>, Option<PathBuf>, Option<&Path>),
+) -> anyhow::Result<()> {
+    use tabpfn::taco_offline::{self as one_time, Cuts, OneTime, OneTimeStatement};
+    let start = Instant::now();
+    let (tp, tr, checkpoint, com_r, trusted) = taco_one_time(pcs, &dir, name)?;
+    let setup = start.elapsed().as_secs_f64();
+    let cuts = Cuts {
+        g: cut_g,
+        f: cut_f.unwrap_or_else(|| one_time::predictor_cut(tr.dims.K_tot)),
+    };
+    let sizes = one_time::Sizes::of(trusted.raw.dims, tr.dims.r, tr.dims.N_max)?;
+    let chunks = one_time::chunks(&tp, sizes, cuts);
+    if list {
+        for (i, c) in chunks.iter().enumerate() {
+            println!("{i} {}", c.label());
+        }
+        return Ok(());
+    }
+    let selected: Vec<one_time::TacoChunk> = if only.is_empty() {
+        chunks.clone()
+    } else {
+        only.iter()
+            .map(|&i| {
+                chunks
+                    .get(i)
+                    .copied()
+                    .with_context(|| format!("chunk {i} of {}", chunks.len()))
+            })
+            .collect::<anyhow::Result<_>>()?
+    };
+    let one = OneTime::new(pcs, &tp, &checkpoint, &com_r, &tr, cuts, settings)?;
+    println!(
+        "TACO one-time phase under {}: {name}, N = {}, G = {}, C = {}, r = {}%, N_max = {}, one shard of K = {}, compressor cut by {}, predictor by {}, {} chunks, policy {}, {:?}, limbs of {}",
+        pcs.name(),
+        sizes.shard.n,
+        sizes.shard.g,
+        sizes.shard.columns(),
+        tr.dims.r,
+        tr.dims.N_max,
+        sizes.k,
+        cuts.g.name(),
+        cuts.f.name(),
+        chunks.len(),
+        settings.policy.describe(),
+        settings.grouping,
+        settings.limb_bits
+    );
+    let r = &one.prep_report;
+    println!(
+        "setup: checkpoint, com_R and the inputs remade from the raw rows {setup:.3} s; preprocessing proof (M9) {:.3} s, advice {:.3} s, limbs {:.3} s, {} committed; the passes {:.3} s, the commitments {:.3} s",
+        r.prove.as_secs_f64(),
+        r.advice.as_secs_f64(),
+        r.complete.as_secs_f64(),
+        r.committed_entries,
+        one.pass.as_secs_f64(),
+        one.commit.as_secs_f64()
+    );
+    println!(
+        "exported and equal: compressor's cache {}, Z {}, context {}, predictor's cache {}",
+        one.exported.compressor_cache, one.exported.z, one.exported.context, one.exported.cache
+    );
+    println!("statement digest {}", one.hex_statement());
+    println!("com_KV digest {}", one.com_kv.hex_digest());
+    let skeleton = one.proof_of(Vec::new());
+    let start = Instant::now();
+    let statement = OneTimeStatement::new(pcs, &tp, &trusted, settings, &skeleton)?;
+    println!(
+        "the verifier's statement {}, the preprocessing proof accepted in {:.3} s",
+        statement.hex_digest(),
+        start.elapsed().as_secs_f64()
+    );
+    anyhow::ensure!(
+        statement.hex_digest() == one.hex_statement(),
+        "the verifier's statement differs from the prover's"
+    );
+    if let Some(out) = out {
+        std::fs::create_dir_all(out).with_context(|| format!("writing {}", out.display()))?;
+    }
+    let mut rows = vec![OFFLINE_CSV.to_string()];
+    let mut sheet = CostSheet::default();
+    let (mut total_prove, mut total_verify, mut total_pairs, mut total_bytes) = (0.0, 0.0, 0, 0);
+    for c in selected {
+        let (proof, report) = one.prove_chunk(pcs, &tp, &checkpoint, c, settings)?;
+        let start = Instant::now();
+        statement.verify_chunk(pcs, &tp, settings, c, &proof)?;
+        let verifier = start.elapsed().as_secs_f64();
+        let index = chunks.iter().position(|&x| x == c).expect("a chunk");
+        if let Some(out) = out {
+            let path = out.join(format!("chunk-{index:02}.json"));
+            let file = TacoChunkFile {
+                run: name,
+                statement: one.hex_statement(),
+                skeleton: &skeleton,
+                chunk: c,
+                proof: &proof,
+            };
+            let w = std::io::BufWriter::new(
+                std::fs::File::create(&path)
+                    .with_context(|| format!("writing {}", path.display()))?,
+            );
+            serde_json::to_writer(w, &file)?;
+            println!("wrote {}", path.display());
+        }
+        let size = proof.size(pcs);
+        let prover = report.prove.as_secs_f64();
+        println!(
+            "{:<14} {:>5} nodes {:>4} constraints {:>4} sites in {:>2} instances {:>11} pairs {:>11} committed  advice {:.3} s  limbs {:.3} s  prover {prover:.3} s  verifier {verifier:.3} s  proof {} B{}",
+            c.label(),
+            report.nodes,
+            report.constraints,
+            report.sites,
+            report.instances,
+            report.pairs,
+            report.committed_entries,
+            report.advice.as_secs_f64(),
+            report.complete.as_secs_f64(),
+            size.total(),
+            if report.pairs > 0 {
+                format!("  {:.0} ns per pair", 1e9 * prover / report.pairs as f64)
+            } else {
+                String::new()
+            }
+        );
+        rows.push(format!(
+            "{name},{}/{},{},{},{},{},{:.6},{:.6},{:.6},{prover:.6},{verifier:.6},{},{},{}",
+            cuts.g.name(),
+            cuts.f.name(),
+            c.label(),
+            report.nodes,
+            report.pairs,
+            report.committed_entries,
+            report.graph.as_secs_f64(),
+            report.advice.as_secs_f64(),
+            report.complete.as_secs_f64(),
+            size.messages,
+            size.commitments,
+            size.openings
+        ));
+        sheet.merge(&report.sheet);
+        total_prove += prover;
+        total_verify += verifier;
+        total_pairs += report.pairs;
+        total_bytes += size.total();
+    }
+    println!(
+        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; every chunk verified"
+    );
+    print_commitment_share(&sheet, total_prove);
+    if let Some(mb) = peak_rss_mb() {
+        println!("peak RSS {mb:.0} MB");
+    }
+    print_sheet("prover, node type", &sheet.by_kind());
+    print_sheet("prover, category", &sheet.by_category());
+    if let Some(path) = csv {
+        std::fs::write(&path, rows.join("\n") + "\n")
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("\nwrote {}", path.display());
+    }
+    if let Some(path) = cost_csv {
+        std::fs::write(&path, sheet.to_csv())
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote {}", path.display());
+    }
+    Ok(())
+}
+
+/// `verify-offline --taco`: the chunk files of `proofs`, one statement, every chunk
+/// of it once, accepted by `taco_offline::verify` against the checkpoint and `com_R`
+/// remade from the export, which the verifier trusts. Prints the digest of `com_KV`
+/// it returns, which `prove-online --taco --trust-com-kv` takes.
+fn verify_offline_taco<P>(
+    pcs: &P,
+    dir: PathBuf,
+    name: &str,
+    proofs: &Path,
+    settings: &Settings,
+) -> anyhow::Result<()>
+where
+    P: Pcs<F, EF> + Sync,
+    P::Commitment: PartialEq + Send + Sync,
+    P::Opening: Sync,
+{
+    let start = Instant::now();
+    let (tp, _, _, _, trusted) = taco_one_time(pcs, &dir, name)?;
+    let trust = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(proofs)
+        .with_context(|| format!("reading {}", proofs.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    paths.retain(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("chunk-") && n.ends_with(".json"))
+    });
+    paths.sort();
+    let mut files: Vec<TacoChunkFileOf<P>> = Vec::with_capacity(paths.len());
+    let mut bytes = 0;
+    for path in &paths {
+        let text = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        bytes += text.len();
+        files.push(
+            serde_json::from_slice(&text).with_context(|| format!("parsing {}", path.display()))?,
+        );
+    }
+    let read = start.elapsed().as_secs_f64();
+    let Some(first) = files.first() else {
+        anyhow::bail!("no chunk-*.json in {}", proofs.display());
+    };
+    let skeleton_json = serde_json::to_vec(&first.skeleton)?;
+    for (path, f) in paths.iter().zip(&files) {
+        if f.run != name
+            || f.statement != first.statement
+            || serde_json::to_vec(&f.skeleton)? != skeleton_json
+        {
+            anyhow::bail!(
+                "{} is proven against another statement than {}",
+                path.display(),
+                paths[0].display()
+            );
+        }
+    }
+    let mut proof = first.skeleton.clone();
+    let sizes = tabpfn::taco_offline::Sizes::of(
+        trusted.raw.dims,
+        trusted.checkpoint.rate.r,
+        trusted.checkpoint.rate.n_max,
+    )?;
+    let mut size = 0;
+    for c in tabpfn::taco_offline::chunks(&tp, sizes, proof.cuts) {
+        let mut given = files.iter().filter(|f| f.chunk == c);
+        if let Some(f) = given.next() {
+            anyhow::ensure!(given.next().is_none(), "{} given twice", c.label());
+            size += f.proof.size(pcs).total();
+            proof.chunks.push((c, f.proof.clone()));
+        }
+    }
+    anyhow::ensure!(
+        proof.chunks.len() == files.len(),
+        "a chunk file of no chunk of the statement"
+    );
+    let start = Instant::now();
+    let accepted = tabpfn::taco_offline::verify(pcs, &tp, &trusted, settings, None, &proof)?;
+    let verify = start.elapsed().as_secs_f64();
+    // The digest the verifier recomputed, which the chunks were accepted under; the
+    // files' own claim must be it.
+    let statement = hex(&accepted.statement);
+    anyhow::ensure!(
+        statement == first.statement,
+        "the chunk files claim the statement {}, and the verifier recomputed {statement}",
+        first.statement
+    );
+    println!(
+        "the one-time phase of {name} under {}, compressor cut by {}, predictor by {}: the preprocessing and {} chunks accepted, statement {statement} (recomputed by the verifier)",
+        pcs.name(),
+        proof.cuts.g.name(),
+        proof.cuts.f.name(),
+        proof.chunks.len(),
+    );
+    println!(
+        "checkpoint and com_R {trust:.3} s, reading {} files of {bytes} B {read:.3} s, verifier {verify:.3} s, chunk proofs {size} B; com_KV digest {}",
+        paths.len(),
+        hex(&accepted.com_kv_digest)
+    );
     Ok(())
 }

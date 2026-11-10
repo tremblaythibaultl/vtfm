@@ -244,7 +244,7 @@ one-time phase:
 4. `tabpfn::arith`: the item attention with distinct query and key row axes, of which
    the attention of phase A (N × N) and that of a query (1 × N) become special cases.
    The query already takes its keys on variables of their own, so this is expected to
-   be a change of the builder only (to be confirmed at T3);
+   be a change of the builder only. T3 confirmed it: the relation needed no change, and `arith` only gained the compressor's formats (`t3.md`, Decision 1);
 5. `tabpfn::chunk` and `chunk_advice`: the chunks of the compressor's test rows, the
    last block on every column, the predictor's block 0 from a boundary with the MLP,
    and the cut by query rows of Decision 5;

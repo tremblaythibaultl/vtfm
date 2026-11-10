@@ -11,20 +11,28 @@
 //! remainders, selects, division remainders and LayerNorm witnesses which it drops.
 //! The scores are recomputed from the quotients of the queries and keys and checked
 //! against the model's, which clamps them. Nothing is computed in floating point.
+//!
+//! The chunks of TACO's one-time phase (`t3.md`) are those of phase A from another
+//! source (`Source`): the compressor's from the training rows of its shard, its last
+//! block on every column, and the predictor's from the context, the MLP of `params_g`
+//! on `com_Z`, whose advice is made under `params_g` and joined to the chunk's. The
+//! compressor's K test rows have a witness of their own (`rows_witness`).
 
 use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 
 use super::advice::{Advice, Capture, Keep, differs, fill_committed};
-use super::chunk::{Chunk, Cut, boundary_layouts, stream_name};
+use super::chunk::{Chunk, Cut, Net, TEST_TARGET, Z, boundary_layouts, stream_name};
 use super::query::QueryDims;
 use super::setup::param_tensors;
 use super::{Result, TabpfnError};
 use crate::gkr::{CommitPolicy, Graph, Witness};
+use crate::model::taco::{compressor_phase_a, compressor_rows, phase_a_from_stream};
+use crate::model::taco_export::{MLP_IN, MLP_OUT, MLP_RESIDUAL, MLP_SITE};
 use crate::model::{
     Cache, IntTensor, Ops, Params, Run, attend_column, embed, feature_block, item_residual_and_mlp,
-    phase_a,
+    phase_a, phase_a_block,
 };
 use crate::poly::{F, Tensor};
 
@@ -50,11 +58,9 @@ fn column_heads(t: &IntTensor, c: usize, heads: usize) -> IntTensor {
     t.select(1, c).heads(heads)
 }
 
-/// Phase A over the training rows of a run, keeping the cache and the boundaries of
-/// the cut. When the run carries a cache, the pass's must be it, bit for bit.
-pub fn phase_a_pass(params: &Params, run: &Run, cut: Cut) -> Result<Pass> {
-    let a = &params.arch;
-    let keep: Keep = match cut {
+/// What a pass of phase A keeps of its trace for the boundaries of a cut.
+fn keep_of(cut: Cut) -> Keep {
+    match cut {
         Cut::None => Box::new(|_, _| false),
         Cut::Block => Box::new(|key, _| key.ends_with(".norm3:layernorm")),
         Cut::Column => Box::new(|key, _| {
@@ -65,8 +71,13 @@ pub fn phase_a_pass(params: &Params, run: &Run, cut: Cut) -> Result<Pass> {
                 || key.ends_with(".item.v:linear")
                 || key.ends_with(".item.train:attend")
         }),
-    };
-    let mut trace = Capture::keeping(keep);
+    }
+}
+
+/// Phase A over the training rows of a run, keeping the cache and the boundaries of
+/// the cut. When the run carries a cache, the pass's must be it, bit for bit.
+pub fn phase_a_pass(params: &Params, run: &Run, cut: Cut) -> Result<Pass> {
+    let mut trace = Capture::keeping(keep_of(cut));
     let cache = {
         let mut ops = Ops::new(params, &mut trace)?;
         phase_a(&mut ops, &run.train_features, &run.train_targets)?
@@ -75,7 +86,85 @@ pub fn phase_a_pass(params: &Params, run: &Run, cut: Cut) -> Result<Pass> {
     if exported && (cache.keys != run.cache_keys || cache.values != run.cache_values) {
         return Err(differs("the cache of phase A from the export's"));
     }
-    let dims = train_dims(run);
+    Ok(Pass {
+        boundaries: boundaries_of(&trace, params, train_dims(run), cut)?,
+        cache,
+        exported,
+    })
+}
+
+/// What a chunk of the one-time phase reads besides the boundaries and the cache.
+#[derive(Clone, Copy)]
+pub enum Source<'r> {
+    /// The training rows of `com_X`: TabPFN v2's, or the compressor's shard's.
+    Train {
+        features: &'r IntTensor,
+        targets: &'r IntTensor,
+    },
+    /// The predictor's context: `com_Z`, `(K_tot, C, E)`, under the MLP of `mlp`.
+    Context { z: &'r IntTensor, mlp: &'r Params },
+}
+
+impl Source<'_> {
+    /// The sizes of the rows of the source.
+    pub fn dims(&self) -> QueryDims {
+        let t = match self {
+            Source::Train { features, .. } => features.shape[1],
+            Source::Context { z, .. } => z.shape[1] - 1,
+        };
+        let n = match self {
+            Source::Train { features, .. } => features.shape[0],
+            Source::Context { z, .. } => z.shape[0],
+        };
+        QueryDims { n, g: t }
+    }
+}
+
+/// The predictor's context from `com_Z` (`model::taco::mlp`), under `params_g`.
+pub fn context_of(mlp: &Params, z: &IntTensor) -> Result<IntTensor> {
+    let mut trace = Capture::keeping(Box::new(|_, _| false));
+    let mut ops = Ops::new(mlp, &mut trace)?;
+    Ok(crate::model::taco::mlp(&mut ops, z)?)
+}
+
+/// Phase A of a network of TACO from its source, keeping the cache and the boundaries
+/// of the cut: the compressor's with its last block on every column, or the
+/// predictor's from the context.
+pub fn net_pass(params: &Params, net: Net, src: &Source, cut: Cut) -> Result<Pass> {
+    let mut trace = Capture::keeping(keep_of(cut));
+    let cache = {
+        let mut ops = Ops::new(params, &mut trace)?;
+        match (net, src) {
+            (Net::V2, Source::Train { features, targets }) => phase_a(&mut ops, features, targets)?,
+            (Net::Compressor, Source::Train { features, targets }) => {
+                compressor_phase_a(&mut ops, features, targets)?
+            }
+            (Net::Predictor, Source::Context { z, mlp }) => {
+                phase_a_from_stream(&mut ops, &context_of(mlp, z)?)?
+            }
+            _ => {
+                return Err(TabpfnError::Statement(format!(
+                    "the {} network from another source",
+                    net.name()
+                )));
+            }
+        }
+    };
+    Ok(Pass {
+        boundaries: boundaries_of(&trace, params, src.dims(), cut)?,
+        cache,
+        exported: false,
+    })
+}
+
+/// The boundaries of a cut from the trace of a pass of phase A.
+fn boundaries_of(
+    trace: &Capture,
+    params: &Params,
+    dims: QueryDims,
+    cut: Cut,
+) -> Result<BTreeMap<String, Tensor<F>>> {
+    let a = &params.arch;
     let layouts = boundary_layouts(params, dims, cut)?;
     let mut ints: BTreeMap<String, IntTensor> = BTreeMap::new();
     for i in 1..a.L {
@@ -121,27 +210,43 @@ pub fn phase_a_pass(params: &Params, run: &Run, cut: Cut) -> Result<Pass> {
         }
         boundaries.insert(name.clone(), t);
     }
-    Ok(Pass {
-        cache,
-        boundaries,
-        exported,
-    })
+    Ok(boundaries)
 }
 
 /// The inputs of `com_X`: the features `(row, group, feature)` and the targets
 /// `(row, target)` of the training rows.
 pub fn input_tensors(run: &Run) -> Result<BTreeMap<String, Tensor<F>>> {
+    inputs_of(&run.train_features, &run.train_targets)
+}
+
+/// The inputs of `com_X` of the features and the targets of training rows.
+pub fn inputs_of(features: &IntTensor, targets: &IntTensor) -> Result<BTreeMap<String, Tensor<F>>> {
     Ok([
         (
             "in.features".to_string(),
-            Tensor::<F>::from_int(&["row", "group", "feature"], &run.train_features)?,
+            Tensor::<F>::from_int(&["row", "group", "feature"], features)?,
         ),
         (
             "in.targets".to_string(),
-            Tensor::<F>::from_int(&["row", "target"], &run.train_targets)?,
+            Tensor::<F>::from_int(&["row", "target"], targets)?,
         ),
     ]
     .into())
+}
+
+/// The public part of the target of the compressor's test rows, `(0, −2^13)`, beside
+/// the T of `com_S`.
+pub fn test_target_tensor(params: &Params) -> Result<Tensor<F>> {
+    let (_, frac) = super::prep::input_format(params)?;
+    Ok(Tensor::<F>::from_int(
+        &["target"],
+        &IntTensor::new(vec![2], vec![0, super::prep::NAN_CODE << frac]),
+    )?)
+}
+
+/// `com_Z`, `(row, column, lane)`.
+pub fn z_tensor(z: &IntTensor) -> Result<Tensor<F>> {
+    Ok(Tensor::<F>::from_int(&["row", "column", "lane"], z)?)
 }
 
 /// The public selection of the first `G` rows of the column embeddings on the `C`
@@ -202,13 +307,13 @@ const STREAM: [&str; 3] = ["row", "column", "lane"];
 
 /// The advice of the embedding: the quotients and remainders of the two linear
 /// layers of the inputs.
-fn embed_advice(adv: &mut Advice, run: &Run) -> Result<()> {
-    let n = run.dims.N;
-    let all: Vec<usize> = (0..n * run.dims.G).collect();
+fn embed_advice(adv: &mut Advice, features: &IntTensor, targets: &IntTensor) -> Result<()> {
+    let (n, g) = (features.shape[0], features.shape[1]);
+    let all: Vec<usize> = (0..n * g).collect();
     let xf = adv.trace.whole("embed.features:linear")?;
     adv.linear(
         "embed.features",
-        &run.train_features,
+        features,
         &["row", "group", "lane"],
         None,
         &xf,
@@ -216,14 +321,7 @@ fn embed_advice(adv: &mut Advice, run: &Run) -> Result<()> {
     )?;
     let xt = adv.trace.whole("embed.target:linear")?;
     let all: Vec<usize> = (0..n).collect();
-    adv.linear(
-        "embed.target",
-        &run.train_targets,
-        &["row", "lane"],
-        None,
-        &xt,
-        &all,
-    )?;
+    adv.linear("embed.target", targets, &["row", "lane"], None, &xt, &all)?;
     Ok(())
 }
 
@@ -431,10 +529,11 @@ fn merged(y: &[IntTensor]) -> IntTensor {
     IntTensor::stack(1, &parts)
 }
 
-/// Block `i` whole: the model's pass and the advice from it.
-fn block_advice(adv: &mut Advice, i: usize, x: &IntTensor) -> Result<()> {
+/// Block `i` whole: the model's pass and the advice from it; the last block on the
+/// target column when `target`.
+fn block_advice(adv: &mut Advice, i: usize, x: &IntTensor, target: bool) -> Result<()> {
     let last = i + 1 == adv.params.arch.L;
-    let x1 = feature_advice(adv, i, x, last)?;
+    let x1 = feature_advice(adv, i, x, last && target)?;
     let (q, k, v) = qkv_advice(adv, i, &x1, last)?;
     let Some(q) = q else {
         return Ok(());
@@ -457,9 +556,105 @@ pub fn chunk_witness(
     cache: &Tensor<F>,
     policy: &CommitPolicy,
 ) -> Result<Witness> {
+    let src = Source::Train {
+        features: &run.train_features,
+        targets: &run.train_targets,
+    };
+    net_witness(
+        graph,
+        params,
+        Net::V2,
+        &src,
+        chunk,
+        boundaries,
+        cache,
+        policy,
+    )
+}
+
+/// The block `i` of phase A of a network, the compressor's last on every column.
+fn block_pass(ops: &mut Ops, net: Net, i: usize, x: &IntTensor) -> Result<()> {
+    if i + 1 == ops.params.arch.L && !net.keeps_target() {
+        let site = format!("block{i}");
+        let x1 = feature_block(ops, &site, x, false)?;
+        ops.linear(&format!("{site}.item.k"), &x1)?;
+        ops.linear(&format!("{site}.item.v"), &x1)?;
+    } else {
+        phase_a_block(ops, i, x)?;
+    }
+    Ok(())
+}
+
+/// The context from `com_Z` under `params_g` and the advice of its MLP: the
+/// quotients and remainders of its two layers, its GELU and the clamp of its residual
+/// sum.
+fn mlp_advice(mlp: &Params, z: &IntTensor, policy: &CommitPolicy) -> Result<(IntTensor, Witness)> {
+    let mut trace = Capture::default();
+    let ctx = {
+        let mut ops = Ops::new(mlp, &mut trace)?;
+        crate::model::taco::mlp(&mut ops, z)?
+    };
+    let mut adv = Advice::new(mlp, policy, trace);
+    let all: Vec<usize> = (0..z.shape[0] * z.shape[1]).collect();
+    let hidden = ["row", "column", "hidden"];
+    let um = adv.trace.whole(&format!("{MLP_IN}:linear"))?;
+    adv.linear(MLP_IN, z, &hidden, None, &um, &all)?;
+    let g = adv.trace.whole(&format!("{MLP_SITE}:gelu"))?;
+    adv.put(&format!("{MLP_SITE}.gelu"), &hidden, g.clone());
+    let om = adv.trace.whole(&format!("{MLP_OUT}:linear"))?;
+    let o = adv.linear(MLP_OUT, &g, &STREAM, None, &om, &all)?;
+    let sum = IntTensor::new(
+        z.shape.clone(),
+        z.data.iter().zip(&o.data).map(|(a, b)| a + b).collect(),
+    );
+    let key = format!("{MLP_RESIDUAL}:add");
+    let bits = *mlp
+        .clamp_bits
+        .get(&key)
+        .ok_or_else(|| TabpfnError::Witness(format!("no clamp width for {key}")))?;
+    if adv.saturate(MLP_RESIDUAL, &STREAM, &sum, bits)? != ctx {
+        return Err(differs("the context"));
+    }
+    Ok((ctx, adv.witness()?))
+}
+
+/// The witness of a chunk of phase A of the network `net` from its source, under
+/// `graph`, from the boundaries of the cut and the committed cache, before the limbs
+/// and multiplicities.
+#[allow(clippy::too_many_arguments)]
+pub fn net_witness(
+    graph: &Graph,
+    params: &Params,
+    net: Net,
+    src: &Source,
+    chunk: Chunk,
+    boundaries: &BTreeMap<String, Tensor<F>>,
+    cache: &Tensor<F>,
+    policy: &CommitPolicy,
+) -> Result<Witness> {
     let a = params.arch.clone();
-    let dims = train_dims(run);
+    let dims = src.dims();
     let train = |i: usize| format!("block{i}.item.train");
+    let first = matches!(chunk, Chunk::All | Chunk::Block(0) | Chunk::Pre(0));
+    // The predictor's context, and the advice of its MLP, in the chunk of block 0.
+    let (context, mlp_witness) = match (net, src) {
+        (Net::Predictor, Source::Context { z, mlp }) if first => {
+            let (ctx, w) = mlp_advice(mlp, z, policy)?;
+            (Some(ctx), Some(w))
+        }
+        (Net::Predictor, Source::Context { .. }) | (_, Source::Train { .. }) => (None, None),
+        _ => {
+            return Err(TabpfnError::Statement(format!(
+                "the {} network from another source",
+                net.name()
+            )));
+        }
+    };
+    if matches!(chunk, Chunk::Rows(_)) {
+        return Err(TabpfnError::Statement(
+            "the test rows have a witness of their own".into(),
+        ));
+    }
     // The model on the chunk alone, keeping what its advice reads.
     let mut trace = match chunk {
         Chunk::Pre(i) => {
@@ -472,19 +667,29 @@ pub fn chunk_witness(
     {
         let mut ops = Ops::new(params, &mut trace)?;
         let start = |ops: &mut Ops, i: usize| -> Result<IntTensor> {
-            if i == 0 {
-                Ok(embed(ops, &run.train_features, &run.train_targets)?)
-            } else {
-                stream(i)
+            match (i, src, &context) {
+                (0, Source::Train { features, targets }, _) => Ok(embed(ops, features, targets)?),
+                (0, _, Some(ctx)) => Ok(ctx.clone()),
+                (0, _, None) => Err(TabpfnError::Witness("no context".into())),
+                _ => stream(i),
             }
         };
         match chunk {
             Chunk::All => {
-                phase_a(&mut ops, &run.train_features, &run.train_targets)?;
+                let x = start(&mut ops, 0)?;
+                let mut x = Some(x);
+                for i in 0..a.L {
+                    let xi = x.take().expect("a stream before the last block");
+                    if i + 1 == a.L {
+                        block_pass(&mut ops, net, i, &xi)?;
+                    } else {
+                        x = phase_a_block(&mut ops, i, &xi)?.0;
+                    }
+                }
             }
             Chunk::Block(i) => {
                 let x = start(&mut ops, i)?;
-                crate::model::phase_a_block(&mut ops, i, &x)?;
+                block_pass(&mut ops, net, i, &x)?;
             }
             Chunk::Pre(i) => {
                 let x = start(&mut ops, i)?;
@@ -511,15 +716,19 @@ pub fn chunk_witness(
                 let attn = ops.linear(&format!("{site}.item.out"), &merged(&ys))?;
                 item_residual_and_mlp(&mut ops, &site, &x1, &attn)?;
             }
+            Chunk::Rows(_) => unreachable!("refused above"),
         }
     }
     let mut adv = Advice::new(params, policy, trace);
-    let embeds = matches!(chunk, Chunk::All | Chunk::Block(0) | Chunk::Pre(0));
-    if embeds {
-        embed_advice(&mut adv, run)?;
+    if first && let Source::Train { features, targets } = src {
+        embed_advice(&mut adv, features, targets)?;
     }
     let x_in = |adv: &Advice, i: usize| -> Result<IntTensor> {
-        if i == 0 {
+        if i == 0
+            && let Some(ctx) = &context
+        {
+            Ok(ctx.clone())
+        } else if i == 0 {
             // The stream the model built from the embedding.
             let xf = adv.trace.whole("embed.column:add")?;
             let xt = adv.trace.whole("embed.target:linear")?;
@@ -533,7 +742,7 @@ pub fn chunk_witness(
         Chunk::All => {
             let mut x = x_in(&adv, 0)?;
             for i in 0..a.L {
-                block_advice(&mut adv, i, &x)?;
+                block_advice(&mut adv, i, &x, net.keeps_target())?;
                 if i + 1 < a.L {
                     x = adv.trace.whole(&format!("block{i}.norm3:layernorm"))?;
                 }
@@ -541,7 +750,7 @@ pub fn chunk_witness(
         }
         Chunk::Block(i) => {
             let x = x_in(&adv, i)?;
-            block_advice(&mut adv, i, &x)?;
+            block_advice(&mut adv, i, &x, net.keeps_target())?;
         }
         Chunk::Pre(i) => {
             let x = x_in(&adv, i)?;
@@ -566,11 +775,25 @@ pub fn chunk_witness(
                 .collect::<Result<_>>()?;
             post_advice(&mut adv, i, &merged(&ys))?;
         }
+        Chunk::Rows(_) => unreachable!("refused above"),
     }
 
     let mut w = adv.witness()?;
+    if let Some(mw) = mlp_witness {
+        w.values.extend(mw.values);
+    }
     let mut setup = param_tensors(params)?;
-    setup.extend(input_tensors(run)?);
+    match src {
+        Source::Train { features, targets } => setup.extend(inputs_of(features, targets)?),
+        Source::Context { z, mlp } => {
+            setup.insert(Z.into(), z_tensor(z)?);
+            setup.extend(
+                param_tensors(mlp)?
+                    .into_iter()
+                    .filter(|(n, _)| n.starts_with(&format!("{MLP_SITE}."))),
+            );
+        }
+    }
     setup.insert("in.columns".into(), column_selection(params, dims)?);
     setup.insert("cache".into(), cache.clone());
     for n in &graph.nodes {
@@ -578,6 +801,107 @@ pub fn chunk_witness(
             setup.insert(n.name.clone(), t.clone());
         }
     }
+    fill_committed(graph, &mut w, setup)?;
+    Ok(w)
+}
+
+/// The advice of the item attention of the test rows `x1`, `(K, C, E)`, of block `i`
+/// against the head-0 keys and values `(N, C, D)` of the cache: the queries, then one
+/// attention per head batched over the columns, which the heads share the keys and
+/// values of. Returns the merged outputs `(K, C, E)`.
+fn test_item_advice(
+    adv: &mut Advice,
+    i: usize,
+    x1: &IntTensor,
+    keys: &IntTensor,
+    values: &IntTensor,
+) -> Result<IntTensor> {
+    let a = adv.params.arch.clone();
+    let site = format!("block{i}.item.test");
+    let (k, c) = (x1.shape[0], x1.shape[1]);
+    let all: Vec<usize> = (0..k * c).collect();
+    let qm = adv.trace.whole(&format!("block{i}.item.q:linear"))?;
+    let q = adv.linear(&format!("block{i}.item.q"), x1, &STREAM, None, &qm, &all)?;
+    let scores = adv.trace.all(&format!("{site}:scores"))?.to_vec();
+    let e = adv.trace.all(&format!("{site}:softmax"))?.to_vec();
+    let y = adv.trace.all(&format!("{site}:attend"))?.to_vec();
+    if scores.len() != c || e.len() != c || y.len() != c {
+        return Err(differs(&format!("{site}: the number of columns")));
+    }
+    let column = |t: &IntTensor, col: usize| t.select(1, col);
+    for (col, s) in scores.iter().enumerate() {
+        let kc = column(keys, col);
+        let shared = IntTensor::stack(0, &vec![kc; a.H]);
+        check_scores(&site, &column_heads(&q, col, a.H), &shared, s)?;
+    }
+    let vs: Vec<IntTensor> = (0..c).map(|col| column(values, col)).collect();
+    for h in 0..a.H {
+        let pick =
+            |t: &[IntTensor]| -> Vec<IntTensor> { t.iter().map(|x| x.select(0, h)).collect() };
+        adv.attention(
+            &format!("{site}.h{h}"),
+            &site,
+            &rows(&pick(&scores)),
+            &rows(&pick(&e)),
+            &vs,
+            &rows(&pick(&y)),
+            ["column", "row", "key"],
+            [c, k],
+        )?;
+    }
+    Ok(merged(&y))
+}
+
+/// The witness of the compressor's K test rows (`Chunk::Rows`) under `graph`: the
+/// model's pass of the test rows `(features, targets)` against the shard's cache
+/// `cache`, `(N, C, D)` per block, and the advice from it; the inputs are the shard's
+/// training rows of `com_X`, the statistics of `com_S`, the committed cache and
+/// `com_Z`. The test rows of an honest prover are the shard's last K rows with the
+/// target of its statistics, which the graph derives from `com_X` and `com_S`.
+#[allow(clippy::too_many_arguments)]
+pub fn rows_witness(
+    graph: &Graph,
+    params: &Params,
+    train: (&IntTensor, &IntTensor),
+    test: (&IntTensor, &IntTensor),
+    stats: &Tensor<F>,
+    cache: (&Cache, &Tensor<F>),
+    z: &Tensor<F>,
+    policy: &CommitPolicy,
+) -> Result<Witness> {
+    let a = params.arch.clone();
+    let mut trace = Capture::default();
+    let out = {
+        let mut ops = Ops::new(params, &mut trace)?;
+        compressor_rows(&mut ops, cache.0, test.0, test.1)?
+    };
+    let mut adv = Advice::new(params, policy, trace);
+    embed_advice(&mut adv, test.0, test.1)?;
+    let xf = adv.trace.whole("embed.column:add")?;
+    let xt = adv.trace.whole("embed.target:linear")?;
+    let (k, e) = (xt.shape[0], xt.shape[1]);
+    let mut x = IntTensor::concat(1, &[&xf, &xt.reshape(vec![k, 1, e])]);
+    for i in 0..a.L {
+        let x1 = feature_advice(&mut adv, i, &x, false)?;
+        let attn = test_item_advice(&mut adv, i, &x1, &cache.0.keys[i], &cache.0.values[i])?;
+        post_advice(&mut adv, i, &attn)?;
+        x = adv.trace.whole(&format!("block{i}.norm3:layernorm"))?;
+    }
+    if x != out {
+        return Err(differs("the output of the test rows"));
+    }
+    let mut w = adv.witness()?;
+    let dims = QueryDims {
+        n: train.0.shape[0],
+        g: train.0.shape[1],
+    };
+    let mut setup = param_tensors(params)?;
+    setup.extend(inputs_of(train.0, train.1)?);
+    setup.insert("stats".into(), stats.clone());
+    setup.insert(TEST_TARGET.into(), test_target_tensor(params)?);
+    setup.insert("in.columns".into(), column_selection(params, dims)?);
+    setup.insert("cache".into(), cache.1.clone());
+    setup.insert(Z.into(), z.clone());
     fill_committed(graph, &mut w, setup)?;
     Ok(w)
 }

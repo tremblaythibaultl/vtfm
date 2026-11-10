@@ -44,7 +44,7 @@ use crate::poly::{EF, F, Layout, Tensor};
 use crate::sumcheck::{ProofTranscript, Transcript};
 
 /// The public inputs of a chunk, which the verifier holds.
-const PUBLIC: [&str; 1] = ["in.columns"];
+pub(super) const PUBLIC: [&str; 2] = ["in.columns", super::chunk::TEST_TARGET];
 
 /// `com_X`: the features and the targets of the training rows of a run.
 pub fn commit_inputs<P: Pcs<F, EF>>(pcs: &P, run: &Run) -> Result<Commitments<P>> {
@@ -80,7 +80,7 @@ pub fn com_x_digest<C: serde::Serialize + Clone>(
 
 /// The boundaries of a cut as the verifier holds them, one commitment each, in name
 /// order.
-fn boundary_groups<C: Clone>(
+pub(super) fn boundary_groups<C: Clone>(
     layouts: &BTreeMap<String, Layout>,
     commitments: &BTreeMap<String, C>,
 ) -> Result<Vec<Committed<C>>> {

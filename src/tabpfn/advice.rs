@@ -185,7 +185,7 @@ impl<'a> Advice<'a> {
     /// The high part and the selectors of the proven clamp of `name`
     /// (`Arith::saturate`) on the unclamped `x`, to `bits` bits. Returns the clamped
     /// values, or a witness error when a value is beyond the reach of the clamp.
-    fn saturate(
+    pub(super) fn saturate(
         &mut self,
         name: &str,
         axes: &[&'static str],

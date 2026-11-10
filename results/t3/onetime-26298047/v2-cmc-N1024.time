@@ -1,0 +1,23 @@
+	Command being timed: "/lustre09/project/6066561/louistt/t3/bin/zktfm prove-offline --dir /localscratch/louistt.26298047.0/exports/v2 --run cmc_s0_N1024 --cut block --csv /lustre09/project/6066561/louistt/t3/onetime-26298047/v2-cmc-N1024.csv"
+	User time (seconds): 3810.54
+	System time (seconds): 274.15
+	Percent of CPU this job got: 788%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 8:37.75
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 33644524
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 2862
+	Minor (reclaiming a frame) page faults: 27811081
+	Voluntary context switches: 3982343
+	Involuntary context switches: 2122004
+	Swaps: 0
+	File system inputs: 381791
+	File system outputs: 112
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

@@ -1,0 +1,39 @@
+TACO run PhishingWebsites_s0_N1024_r1_m4096: N = 1024, 1 shards, K_tot = 11, r = 1%, N_max = 4096; inputs remade from the raw rows in 0.143 s
+checkpoint digest 6bcbe8b7cacfaf3d1c6f8fa9ee64b58cd8f5de1addae8c478607520a83688838, com_Wg 621cf7226680ebb5745385293a15ef2e4c4eebd2a16ad412a819cdc0c986c99f, com_Wf 8d88151060bf1e1c6a78b0bad2a89859d8a2e0f0fb3fc060286628557fe6fec2
+com_KV 91bc945782430da660a45003ae3724f2f85ebc444f64246734625e684b85ac06: the cache of the proven one-time phase
+query under whir: PhishingWebsites_s0_N1024_r1_m4096 rows 0 to 7 in one proof, N = 11, G = 15, C = 16, 229392 attention pairs, logits [2376, 37994, 17511, 197, -5289, -26047, -34948, -40983, -37277, -33206], policy quotients=true cut=[], PerTable, limbs of 20
+graph: 3705 nodes, 605 constraints, 1370 lookup sites in 24 instances, 3 openings, 77695512 committed entries
+time: com_W 0.733 s and com_KV 0.005 s once; graph 0.008 s, advice 1.112 s, limbs and multiplicities 1.207 s, prover 13.255 s, verifier 1.074 s
+per pair: prover 57785 ns
+per query: prover 1.657 s, verifier 0.134 s, proof 1043336 B
+proof: 18176 steps, messages 5188560 B, commitments 160 B, openings 3157975 B, total 8346695 B
+messages: batch 1936 steps 632064 B, hadamard 3688 steps 1630208 B, linear 6472 steps 225024 B, lookup 24 steps 583376 B, matmul 1192 steps 403968 B, multiplicities 24 steps 3072 B, product 192 steps 325632 B, zerocheck 4648 steps 1385216 B
+peak RSS 9797 MB
+commitment: commit 0.717 s, open 6.136 s, 51.7% of the prover
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                   0.4533      4473112          0          0          0            0          0      3.3%
+commit                  0.7167            0          0    9711939          0            0          0      5.3%
+evaluate                0.7896            0          0          0          0            0          0      5.8%
+hadamard                0.9184      9251704          0          0          0            0     862699      6.7%
+limbs                   0.0433            0          0          0          0            0          0      0.3%
+linear                  0.1383            0          0          0          0            0          0      1.0%
+lookup                  0.6195      6672467          0          0     620383      1606782          0      4.5%
+matmul                  0.3248       376368   97406976          0          0            0          0      2.4%
+multiplicity            0.3764            0          0          0          0            0          0      2.8%
+open                    6.1356            0          0          0          0            0          0     45.0%
+product                 0.2048       339840          0          0          0            0      28674      1.5%
+range                   1.8807     17266587          0          0          0            0          0     13.8%
+table                   0.4441      5109238          0          0          0            0          0      3.3%
+zerocheck               0.5945      9840064          0          0          0            0          0      4.4%
+
+prover, category       seconds        terms restricted  committed    lookups  range limbs elementwise     share
+GELU                    0.2251      1458163          0     182272     136704            0          0      1.6%
+LayerNorm               1.5895      9929087          0     555989        531       315430     308511     11.7%
+attention products      1.4422      8070384    2991360     815616      67968       339840     135936     10.6%
+linear layers           5.9841     24447453   94415616    2873168     386506       884180     389578     43.9%
+proof: input            0.1613            0          0          0          0            0          0      1.2%
+proof: tables           2.6076      5109238          0    5109262          0            0          0     19.1%
+proof: witness          0.7896            0          0          0          0            0          0      5.8%
+residual additions      0.0911      1120256          0          0          0            0          0      0.7%
+softmax                 0.7495      3194799          0     175632      28674        67332      57348      5.5%

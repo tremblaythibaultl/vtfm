@@ -1,0 +1,67 @@
+TACO one-time phase under whir: PhishingWebsites_s0_N128_r1_m4096, N = 128, G = 15, C = 16, r = 1%, N_max = 4096, one shard of K = 2, compressor cut by block, predictor by none, 14 chunks, policy quotients=true cut=[], PerTable, limbs of 20
+setup: checkpoint, com_R and the inputs remade from the raw rows 0.905 s; preprocessing proof (M9) 0.245 s, advice 0.001 s, limbs 0.003 s, 1607994 committed; the passes 1.036 s, the commitments 0.100 s
+exported and equal: compressor's cache true, Z true, context true, predictor's cache true
+statement digest e3f10ff0777000c6502308e2dd4103617527065eab75d5771e225c9be02b1873
+com_KV digest cd977c39c47b05718399b55f5f84e80e162a7460cbb266520fa277828589055b
+the verifier's statement e3f10ff0777000c6502308e2dd4103617527065eab75d5771e225c9be02b1873, the preprocessing proof accepted in 0.016 s
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-00.json
+g0 block 0       731 nodes  101 constraints  221 sites in 22 instances     1769472 pairs    65529218 committed  advice 0.357 s  limbs 0.898 s  prover 6.812 s  verifier 0.139 s  proof 2850517 B  3850 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-01.json
+g0 block 1       668 nodes   91 constraints  205 sites in 20 instances     1769472 pairs    58680706 committed  advice 0.375 s  limbs 0.865 s  prover 6.602 s  verifier 0.108 s  proof 2621511 B  3731 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-02.json
+g0 block 2       667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.319 s  limbs 0.888 s  prover 6.443 s  verifier 0.107 s  proof 2610391 B  3641 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-03.json
+g0 block 3       667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.479 s  limbs 0.884 s  prover 6.514 s  verifier 0.106 s  proof 2607175 B  3681 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-04.json
+g0 block 4       667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.335 s  limbs 0.819 s  prover 6.565 s  verifier 0.108 s  proof 2613143 B  3710 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-05.json
+g0 block 5       667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.490 s  limbs 0.919 s  prover 6.649 s  verifier 0.106 s  proof 2602423 B  3757 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-06.json
+g0 block 6       667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.309 s  limbs 0.987 s  prover 6.659 s  verifier 0.106 s  proof 2610407 B  3763 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-07.json
+g0 block 7       667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.297 s  limbs 0.855 s  prover 6.404 s  verifier 0.106 s  proof 2605031 B  3619 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-08.json
+g0 block 8       666 nodes   91 constraints  205 sites in 18 instances     1769472 pairs    58385794 committed  advice 0.405 s  limbs 0.917 s  prover 6.323 s  verifier 0.104 s  proof 2587991 B  3573 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-09.json
+g0 block 9       667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.293 s  limbs 0.840 s  prover 6.421 s  verifier 0.105 s  proof 2609559 B  3629 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-10.json
+g0 block 10      667 nodes   91 constraints  205 sites in 19 instances     1769472 pairs    58418562 committed  advice 0.543 s  limbs 0.904 s  prover 6.398 s  verifier 0.106 s  proof 2606567 B  3616 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-11.json
+g0 block 11      335 nodes   42 constraints   94 sites in 18 instances      196608 pairs    24364418 committed  advice 0.258 s  limbs 0.356 s  prover 3.386 s  verifier 0.069 s  proof 1804459 B  17222 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-12.json
+g0 rows 2       7252 nodes 1043 constraints 2404 sites in 22 instances      331776 pairs    14649602 committed  advice 0.405 s  limbs 0.417 s  prover 4.913 s  verifier 0.361 s  proof 5628175 B  14807 ns per pair
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/proofs-phishing-N128/chunk-13.json
+f all           7249 nodes  958 constraints 2282 sites in 23 instances       38208 pairs    14537504 committed  advice 0.233 s  limbs 0.293 s  prover 4.491 s  verifier 0.312 s  proof 5194934 B  117541 ns per pair
+total: prover 84.580 s, verifier 1.943 s, 20030784 pairs, proofs 41552283 B; every chunk verified
+commitment: commit 8.298 s, open 31.319 s, 46.8% of the prover
+peak RSS 8908 MB
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                   2.6922    148734834          0          0          0            0          0      3.0%
+commit                  8.2984            0          0  703495738          0            0          0      9.2%
+evaluate                4.7002            0          0          0          0            0          0      5.2%
+hadamard                3.4302    175207274          0          0          0            0  141141482      3.8%
+limbs                   0.4948            0          0          0          0            0          0      0.5%
+linear                  1.2804            0          0          0          0            0          0      1.4%
+lookup                  6.7882    134255680          0          0  108025186    251961472          0      7.5%
+matmul                  0.4826      5873772  172875332          0          0            0          0      0.5%
+multiplicity            5.5573            0          0          0          0            0          0      6.1%
+open                   31.3188            0          0          0          0            0          0     34.6%
+product                 1.5028     19739316          0          0          0            0   20030784      1.7%
+range                  18.1483    306654879          0          0          0            0          0     20.0%
+table                   3.1490     52147341          0          0          0            0          0      3.5%
+zerocheck               2.7112    155210672          0          0          0            0          0      3.0%
+
+prover, category       seconds        terms restricted  committed    lookups  range limbs elementwise     share
+GELU                    2.0815     23838685          0   23838720   17879040            0          0      2.3%
+LayerNorm               9.4917    167893041          0   75218638      71842     42674180   41740202     10.5%
+attention products      9.4740    103169388   57312960   83672448    9326976     46499712   18653952     10.5%
+linear layers          40.4585    446206477  115562372  407804416   60710400    122509056   60710400     44.7%
+proof: boundaries       0.8494      5775360          0          0          0            0          0      0.9%
+proof: input            1.4148     19177988          0          0          0         8060          0      1.6%
+proof: tables          11.3003     52147341          0   52147616          0            0          0     12.5%
+proof: witness          4.7002            0          0          0          0            0          0      5.2%
+residual additions      0.3067     18964990          0      24576       6144         6144       6144      0.3%
+softmax                10.4773    160650498          0   60789324   20030784     40264320   40061568     11.6%
+
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/taco-phishing-N128.csv

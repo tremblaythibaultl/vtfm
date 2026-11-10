@@ -1,0 +1,38 @@
+TACO run cmc_s0_N1024_r1_m4096: N = 1024, 1 shards, K_tot = 11, r = 1%, N_max = 4096; inputs remade from the raw rows in 0.120 s
+checkpoint digest 6bcbe8b7cacfaf3d1c6f8fa9ee64b58cd8f5de1addae8c478607520a83688838, com_Wg 621cf7226680ebb5745385293a15ef2e4c4eebd2a16ad412a819cdc0c986c99f, com_Wf 8d88151060bf1e1c6a78b0bad2a89859d8a2e0f0fb3fc060286628557fe6fec2
+com_KV 334cdda14aaac46f41e7c7adf414ed636c57367deeba5fea69699ef482f91af7: the cache of the proven one-time phase
+query under whir: cmc_s0_N1024_r1_m4096 row 0, N = 11, G = 5, C = 6, 6834 attention pairs, logits [27939, 16860, 19669, 6657, -13813, -28305, -33147, -38864, -38799, -38541], policy quotients=true cut=[], PerTable, limbs of 20
+graph: 3655 nodes, 581 constraints, 1346 lookup sites in 24 instances, 3 openings, 7315771 committed entries
+time: com_W 0.736 s and com_KV 0.001 s once; graph 0.008 s, advice 0.104 s, limbs and multiplicities 0.117 s, prover 2.231 s, verifier 0.169 s
+per pair: prover 326463 ns
+proof: 2299 steps, messages 809744 B, commitments 32 B, openings 1033076 B, total 1842852 B
+messages: batch 275 steps 83568 B, hadamard 461 steps 182896 B, linear 809 steps 28128 B, lookup 24 steps 284224 B, matmul 149 steps 53248 B, product 24 steps 31056 B, zerocheck 557 steps 146624 B
+peak RSS 3801 MB
+commitment: commit 0.069 s, open 1.122 s, 53.4% of the prover
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                   0.0616       376539          0          0          0            0          0      2.7%
+commit                  0.0690            0          0    7315771          0            0          0      3.1%
+evaluate                0.0733            0          0          0          0            0          0      3.3%
+hadamard                0.0595       576007          0          0          0            0     322729      2.6%
+limbs                   0.0028            0          0          0          0            0          0      0.1%
+linear                  0.0098            0          0          0          0            0          0      0.4%
+lookup                  0.0808       414230          0          0     231493       574424          0      3.6%
+matmul                  0.0426        41190   11702432          0          0            0          0      1.9%
+multiplicity            0.0284            0          0          0          0            0          0      1.3%
+open                    1.1224            0          0          0          0            0          0     49.9%
+product                 0.0345        15664          0          0          0            0       6834      1.5%
+range                   0.1776      1027057          0          0          0            0          0      7.9%
+table                   0.4398      5109238          0          0          0            0          0     19.5%
+zerocheck               0.0485       572528          0          0          0            0          0      2.2%
+
+prover, category       seconds        terms restricted  committed    lookups  range limbs elementwise     share
+GELU                    0.0165        92147          0      92160      52224            0          0      0.7%
+LayerNorm               0.1343       623458          0     279565        201       119400     116781      6.0%
+attention products      0.1141       416088     152560     318976      25728       102912      51456      5.1%
+linear layers           0.9632      1667091   11549872    1445712     146506       335060     147658     42.8%
+proof: input            0.0176            0          0          0          0            0          0      0.8%
+proof: tables           0.8363      5109238          0    5109262          0            0          0     37.2%
+proof: witness          0.0733            0          0          0          0            0          0      3.3%
+residual additions      0.0088        70400          0          0          0            0          0      0.4%
+softmax                 0.0865       154031          0      70096       6834        17052      13668      3.8%

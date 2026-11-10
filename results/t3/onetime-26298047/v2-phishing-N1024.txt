@@ -1,0 +1,49 @@
+phase A under whir: PhishingWebsites_s0_N1024, N = 1024, G = 15, C = 16, cut by block, 12 chunks, policy quotients=true cut=[], PerTable, limbs of 20
+setup: com_W and com_X 0.430 s, the pass of phase A 8.060 s, com_KV and 11 boundaries 0.590 s; the cache is the export's
+statement digest df6dee9b38d8555b4ce536e72cdf5f7c5609d38ab5e7199a1069ee45b4aa2edc
+com_KV digest b535e970bbe3d5fdc3cfab40aba52927f4fc51e2a3fafb92d0ece3f33da979ea
+block 0          757 nodes  112 constraints  232 sites in 23 instances   102236160 pairs   978859526 committed  advice 3.445 s  limbs 15.676 s  prover 77.982 s  verifier 0.491 s  proof 22070466 B  763 ns per pair
+block 1          692 nodes  101 constraints  215 sites in 22 instances   102236160 pairs   943863306 committed  advice 5.043 s  limbs 15.510 s  prover 76.503 s  verifier 0.513 s  proof 21369304 B  748 ns per pair
+block 2          692 nodes  101 constraints  215 sites in 22 instances   102236160 pairs   943863302 committed  advice 5.067 s  limbs 15.621 s  prover 76.871 s  verifier 0.439 s  proof 21383800 B  752 ns per pair
+block 3          691 nodes  101 constraints  215 sites in 21 instances   102236160 pairs   943339010 committed  advice 5.228 s  limbs 15.679 s  prover 78.882 s  verifier 0.483 s  proof 21362344 B  772 ns per pair
+block 4          677 nodes   95 constraints  209 sites in 20 instances   102236160 pairs   742520322 committed  advice 5.317 s  limbs 11.815 s  prover 65.192 s  verifier 0.454 s  proof 17348896 B  638 ns per pair
+block 5          677 nodes   95 constraints  209 sites in 20 instances   102236160 pairs   741996034 committed  advice 5.089 s  limbs 11.728 s  prover 63.967 s  verifier 0.409 s  proof 17337520 B  626 ns per pair
+block 6          689 nodes  101 constraints  215 sites in 19 instances   102236160 pairs   942806530 committed  advice 4.999 s  limbs 15.288 s  prover 73.687 s  verifier 0.468 s  proof 21353464 B  721 ns per pair
+block 7          690 nodes  101 constraints  215 sites in 20 instances   102236160 pairs   942781958 committed  advice 5.110 s  limbs 15.505 s  prover 73.715 s  verifier 0.467 s  proof 21335032 B  721 ns per pair
+block 8          689 nodes  101 constraints  215 sites in 19 instances   102236160 pairs   943838722 committed  advice 5.042 s  limbs 15.224 s  prover 73.825 s  verifier 0.537 s  proof 21360600 B  722 ns per pair
+block 9          690 nodes  101 constraints  215 sites in 20 instances   102236160 pairs   942798342 committed  advice 5.201 s  limbs 15.620 s  prover 73.443 s  verifier 0.462 s  proof 21360232 B  718 ns per pair
+block 10         690 nodes  101 constraints  215 sites in 20 instances   102236160 pairs   943322626 committed  advice 5.281 s  limbs 15.368 s  prover 74.516 s  verifier 0.496 s  proof 21375016 B  729 ns per pair
+block 11         344 nodes   45 constraints   97 sites in 18 instances       98304 pairs    62212614 committed  advice 0.403 s  limbs 1.416 s  prover 6.171 s  verifier 0.083 s  proof 2406919 B  62775 ns per pair
+total: prover 814.756 s, verifier 5.303 s, 1124696064 pairs, proofs 230063593 B; every chunk verified
+commitment: commit 122.164 s, open 276.960 s, 49.0% of the prover
+peak RSS 75922 MB
+
+prover, node type      seconds        terms restricted  committed    lookups  range limbs elementwise     share
+batch                  29.1384   4040547328          0          0          0            0          0      3.1%
+commit                122.1639            0          0 10072202292          0            0          0     13.1%
+evaluate               49.7393            0          0          0          0            0          0      5.3%
+hadamard               17.1537   2295911424          0          0          0            0 2038289408      1.8%
+limbs                  18.7627            0          0          0          0            0          0      2.0%
+linear                  7.3647            0          0          0          0            0          0      0.8%
+lookup                 77.5577   1992868425          0          0 1793115136   4891213824          0      8.3%
+matmul                  1.2964     43717650 1960025856          0          0            0          0      0.1%
+multiplicity           99.4413            0          0          0          0            0          0     10.7%
+open                  276.9595            0          0          0          0            0          0     29.7%
+product                14.8143   1122527232          0          0          0            0 1124696064      1.6%
+range                 197.5249   5350885396          0          0          0            0          0     21.2%
+table                   2.2303     48654144          0          0          0            0          0      0.2%
+zerocheck              18.7642   2263572480          0          0          0            0          0      2.0%
+
+prover, category       seconds        terms restricted  committed    lookups  range limbs elementwise     share
+GELU                   13.5559    184549365          0  184549376  138412032            0          0      1.5%
+LayerNorm              47.1666   1265975571          0  567188480     541696    321783808  314725376      5.1%
+attention products     48.0335    768082116 1338802176  624623616   69402624    347013120  138805248      5.1%
+linear layers         237.9243   3738439295  621223680 3455844352  460062720   1065418752  460062720     25.5%
+proof: boundaries       3.3122     46399488          0          0          0            0          0      0.4%
+proof: input            6.1444    151062526          0          0          0        63488          0      0.7%
+proof: tables         103.5166     48654144          0   48654388          0            0          0     11.1%
+proof: witness         49.7393            0          0          0          0            0          0      5.3%
+residual additions      1.1677    142868480          0          0          0            0          0      0.1%
+softmax               422.3508  10812653094          0 5191342080 1124696064   3156934656 2249392128     45.3%
+
+wrote /lustre09/project/6066561/louistt/t3/onetime-26298047/v2-phishing-N1024.csv
