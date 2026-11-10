@@ -12,6 +12,12 @@ the decisions, Section 5 the costs, measured up to N = 4096 and estimated beyond
 repository, Section 7 the milestones and Section 8 the risks. Every number which is
 not taken from a note or from the paper is an estimate and is marked as such.
 
+*Status.* The port is done (2026-11-10). T0 to T3 deliver the integer model, the
+setup, the queries and the one-time phase of one shard, and O1 to O3 hold at every run
+we proved. The plan ends there. Several shards are left out on purpose: we first
+optimise the code, which may lessen the need for sharding. Section 7 says what the
+port covers and what it leaves out.
+
 We use "shard" for what TACO calls a chunk, i.e. a contiguous set of training rows
 compressed on its own, since "chunk" already names one proof of a cut in
 `offline.md`. We write r for the compression rate in percent and `N_max` for the
@@ -156,11 +162,11 @@ Each is stated with its reason.
 |---|---|---|
 | 1 | TACO is a second model family beside TabPFN v2, selected by the checkpoint digest. The TabPFN v2 path stays, unchanged. | O1 is measured against it, in the same build. Its removal, if wanted, comes after this plan. |
 | 2 | Two weight commitments, `com_Wg` and `com_Wf`, under one checkpoint digest. | A query must not open the compressor. The per-part view of `com_W` already exists, and two digests let the verifier of queries ignore g. |
-| 3 | r and `N_max` are public parameters of the checkpoint digest, with defaults r = 1% and `N_max` = 4096. | The earlier study's choice is not on disk. r = 1% is the paper's headline rate (Insight 1); `N_max` = 4096 is the bound of M9 and inside the 1,000 to 60,000 rows of TACO's training contexts. Any other values change no code. |
+| 3 | r and `N_max` are public parameters of the checkpoint digest, with defaults r = 1% and `N_max` = 8192. | r = 1% is the paper's headline rate (Insight 1). `N_max` = 8192 follows from a float check at N = 16,384 on 6 datasets × 3 seeds (`../quantization_experiments/results/taco_shard_check_analysis.txt`). Against one shard, shards of 8192 rows lose 0.002 of ROC-AUC (95% interval −0.007 to +0.004, not significant), shards of 4096 lose 0.011 (−0.019 to −0.001) and shards of 1024 lose 0.022, at r = 1% and 4% alike. The exports of T0 to T3 carry 4096 and are all of one shard, so the value changes none of them. Any other value changes no code. |
 | 4 | The compressor's K test rows are proven as a phase A chunk with two row axes, the K query rows against the n keys of `com_KVg_j`, batched over columns and heads, rather than as K batched queries. | A row of phase A costs 0.58 s of prover summed at N = 1024 and F = 30 (597 s for 1024 rows, `speed.md`, Table 8), a query in a batch of 8 costs 3.8 to 4.2 s (`m8.md`, Table 14). The per-query fixed costs do not amortise in a batch, the per-row work of phase A does. |
-| 5 | The same rectangular item attention serves as a cut of phase A by query rows: the attention of one column over a range of rows. | A shard of 4096 rows is 16 times the pairs of today's whole phase, and a column chunk about 16 times its 4 to 6 GB at N = 1024 (estimate, `offline.md`, Table 2). A cut by query rows bounds the memory, and costs no new relation once Decision 4 exists. |
-| 6 | The statistics of a query are those of shard 0, `com_S_0`. | TACO samples 3,000 rows at random when there are several shards. A random sample needs a public seed and a proven selection; shard 0 is a deterministic sample of more rows when `N_max` ≥ 3,000, and reuses the preprocessing proof of M9 unchanged. With one shard it is TACO's own choice. T0 measures it against the sample; if it loses, the fallback is the statistics of all N rows, summed over the shards, which is one-time work and leaves the query as it is. One field differs: the target of a query is 0 (T0, Decision 4), not the ⌈Σy/n⌉ of shard 0 that its test rows carry, so the query reads a statistics commitment `com_Sq` equal to `com_S_0` with that field set to 0 (T1 review; settled at T2, proven at T4). |
-| 7 | Each shard is preprocessed on its own, with the M9 proof unchanged. | Within a shard, the compressor normalises over its own rows, which is what the statistics of M9 compute, and N ≤ 4096 then holds per shard. |
+| 5 | The same rectangular item attention serves as a cut of phase A by query rows: the attention of one column over a range of rows. | A shard of 4096 rows is 16 times the pairs of today's whole phase, and a column chunk about 16 times its 4 to 6 GB at N = 1024 (estimate, `offline.md`, Table 2). A cut by query rows bounds the memory, and costs no new relation once Decision 4 exists. Not implemented (Section 7). |
+| 6 | The statistics of a query are those of shard 0, `com_S_0`. | TACO samples 3,000 rows at random when there are several shards. A random sample needs a public seed and a proven selection; shard 0 is a deterministic sample of more rows when `N_max` ≥ 3,000, and reuses the preprocessing proof of M9 unchanged. With one shard it is TACO's own choice. T0 measures it against the sample; if it loses, the fallback is the statistics of all N rows, summed over the shards, which is one-time work and leaves the query as it is. One field differs: the target of a query is 0 (T0, Decision 4), not the ⌈Σy/n⌉ of shard 0 that its test rows carry, so the query reads a statistics commitment `com_Sq` equal to `com_S_0` with that field set to 0 (T1 review; settled at T2). Its derivation from `com_S_0` is not proven: the queries still commit `com_Sq` from the export (Section 7). |
+| 7 | Each shard is preprocessed on its own, with the M9 proof unchanged. | Within a shard, the compressor normalises over its own rows, which is what the statistics of M9 compute. The bound N ≤ 4096 of M9 then applies per shard, and `N_max` = 8192 exceeds it (Section 7). |
 | 8 | Phase A of the compressor computes the keys and values of every column at its last block and commits them; its test rows run the whole last block on every column and stop before the head. | TACO reads every column of the last layer (`emit_context`, `test_all_slots`). Today's last block keeps the target column only. |
 | 9 | Phase A of the predictor reuses the chunk graph with a block 0 which reads the stream from a boundary instead of the embedding, its first chunk proving the MLP. One chunk for `K_tot` ≤ 256, cut by blocks above. | The context rows have no embedding. At `K_tot` ≤ 256 the phase is of at most 7 · 10⁷ pairs and a cut only adds fixed costs; at `K_tot` ≈ 1,000 it is as large as today's whole phase at N = 1024. |
 | 10 | The integer semantics is v2 (`semantics.md`, addendum) with the formats of TabPFN v2, every clamp calibrated again on both networks and the MLP under O3. The compressed context crosses into the predictor in the format of the residual stream. | The context rows are a residual stream, so the format exists and the relations of the predictor's block 0 apply unchanged. The calibration does not transfer, since the weights differ. |
@@ -183,19 +189,23 @@ every query 1.5 to 1.6 times slower, with the same ratios. The one-time phase is
 prover summed over its chunks, `A(n) = 597 s · (0.3 · n/1024 + 0.7 · (n/1024)²)`, the
 597 s of `speed.md`, Table 8, split as the measured attention share of `m8.md`, Table 9
 (up to 70% at N = 1024). TACO's phase is `s · 1.01 · A(n) + A(K_tot)`, plus about 30 s
-of fixed costs for the MLP and the predictor's chunks (estimate). The one-time phase
-is not measured before T4, and both models are extrapolations beyond N = 4096.
+of fixed costs for the MLP and the predictor's chunks (estimate). Both models are
+extrapolations beyond N = 4096. The one-time phase is measured at N = 1024 only, where
+it is cheaper than the model says: T3 proved it in 736.5 s of prover summed against
+814.8 s for TabPFN v2 in the same job on PhishingWebsites, i.e. 10% less rather than
+6% more (`t3.md`, Table 3). The gain comes from the narrower checks of the softmax.
 
 **Table 2: a query and the one-time phase, today and under TACO at r = 1% and
-`N_max` = 4096, F = 30. The queries at N ≤ 4096 are measured (`t2.md`, Section 8),
-the rest are estimates.**
+`N_max` = 8192, F = 30. The queries at N ≤ 4096 are measured (`t2.md`, Section 8),
+the rest are estimates. The rows past N = 4096 need several shards, which the port
+leaves out (Section 7).**
 
 | N | Shards | `K_tot` | Query, today | Query, TACO | Query speedup | One-time phase, today | One-time phase, TACO |
 |---|---|---|---|---|---|---|---|
 | 1,024 | 1 | 11 | 4.10 s | 2.76 s | 1.49 | 597 s | 635 s (+6%) |
 | 4,096 | 1 | 41 | 7.72 s | 2.92 s | 2.64 | 2.1 h | 2.1 h (+2%) |
-| 16,384 | 4 | 164 | 22 s (not runnable) | 3.1 s | 7.2 | 30 h (not runnable) | 8.3 h |
-| 65,536 | 16 | 656 | 80 s (not runnable) | 3.7 s | 22 | 480 h (not runnable) | 33 h |
+| 16,384 | 2 | 164 | 22 s (not runnable) | 3.1 s | 7.2 | 30 h (not runnable) | 15.8 h |
+| 65,536 | 8 | 656 | 80 s (not runnable) | 3.7 s | 22 | 480 h (not runnable) | 63 h |
 
 We observe that a query stays near its fixed cost of 2.9 s at every N, so the gain
 grows with N: a factor of 1.49 at N = 1024, where the fixed cost is already 70% of
@@ -214,8 +224,10 @@ the subject of the streamlining, not of this plan.
 
 The shards are independent, so the one-time phase parallelises over them as over the
 chunks of one shard, whose 12 block chunks at N = 1024 run in 87 s on two nodes
-(`speed.md`, Table 8). Memory per chunk, not time, bounds a shard of 4096 rows, which
-is what Decision 5 handles.
+(`speed.md`, Table 8). Shards of 8192 rows cost twice the one-time phase of shards of
+4096 (15.8 h against 8.3 h at N = 16,384, estimate), which buys about 0.009 of ROC-AUC
+(Decision 3). Memory per chunk, not time, bounds a shard of more than 4096 rows, which
+is what Decision 5 would handle.
 
 ## 6. What changes, by repository
 
@@ -254,6 +266,10 @@ one-time phase:
    exports, and `prove-offline --shard j` proves one shard, as `--chunk` proves one
    chunk.
 
+T0 to T3 implemented these items for one shard. The cut by query rows of item 5, the
+statement over several shards of item 6 and `prove-offline --shard` of item 7 are not
+implemented (Section 7).
+
 The streamlining of `streamline.md` is at its Phase 1, and its Phases 2 and 3 rewrite
 `tabpfn`, which items 3 to 6 extend. T0 touches no Rust and starts now. The Rust
 milestones start once Phase 3 of the streamlining is merged, so that TACO is written
@@ -263,9 +279,10 @@ once against the refactored `tabpfn`.
 
 Each milestone ends with a note in `docs/` and the commit, as in `plan.md`. The test
 budget of `plan.md`, Section 0 stands: `cargo test` under 3 minutes, the large tests
-`#[ignore]`d. The fidelity runs and the measurements are on Rorqual.
+`#[ignore]`d. The fidelity runs and the measurements are on Rorqual. The four
+milestones are done, and the port ends with T3.
 
-1. **T0, integer TACO (Python).** Items 1 to 4 of the Python side. The float pipeline
+1. **T0, integer TACO (Python).** Done (`t0.md`). Items 1 to 4 of the Python side. The float pipeline
    is first checked to give `TACOClassifier`'s predictions on three datasets; then the
    v2 semantics on g, the MLP and f, calibrated on the calibration datasets of
    `summary.md` under O3, its fidelity against float TACO on the 216 runs and on
@@ -274,33 +291,36 @@ budget of `plan.md`, Section 0 stands: `cargo test` under 3 minutes, the large t
    *Acceptance:* agreement with float TACO at the level of `semantics.md`, Table 5
    (99.96% for TabPFN v2), or an explanation of the gap, and the widths of every site
    within the field and within O3. *Stop for review* if the agreement is below 99.9%;
-2. **T1, the integer model in Rust.** Item 1 of the Rust side. *Acceptance:* `Z`, each
+2. **T1, the integer model in Rust.** Done (`t1.md`). Item 1 of the Rust side. *Acceptance:* `Z`, each
    cache and the logits bit for bit against the export on the small case and on the
    runs of T0;
-3. **T2, setup and queries.** Items 2, 3 and 7 for queries: queries against the
+3. **T2, setup and queries.** Done (`t2.md`). Items 2, 3 and 7 for queries: queries against the
    exported `com_KV`, as M5 did before M6 proved the cache. *Acceptance:* the queries
    of the TACO runs verified, every advice class mutated as in `tabpfn.md`, the
    counts test of O2 in `cargo test`, and O1 measured on a Rorqual node for a query
    and a batch of 8 at every exported run, against today's query of the same run in
    the same job. This milestone delivers the online gain, and every later one keeps
    it;
-4. **T3, one shard.** Items 4 to 6 for a single shard: the compressor's phase A with
+4. **T3, one shard.** Done (`t3.md`). Items 4 to 6 for a single shard: the compressor's phase A with
    its last block on every column, its test rows, the MLP and the predictor's phase
    A. *Acceptance:* the TACO run at N = 1024 proven and verified chunk by chunk, the
    `com_KV` it outputs equal to the export's and accepted by the queries of T2, and
    the binding tests of `offline.md` extended: a test row copied from another row, a
    wrong K, a forged `Z` at its producer, a chunk of the compressor replayed in the
-   predictor and the columns of the compressor's last block pinned;
-5. **T4, shards and the one-time phase on a node.** Several shards, `com_S_0` for the
-   queries, the cut by query rows and the statement over shards. *Acceptance:* a run
-   of 4 shards proven and verified, a shard reordered or dropped rejected, and on
-   Rorqual the one-time phase measured at N = 1024, 4096 and 16,384, with O1
-   measured again on queries against the proven `com_KV`;
-6. **T5, the write-up.** The TACO results beside `final.md`, whose table of queries
-   gives TACO and TabPFN v2 side by side, both without zero-knowledge.
+   predictor and the columns of the compressor's last block pinned.
 
-T2 comes before T3 on purpose. It delivers the faster query with no new relation, and
-it fixes the measurement which every later milestone must keep.
+T2 came before T3 on purpose. It delivered the faster query with no new relation, and
+fixed the measurement which T3 kept.
+
+*What the port leaves out.* No milestone follows T3. The port proves runs of one
+shard, i.e. N ≤ `N_max` and N ≤ 4096, the bound of M9. It leaves out several shards,
+with the preprocessing of a slice of `com_R` and a predictor reading several
+`com_Z_j`; the proof of `com_Sq` from `com_S_0`, so that the queries still commit
+`com_Sq` from the export; the cut by query rows of Decision 5, which a shard of more
+than 4096 rows needs; and a measurement of the one-time phase past N = 1024. `t3.md`,
+Section 6 gives the details of each. We first optimise the code. A one-time phase
+cheaper per row makes larger single shards affordable, which may lessen the need for
+sharding, so that we do not build it now.
 
 ## 8. Risks
 
@@ -324,11 +344,12 @@ but it must be stated wherever the statement is.
 
 *The extrapolations of Table 2.* The query model is fitted on today's queries at
 N = 1024 and 4096 (T2), and is linear in N past 4096, where today's system does not
-run. The one-time phase is not measured before T4. O1 does not depend on either
-model, only on the comparison in one job.
+run. The one-time phase is measured at N = 1024 only (T3). O1 does not depend on
+either model, only on the comparison in one job.
 
-*The memory of a shard of 4096 rows.* The cut by query rows of Decision 5 is new code
-in the one-time phase. Until it lands, `N_max` = 1024 runs on today's cuts, at a
-one-time phase about three times cheaper per row, and a query at N = 16,384 is of
-3.1 s either way (`K_tot` of 176 against 164, estimate). The query gains either
-way.
+*The memory of a large shard.* A shard of more than 4096 rows needs the cut by query
+rows of Decision 5, which the port does not implement. Until it exists, the one-time
+phase proves one shard of at most 4096 rows. Larger training sets need either several
+shards or that cut, and the optimisations which come first decide which (Section 7).
+The query gains either way, since `K_tot` hardly depends on `N_max` (164 against 176
+at N = 16,384 for shards of 8192 and 1024).
