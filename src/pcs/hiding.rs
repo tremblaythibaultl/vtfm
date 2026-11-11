@@ -316,7 +316,7 @@ impl ZkWhirPcs {
     }
 
     fn config<T: Transcript<F, EF>>(&self, nv: usize) -> Result<ZkWhirConfig<EF, F, T>> {
-        ZkWhirConfig::new(nv, self.params.protocol(), self.zk.clone())
+        ZkWhirConfig::new(nv, self.params.protocol(nv), self.zk.clone())
             .map_err(|e| PcsError::Commit(format!("hiding WHIR at 2^{nv}: {e}")))
     }
 

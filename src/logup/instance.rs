@@ -32,8 +32,6 @@
 //! the instance, so the caller must observe the commitments to the looked-up
 //! columns and to the multiplicities before it calls the prover or the verifier.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field, PrimeCharacteristicRing, PrimeField64};
 use rayon::prelude::*;
@@ -400,41 +398,65 @@ pub fn multiplicities<F: PrimeField64>(
     columns: &[Vec<&Tensor<F>>],
 ) -> Result<Vec<F>> {
     check_witness(shape, table, columns)?;
-    let counts: Vec<AtomicU64> = (0..shape.table.padded_size())
-        .map(|_| AtomicU64::new(0))
-        .collect();
+    let rows = shape.table.padded_size();
+    let mut counts = vec![0u64; rows];
     for (l, cols) in shape.lookups.iter().zip(columns) {
         let mask = l.layout.mask_table::<F>();
-        mask.par_iter()
-            .enumerate()
-            .with_min_len(1 << 12)
-            .try_for_each_init(
-                || vec![F::ZERO; l.columns.len()],
-                |tuple, (x, &real)| {
-                    if real.is_zero() {
-                        return Ok(());
-                    }
-                    for ((v, t), &(_, c)) in tuple.iter_mut().zip(cols).zip(&l.columns) {
-                        *v = t.evals()[x] * c;
-                    }
-                    match table.row_of(tuple) {
-                        Some(j) => {
-                            counts[j].fetch_add(1, Ordering::Relaxed);
-                            Ok(())
-                        }
-                        None => Err(LogupError::Outside(format!(
+        // The rows of the positions `base..base + m.len()`, each given to `bump`.
+        let count = |base: usize, m: &[F], bump: &mut dyn FnMut(usize)| -> Result<()> {
+            let mut tuple = vec![F::ZERO; l.columns.len()];
+            for (i, &real) in m.iter().enumerate() {
+                if real.is_zero() {
+                    continue;
+                }
+                let x = base + i;
+                for ((v, t), &(_, c)) in tuple.iter_mut().zip(cols).zip(&l.columns) {
+                    *v = t.evals()[x] * c;
+                }
+                match table.row_of(&tuple) {
+                    Some(j) => bump(j),
+                    None => {
+                        return Err(LogupError::Outside(format!(
                             "{} at position {x}: {tuple:?} is not a row of {}",
                             l.site,
                             shape.table.name()
-                        ))),
+                        )));
                     }
-                },
-            )?;
+                }
+            }
+            Ok(())
+        };
+        // One histogram per task rather than counters shared by the threads, which
+        // contend on the few cache lines of a small table; a task holds at least as
+        // many positions as the table has rows, so that its histogram is amortised,
+        // and fewer than 2^32, which its counters hold. A site too small for two
+        // tasks counts into the total directly.
+        let tasks = (mask.len() / rows.max(1 << 12))
+            .clamp(1, rayon::current_num_threads().max(1))
+            .max(mask.len().div_ceil(1 << 31));
+        if tasks == 1 {
+            count(0, &mask, &mut |j| counts[j] += 1)?;
+            continue;
+        }
+        let size = mask.len().div_ceil(tasks);
+        let partial: Vec<Vec<u32>> = mask
+            .par_chunks(size)
+            .enumerate()
+            .map(|(c, m)| {
+                let mut local = vec![0u32; rows];
+                count(c * size, m, &mut |j| local[j] += 1)?;
+                Ok(local)
+            })
+            .collect::<Result<_>>()?;
+        for local in partial {
+            counts
+                .par_iter_mut()
+                .zip(local.par_iter())
+                .with_min_len(1 << 14)
+                .for_each(|(a, &b)| *a += u64::from(b));
+        }
     }
-    Ok(counts
-        .into_iter()
-        .map(|c| F::from_u64(c.into_inner()))
-        .collect())
+    Ok(counts.into_iter().map(F::from_u64).collect())
 }
 
 /// `[c_0, β c_1, β² c_2, …]`: the coefficients of a compressed tuple.
@@ -450,33 +472,35 @@ fn coefficients<F: Field, EF: ExtensionField<F>>(scales: &[F], beta: EF) -> Vec<
         .collect()
 }
 
-/// The leaves of a site: the mask over `α − s`.
-fn site_leaves<F: Field, EF: ExtensionField<F>>(
+/// The leaves of a site, the mask over `α − s`, written to its slices of a stack.
+fn fill_site_leaves<F: Field, EF: ExtensionField<F>>(
     shape: &LookupShape<F>,
     columns: &[&Tensor<F>],
     alpha: EF,
     beta: EF,
-) -> (Vec<EF>, Vec<EF>) {
+    p: &mut [EF],
+    q: &mut [EF],
+) {
     let scales: Vec<F> = shape.columns.iter().map(|&(_, c)| c).collect();
     let coeffs = coefficients(&scales, beta);
-    let p = shape
-        .layout
-        .mask_table::<F>()
-        .into_par_iter()
-        .map(EF::from)
-        .collect();
-    let q = (0..shape.layout.len())
-        .into_par_iter()
-        .map(|x| {
+    let mask = shape.layout.mask_table::<F>();
+    assert_eq!(p.len(), mask.len());
+    assert_eq!(q.len(), mask.len());
+    p.par_iter_mut()
+        .zip(mask.par_iter())
+        .with_min_len(1 << 12)
+        .for_each(|(o, &m)| *o = EF::from(m));
+    q.par_iter_mut()
+        .enumerate()
+        .with_min_len(1 << 12)
+        .for_each(|(x, o)| {
             let s: EF = columns
                 .iter()
                 .zip(&coeffs)
                 .map(|(t, &c)| c * t.evals()[x])
                 .sum();
-            alpha - s
-        })
-        .collect();
-    (p, q)
+            *o = alpha - s;
+        });
 }
 
 /// The leaves of the table: the multiplicities over `α − t`.
@@ -622,11 +646,23 @@ where
     for (k, stack) in stacks.iter().enumerate() {
         let mut p = vec![EF::ZERO; 1 << stack.vars];
         let mut q = vec![EF::ONE; 1 << stack.vars];
-        for m in &stack.sites {
-            let (sp, sq) = site_leaves(&shape.lookups[m.site], &columns[m.site], alpha, beta);
-            let start = m.selector << m.vars;
-            p[start..start + sp.len()].copy_from_slice(&sp);
-            q[start..start + sq.len()].copy_from_slice(&sq);
+        // The sites of a stack are disjoint slices in increasing order: each fills
+        // its own, side by side.
+        {
+            let (mut rest_p, mut rest_q, mut at) = (&mut p[..], &mut q[..], 0usize);
+            let mut slices = Vec::with_capacity(stack.sites.len());
+            for m in &stack.sites {
+                let (start, len) = (m.selector << m.vars, 1usize << m.vars);
+                let (_, tail) = rest_p.split_at_mut(start - at);
+                let (sp, tail_p) = tail.split_at_mut(len);
+                let (_, tail) = rest_q.split_at_mut(start - at);
+                let (sq, tail_q) = tail.split_at_mut(len);
+                slices.push((m.site, sp, sq));
+                (rest_p, rest_q, at) = (tail_p, tail_q, start + len);
+            }
+            slices.into_par_iter().for_each(|(site, sp, sq)| {
+                fill_site_leaves(&shape.lookups[site], &columns[site], alpha, beta, sp, sq)
+            });
         }
         #[cfg(test)]
         tamper(k, alpha, &mut p, &mut q);
@@ -636,9 +672,17 @@ where
         let fs = shape.stack_shape(k, stack);
         let (proof, leaves) = fraction::prove(&fs, &tree, &fs.root_claims(p, q), t)?;
         drop(tree);
-        for m in &stack.sites {
-            let (_, point) = m.split::<F, EF>(&leaves[1].point);
-            let v: Vec<EF> = columns[m.site].iter().map(|c| c.eval(&point)).collect();
+        // The columns of the sites at their points, side by side; sent in order.
+        let at_leaves: Vec<(Vec<EF>, Vec<EF>)> = stack
+            .sites
+            .par_iter()
+            .map(|m| {
+                let (_, point) = m.split::<F, EF>(&leaves[1].point);
+                let v = columns[m.site].iter().map(|c| c.eval(&point)).collect();
+                (point, v)
+            })
+            .collect();
+        for (m, (point, v)) in stack.sites.iter().zip(at_leaves) {
             t.send_exts(&v);
             lookups[m.site] = shape.lookups[m.site]
                 .columns

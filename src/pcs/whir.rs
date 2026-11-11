@@ -51,9 +51,10 @@ use p3_whir::{
 
 use super::{Member, Opened, Pcs, PcsError, Result, StackSlot, Stacks};
 use crate::hash::{LeafHash, NodeHash};
-use crate::poly::{EF, F, Layout, Tensor, log2_ceil};
+use crate::poly::{EF, F, Layout, Tensor, log2_ceil, restrict_vars};
 use crate::sumcheck::batch::BatchProof;
 use crate::sumcheck::{Claim, ProofTranscript, Transcript};
+use rayon::prelude::*;
 
 type Packed = <F as Field>::Packing;
 pub(super) type Mmcs = MerkleTreeMmcs<Packed, Packed, LeafHash, NodeHash, 2, 4>;
@@ -76,6 +77,11 @@ pub struct WhirParams {
     /// The largest stack of one commitment, in variables: a larger group is split
     /// into several, each with its root and its proof.
     pub max_stack: usize,
+    /// By how much `log2` of the inverse rate grows at each round after the first
+    /// code, at most `folding − 1`, the default, at which the domain halves per
+    /// round; a smaller step shrinks the domain of the later rounds faster, for more
+    /// queries on them.
+    pub rate_step: usize,
 }
 
 impl Default for WhirParams {
@@ -87,16 +93,30 @@ impl Default for WhirParams {
             folding: 4,
             pow_bits: 16,
             max_stack: MAX_STACK,
+            rate_step: 3,
         }
     }
 }
 
 impl WhirParams {
-    pub(super) fn protocol(&self) -> ProtocolParameters {
+    /// The protocol on a stack of `2^num_variables`.
+    pub(super) fn protocol(&self, num_variables: usize) -> ProtocolParameters {
+        let folding_factor = FoldingFactor::Constant(self.folding);
+        // The default step leaves the rates to `p3-whir`, as before the step existed.
+        let round_log_inv_rates = if self.rate_step + 1 == self.folding {
+            vec![]
+        } else {
+            let rounds = folding_factor
+                .compute_folding_schedule(num_variables)
+                .map_or(0, |s| s.len().saturating_sub(1));
+            (1..=rounds)
+                .map(|i| self.starting_log_inv_rate + self.rate_step * i)
+                .collect()
+        };
         ProtocolParameters {
             starting_log_inv_rate: self.starting_log_inv_rate,
-            round_log_inv_rates: vec![],
-            folding_factor: FoldingFactor::Constant(self.folding),
+            round_log_inv_rates,
+            folding_factor,
             soundness_type: self.assumption,
             security_level: self.security_level,
             pow_bits: self.pow_bits,
@@ -106,8 +126,13 @@ impl WhirParams {
     /// The parameters and the hash of the trees and the transcript, which the
     /// statements bind.
     pub fn describe(&self) -> String {
+        let step = if self.rate_step + 1 == self.folding {
+            String::new()
+        } else {
+            format!(", rate step {}", self.rate_step)
+        };
         format!(
-            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}, {} bits of grinding, stacks of 2^{}, hash {}",
+            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}{step}, {} bits of grinding, stacks of 2^{}, hash {}",
             self.security_level,
             self.assumption,
             self.starting_log_inv_rate,
@@ -157,8 +182,9 @@ impl WhirPcs {
     }
 
     fn prover<T: Transcript<F, EF>>(&self, num_variables: usize) -> Result<Prover<T>> {
-        let config = WhirConfig::<EF, F, T>::new(num_variables, self.params.protocol())
-            .map_err(|e| PcsError::Commit(format!("WHIR at 2^{num_variables}: {e:?}")))?;
+        let config =
+            WhirConfig::<EF, F, T>::new(num_variables, self.params.protocol(num_variables))
+                .map_err(|e| PcsError::Commit(format!("WHIR at 2^{num_variables}: {e:?}")))?;
         Ok(Prover::<T>::new(config, self.dft.clone(), self.mmcs))
     }
 }
@@ -698,6 +724,16 @@ impl Pcs<F, EF> for WhirPcs {
     }
 }
 
+/// A table of `2^n` entries as a multilinear polynomial at a point of `n`
+/// coordinates, as `Tensor::eval` computes it, without a copy of the table.
+fn eval_slice(evals: &[F], point: &[EF]) -> EF {
+    let n = point.len();
+    debug_assert_eq!(evals.len(), 1 << n);
+    let top = n / 2;
+    let partial = restrict_vars(evals, n, 0..top, &point[..top]);
+    restrict_vars(&partial, n - top, 0..n - top, &point[top..])[0]
+}
+
 /// One stack's opening: its boxes' values, their batching and the opening of the
 /// stack at the batched claim.
 pub(super) type StackOpened<W> = (Vec<EF>, BatchProof<F, EF>, W);
@@ -730,24 +766,26 @@ where
     for (part, entries) in plan.order(&on) {
         let t0 = std::time::Instant::now();
         let stack = stacks[part];
-        let mut values = Vec::with_capacity(entries.len());
-        let mut on_stack = Vec::with_capacity(entries.len());
-        for &(slot, c) in &entries {
-            let point = plan.point(slot, claims[c].claim);
-            let s = &plan.slots[slot];
-            // The box's value: the stack on its slice, at its free variables.
-            let slice = &stack.evals()[s.selector << s.arity..(s.selector + 1) << s.arity];
-            let local = &point[point.len() - s.arity..];
-            let v = Tensor::new(
-                Layout::new(&[("box", 1 << s.arity)])
-                    .map_err(|e| PcsError::Commit(e.to_string()))?,
-                slice.to_vec(),
-            )
-            .map_err(|e| PcsError::Commit(e.to_string()))?
-            .eval(local);
-            values.push(v);
-            on_stack.push(Claim::new(STACK, point, v));
-        }
+        // The box's value: the stack on its slice, at its free variables. The boxes
+        // are evaluated side by side, each on its slice of the stack in place.
+        let points: Vec<Vec<EF>> = entries
+            .iter()
+            .map(|&(slot, c)| plan.point(slot, claims[c].claim))
+            .collect();
+        let values: Vec<EF> = entries
+            .par_iter()
+            .zip(points.par_iter())
+            .map(|(&(slot, _), point)| {
+                let s = &plan.slots[slot];
+                let slice = &stack.evals()[s.selector << s.arity..(s.selector + 1) << s.arity];
+                eval_slice(slice, &point[point.len() - s.arity..])
+            })
+            .collect();
+        let on_stack: Vec<Claim<EF>> = points
+            .into_iter()
+            .zip(&values)
+            .map(|(point, &v)| Claim::new(STACK, point, v))
+            .collect();
         t.observe_exts(&values);
         let t1 = std::time::Instant::now();
         let (batch, claim) = crate::sumcheck::batch::prove::<F, EF, T>(stack, STACK, &on_stack, t)
@@ -958,6 +996,59 @@ mod tests {
                 t0.elapsed(),
                 pcs.opening_bytes(&o)
             );
+        }
+    }
+
+    /// The step of the rates: the composed bound, and one opening of a stack of 2^22
+    /// at 8 claims, its time, its verifier and its size, three times each.
+    #[test]
+    #[ignore]
+    fn rate_step_cost() {
+        let mut rng = SmallRng::seed_from_u64(3);
+        let nv = 22;
+        let t = rand_tensor(&mut rng, &[("b", 8), ("x", 1 << (nv - 3))], true);
+        let m = [Member::new(t.layout().clone(), true)];
+        for (folding, step) in [(4, 3), (4, 2), (4, 1), (5, 4), (5, 2), (6, 5), (6, 2)] {
+            let pcs = WhirPcs::new(WhirParams {
+                folding,
+                rate_step: step,
+                ..WhirParams::default()
+            });
+            let t0 = std::time::Instant::now();
+            let (c, data) = pcs.commit(&[(&t, true)]).unwrap();
+            let commit = t0.elapsed();
+            let claims: Vec<Claim<EF>> = (0..8)
+                .map(|_| {
+                    let p: Vec<EF> = (0..nv).map(|_| rand_ext(&mut rng)).collect();
+                    Claim::new("x", p.clone(), t.eval(&p))
+                })
+                .collect();
+            let opened: Vec<Opened<'_, F, EF>> = claims
+                .iter()
+                .map(|claim| Opened {
+                    member: 0,
+                    claim,
+                    tensor: &t,
+                })
+                .collect();
+            let on: Vec<(usize, &Claim<EF>)> = claims.iter().map(|c| (0, c)).collect();
+            for _ in 0..3 {
+                let t0 = std::time::Instant::now();
+                let o = pcs
+                    .open(&data, &m, &opened, &mut new_transcript(b"r"))
+                    .unwrap();
+                let open = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                pcs.verify(&m, &c, &on, &o, &mut new_transcript(b"r"))
+                    .unwrap();
+                println!(
+                    "folding {folding} step {step}: composed 2^22 {:?} 2^24 {:?}; commit {commit:?} open {open:?} verify {:?} {} B",
+                    pcs.security(22, 1),
+                    pcs.security(24, 1),
+                    t0.elapsed(),
+                    pcs.opening_bytes(&o)
+                );
+            }
         }
     }
 

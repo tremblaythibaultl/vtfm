@@ -99,17 +99,53 @@ fn weights<F: Field, EF: ExtensionField<F>>(
         return weights;
     }
     let mut w = EF::zero_vec(1 << n);
-    for ((c, &l), &k) in claims.iter().zip(lambdas).zip(&prefixes) {
-        let slice = c.point[..k]
-            .iter()
-            .fold(0usize, |acc, &b| (acc << 1) | usize::from(b == EF::ONE));
-        let len = 1usize << (n - k);
-        let eq = eq_table(&c.point[k..]);
-        w[slice * len..(slice + 1) * len]
-            .par_iter_mut()
-            .zip(eq.par_iter())
-            .for_each(|(x, &e)| *x += l * e);
+    // The slice of every claim, `(start, length, claim)`. Aligned slices are nested
+    // or disjoint, so that, the widest first at each start, they fall into runs of
+    // slices within one widest slice; the runs are disjoint and filled side by side.
+    let mut spans: Vec<(usize, usize, usize)> = claims
+        .iter()
+        .zip(&prefixes)
+        .enumerate()
+        .map(|(j, (c, &k))| {
+            let slice = c.point[..k]
+                .iter()
+                .fold(0usize, |acc, &b| (acc << 1) | usize::from(b == EF::ONE));
+            let len = 1usize << (n - k);
+            (slice * len, len, j)
+        })
+        .collect();
+    spans.sort_by_key(|&(start, len, j)| (start, std::cmp::Reverse(len), j));
+    let mut runs: Vec<(&mut [EF], usize, Vec<usize>)> = Vec::new();
+    let (mut rest, mut at) = (&mut w[..], 0usize);
+    let mut i = 0;
+    while i < spans.len() {
+        let (start, len, _) = spans[i];
+        let mut members = Vec::new();
+        while i < spans.len() && spans[i].0 < start + len {
+            members.push(i);
+            i += 1;
+        }
+        let (_, tail) = rest.split_at_mut(start - at);
+        let (run, tail) = tail.split_at_mut(len);
+        runs.push((run, start, members));
+        (rest, at) = (tail, start + len);
     }
+    runs.into_par_iter().for_each(|(run, origin, members)| {
+        for m in members {
+            let (start, len, j) = spans[m];
+            let (l, k) = (lambdas[j], prefixes[j]);
+            let eq = eq_table(&claims[j].point[k..]);
+            let out = &mut run[start - origin..start - origin + len];
+            if len >= 1 << 14 {
+                out.par_iter_mut()
+                    .zip(eq.par_iter())
+                    .with_min_len(1 << 12)
+                    .for_each(|(x, &e)| *x += l * e);
+            } else {
+                out.iter_mut().zip(&eq).for_each(|(x, &e)| *x += l * e);
+            }
+        }
+    });
     Table::ext(w)
 }
 
