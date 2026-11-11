@@ -35,6 +35,8 @@ exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
     cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --csv chunks.csv   # --limb-bits 22 --policy reduced+wide26 by default
     cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --list
     cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --chunk 5,6
+    cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --prepare st   # the statement, once
+    cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --prepared st --chunk 3 --no-verify --out proofs
     cargo test --release --test offline -- --ignored # three cuts, N = 128, every mutation, binding
     cargo run --release -- prove-online --run cmc_s0_N128 --pcs trivial   # the trivial commitment
     cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --cache-openings 1,16

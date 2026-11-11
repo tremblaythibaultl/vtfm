@@ -659,9 +659,6 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    if witnesses.is_empty() {
-        return Err(GkrError::Graph("a proof of no witness".into()));
-    }
     let mut sheet = graph.counts.clone();
     let start = Instant::now();
     let values_of: Vec<Vec<Tensor<F>>> = witnesses
@@ -674,7 +671,72 @@ where
         "evaluate",
         &Cost::time(start.elapsed().as_secs_f64()),
     );
-    let mut timer = Timer { sheet: &mut sheet };
+    let values_of: Vec<&[Tensor<F>]> = values_of.iter().map(Vec::as_slice).collect();
+    let proof = prove_values(graph, pcs, &values_of, known, values, forge, t, &mut sheet)?;
+    Ok((proof, sheet))
+}
+
+/// `prove_with` on the values of every node of the graph, as `evaluate` gives them
+/// from a complete witness: the prover of a witness which the caller has evaluated
+/// already, e.g. when it completed it (`complete_values`), does not evaluate it again.
+/// The proof is that of `prove_with` on the committed tensors among the values.
+pub fn prove_evaluated<P, T>(
+    graph: &Graph,
+    pcs: &P,
+    node_values: &[Tensor<F>],
+    known: &[&Known<P>],
+    values: &[&str],
+    t: &mut T,
+) -> Result<(ProofOf<P>, CostSheet)>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
+    if node_values.len() != graph.nodes.len()
+        || node_values
+            .iter()
+            .zip(&graph.nodes)
+            .any(|(v, n)| v.layout() != &n.layout)
+    {
+        return Err(GkrError::Graph(
+            "the values are not those of the nodes of the graph".into(),
+        ));
+    }
+    let mut sheet = graph.counts.clone();
+    let proof = prove_values(
+        graph,
+        pcs,
+        &[node_values],
+        known,
+        values,
+        HONEST,
+        t,
+        &mut sheet,
+    )?;
+    Ok((proof, sheet))
+}
+
+/// The proof of `prove_bound` from the values of every node, per witness.
+#[allow(clippy::too_many_arguments)]
+fn prove_values<P, T>(
+    graph: &Graph,
+    pcs: &P,
+    values_of: &[&[Tensor<F>]],
+    known: &[&Known<P>],
+    values: &[&str],
+    forge: Forge<'_>,
+    t: &mut T,
+    sheet: &mut CostSheet,
+) -> Result<ProofOf<P>>
+where
+    P: Pcs<F, EF>,
+    T: Transcript<F, EF>,
+{
+    if values_of.is_empty() {
+        return Err(GkrError::Graph("a proof of no witness".into()));
+    }
+    let witnesses = values_of;
+    let mut timer = Timer { sheet };
 
     // 1. The statement and the commitments.
     let known_c: Vec<&Committed<P::Commitment>> = known.iter().map(|k| &k.committed).collect();
@@ -782,7 +844,7 @@ where
     let mut claims: Vec<Claims<'_>> = values_of.iter().map(|_| Claims::new(graph)).collect();
     prove_lookups(
         graph,
-        &values_of,
+        values_of,
         &mut claims,
         forge.shift,
         &mut proof.steps,
@@ -881,7 +943,7 @@ where
             false,
         );
     }
-    Ok((proof, sheet))
+    Ok(proof)
 }
 
 /// The members of the commitment to the advice of `k` witnesses: the advice nodes in
@@ -906,7 +968,7 @@ fn advice_members(graph: &Graph, advice: &[Id], k: usize) -> Vec<Member> {
 /// adds up. The claims go to each witness's manager.
 fn prove_lookups<T>(
     graph: &Graph,
-    values_of: &[Vec<Tensor<F>>],
+    values_of: &[&[Tensor<F>]],
     claims: &mut [Claims<'_>],
     shift: EF,
     steps: &mut Vec<Step>,

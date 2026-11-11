@@ -58,6 +58,9 @@ pub enum TabpfnError {
     /// the arithmetisation does not hold the honest values.
     #[error("witness: {0}")]
     Witness(String),
+    /// A statement written by `Offline::save` is not read back, or is another's.
+    #[error("prepared statement: {0}")]
+    Prepared(String),
 }
 
 pub type Result<T> = std::result::Result<T, TabpfnError>;

@@ -67,10 +67,15 @@ pub fn phase_a_pass(params: &Params, run: &Run, cut: Cut) -> Result<Pass> {
         }),
     };
     let mut trace = Capture::keeping(keep);
+    let start = std::time::Instant::now();
     let cache = {
         let mut ops = Ops::new(params, &mut trace)?;
-        phase_a(&mut ops, &run.train_features, &run.train_targets)?
+        let cache = phase_a(&mut ops, &run.train_features, &run.train_targets)?;
+        ops.times.add("total", start);
+        ops.times.print("pass");
+        cache
     };
+    crate::profile::stage("pass: the model");
     let exported = !run.cache_keys.is_empty();
     if exported && (cache.keys != run.cache_keys || cache.values != run.cache_values) {
         return Err(differs("the cache of phase A from the export's"));
@@ -105,22 +110,27 @@ pub fn phase_a_pass(params: &Params, run: &Run, cut: Cut) -> Result<Pass> {
             }
         }
     }
-    let mut boundaries = BTreeMap::new();
-    for (name, layout) in &layouts {
-        let t = ints
-            .remove(name)
-            .ok_or_else(|| TabpfnError::Witness(format!("no boundary {name}")))?;
-        let names: Vec<&str> = layout.axes().iter().map(|x| x.name.as_str()).collect();
-        let t = Tensor::<F>::from_int(&names, &t)?;
-        if t.layout() != layout {
-            return Err(TabpfnError::Witness(format!(
-                "the boundary {name} of {} for {}",
-                t.layout().describe(),
-                layout.describe()
-            )));
-        }
-        boundaries.insert(name.clone(), t);
-    }
+    let named: Vec<(&String, &crate::poly::Layout)> = layouts.iter().collect();
+    let boundaries: BTreeMap<String, Tensor<F>> = named
+        .par_iter()
+        .map(|&(name, layout)| {
+            let t = ints
+                .get(name)
+                .ok_or_else(|| TabpfnError::Witness(format!("no boundary {name}")))?;
+            let names: Vec<&str> = layout.axes().iter().map(|x| x.name.as_str()).collect();
+            let t = Tensor::<F>::from_int(&names, t)?;
+            if t.layout() != layout {
+                return Err(TabpfnError::Witness(format!(
+                    "the boundary {name} of {} for {}",
+                    t.layout().describe(),
+                    layout.describe()
+                )));
+            }
+            Ok((name.clone(), t))
+        })
+        .collect::<Result<_>>()?;
+    drop(ints);
+    crate::profile::stage("pass: the boundaries as tensors");
     Ok(Pass {
         cache,
         boundaries,
@@ -324,12 +334,12 @@ fn qkv_advice(
 /// the exponentials and the outputs, `(H, N, ·)` each.
 type Calls = (Vec<IntTensor>, Vec<IntTensor>, Vec<IntTensor>);
 
-fn item_calls(adv: &Advice, i: usize) -> Result<Calls> {
+fn item_calls(adv: &mut Advice, i: usize) -> Result<Calls> {
     let it = format!("block{i}.item.train");
     Ok((
-        adv.trace.all(&format!("{it}:scores"))?.to_vec(),
-        adv.trace.all(&format!("{it}:softmax"))?.to_vec(),
-        adv.trace.all(&format!("{it}:attend"))?.to_vec(),
+        adv.trace.take(&format!("{it}:scores"))?,
+        adv.trace.take(&format!("{it}:softmax"))?,
+        adv.trace.take(&format!("{it}:attend"))?,
     ))
 }
 
@@ -355,19 +365,28 @@ fn item_advice_heads(
             s,
         )?;
     }
-    for h in 0..a.H {
-        let pick =
-            |t: &[IntTensor]| -> Vec<IntTensor> { t.iter().map(|x| x.select(0, h)).collect() };
-        let values: Vec<IntTensor> = (0..c)
-            .map(|col| column_heads(v, col, a.H).select(0, h))
-            .collect();
+    // The scores, exponentials, values and outputs of each head, the heads gathered
+    // in parallel: each is a copy of a sixth of the pairs.
+    type Head = (IntTensor, IntTensor, Vec<IntTensor>, IntTensor);
+    let heads: Vec<Head> = (0..a.H)
+        .into_par_iter()
+        .map(|h| {
+            let pick =
+                |t: &[IntTensor]| -> Vec<IntTensor> { t.iter().map(|x| x.select(0, h)).collect() };
+            let values: Vec<IntTensor> = (0..c)
+                .map(|col| column_heads(v, col, a.H).select(0, h))
+                .collect();
+            (rows(&pick(scores)), rows(&pick(e)), values, rows(&pick(y)))
+        })
+        .collect();
+    for (h, (scores, e, values, y)) in heads.into_iter().enumerate() {
         adv.attention(
             &format!("{it}.h{h}"),
             &it,
-            &rows(&pick(scores)),
-            &rows(&pick(e)),
+            &scores,
+            &e,
             &values,
-            &rows(&pick(y)),
+            &y,
             ["column", "row", "key"],
             [c, n],
         )?;
@@ -470,6 +489,7 @@ pub fn chunk_witness(
     };
     let stream = |i: usize| boundary(boundaries, &stream_name(i));
     {
+        let began = std::time::Instant::now();
         let mut ops = Ops::new(params, &mut trace)?;
         let start = |ops: &mut Ops, i: usize| -> Result<IntTensor> {
             if i == 0 {
@@ -512,7 +532,10 @@ pub fn chunk_witness(
                 item_residual_and_mlp(&mut ops, &site, &x1, &attn)?;
             }
         }
+        ops.times.add("total", began);
+        ops.times.print("advice-model");
     }
+    crate::profile::stage("advice: the model on the chunk");
     let mut adv = Advice::new(params, policy, trace);
     let embeds = matches!(chunk, Chunk::All | Chunk::Block(0) | Chunk::Pre(0));
     if embeds {
@@ -568,7 +591,10 @@ pub fn chunk_witness(
         }
     }
 
+    crate::profile::stage("advice: derived from the trace");
     let mut w = adv.witness()?;
+    drop(adv);
+    crate::profile::stage("advice: as tensors");
     let mut setup = param_tensors(params)?;
     setup.extend(input_tensors(run)?);
     setup.insert("in.columns".into(), column_selection(params, dims)?);
@@ -579,5 +605,6 @@ pub fn chunk_witness(
         }
     }
     fill_committed(graph, &mut w, setup)?;
+    crate::profile::stage("advice: the inputs and parameters");
     Ok(w)
 }

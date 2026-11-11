@@ -22,6 +22,7 @@
 //! a block's keys or values as the slice at an index of `kv` and `block`, a claim on
 //! which is a claim on the cache at a point with Boolean coordinates on those axes.
 
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 use crate::hash::ByteHash;
@@ -239,9 +240,12 @@ impl<P: Pcs<F, EF>> Commitments<P> {
     /// One commitment per tensor, for tensors which proofs open apart, e.g. the
     /// boundaries of a cut, each read by one or two chunks.
     pub fn apart(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
-        let groups = tensors
-            .iter()
-            .map(|(n, t)| Known::commit(pcs, &[(n.as_str(), t)]).map_err(gkr_pcs))
+        // In parallel, in name order: the 726 boundaries of the cut by columns are
+        // small, and each alone leaves most threads idle.
+        let named: Vec<(&String, &Tensor<F>)> = tensors.iter().collect();
+        let groups = named
+            .par_iter()
+            .map(|&(n, t)| Known::commit(pcs, &[(n.as_str(), t)]).map_err(gkr_pcs))
             .collect::<Result<Vec<_>>>()?;
         Self::from_groups(label, groups)
     }

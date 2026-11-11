@@ -533,6 +533,86 @@ the queries of larger training sets `--limb-bits 20` or `22` is then the better
 choice. The one-time phase is the other way: limbs of 22 bits win from N = 256 on a
 node, while on the laptop at N = 128 a chunk is faster under limbs of 20.
 
+## 8. The one-time phase outside its prover
+
+A process of the one-time phase did more than prove its chunk. It ran the pass of
+phase A over the 12 blocks and committed every boundary of the cut for the digest of
+the statement, of which a block chunk opens 2 of 11 and a column chunk 4 of 726; its
+prover then evaluated again the graph which the completion of the witness had just
+evaluated. Under the cut by columns, which memory imposes past N = 4096 or so
+(estimate), a chunk of 3.7 s of prover took a process of 28 s.
+
+**Table 17: one process of 32 threads alone on a node, PhishingWebsites at N = 2048
+under the defaults of Section 7, before (job 26410132) and with the statement
+prepared (job 26417616), in seconds.**
+
+| Stage | Block 3, before | Column (3, 5), before | Block 3, prepared | Column (3, 5), prepared |
+|---|---|---|---|---|
+| the pass of phase A | 14.4 | 15.5 | | |
+| `com_KV` and the boundaries | 0.9 | 7.4 | | |
+| advice and completion | 18.3 | 0.8 | | |
+| prover | 73.6 | 3.7 | 63.8 | 3.3 |
+| the process | 109.7 | 28.4 | 76.6 | 5.2 |
+| peak (GB) | 125.3 | 40.1 | 104.7 | 11.1 |
+
+What changed, with every proof the same bytes (the chunk files of both binaries have
+the same SHA-256, with and without a prepared statement, and `verify-offline`
+accepts each phase below under the statement and the `com_KV` of Section 6):
+
+- `prove-offline --prepare DIR` runs the pass once and writes the statement, i.e.
+  every commitment and the digest, the cache and the values of the boundaries.
+  `prove-offline --prepared DIR --chunk …` reads it, commits again only what its
+  chunks open, and checks those commitments against the statement. A statement
+  serves any settings, and one prepared under other parameters or another training
+  set is refused;
+- the prover takes the values of the graph from the completion of the witness
+  (`gkr::complete_values`, `gkr::prove_evaluated`) instead of evaluating it again;
+- the multiplicities of a wide table, the masks, the limbs, the advice tensors and
+  the commitments of the boundaries are computed in parallel;
+- the matrix products of the model sum without overflow checks where the largest
+  magnitudes of their operands show that no partial sum can overflow (`fits` in
+  `model::ops`): the same integers, in 8.3 to 8.9 s of pass against 14.2 s;
+- `--no-verify` leaves the verification to `verify-offline`.
+
+We measure a phase by two numbers, both from the timers of `ZKTFM_PROFILE` and
+neither from the file system, whose writes took 3 to 80 s for the same proofs on the
+day of these runs: the compute, i.e. the pass, the commitments, the witness and the
+prover of every process times its threads, and the latency, from the start to the
+last proof in memory on the nodes named.
+
+**Table 18: the one-time phase of PhishingWebsites under the defaults of Section 7.
+The cut by blocks is 12 processes of 32 threads, two per node at N = 2048 and six at
+N = 1024; the cut by columns is `scripts/setup/column_node.sh`, per node 3 processes
+of 32 threads and 16 of 6 (jobs 25751764, 26405918, 26405919, 26417371, 26417372,
+26417569, 26417570; the prepared rows are the means of two runs, the others one
+run).**
+
+| N, nodes | Code | Cut | Compute (core-hours) | Of which prover | Latency (s) |
+|---|---|---|---|---|---|
+| 2048, 6 | `e57e53a`, its defaults | blocks | 25.1 | 18.6 | 278 |
+| | Section 7 | blocks | 11.0 | 7.4 | 115 |
+| | this section, a pass per process | blocks | 8.4 | 6.4 | 87 |
+| | this section, prepared | blocks | 8.0 | 6.4 | 88 |
+| | this section, prepared | columns | 8.1 | 5.9 | 44 |
+| 1024, 2 | Section 7 | blocks | 5.0 | 3.2 | 51 |
+| | this section, a pass per process | blocks | 4.0 | 2.8 | 41 |
+| | this section, prepared | blocks | 3.4 | 2.8 | 41 |
+| | this section, prepared | columns | 3.7 | 3.0 | 53.5 |
+
+We observe that under the cut by blocks the prepared statement saves compute and no
+latency: the pass is on the path of every process either way, and the gain there is
+the witness evaluated once and the faster pass. Its use is the cut by columns, whose
+199 chunks fill the 192 cores of a node where two block chunks use 64: the phase at
+N = 2048 is of 44 s on 6 nodes, 13 s of which prepare the statement on each node,
+for the compute of the cut by blocks. One block alone on a node takes 20 s, so that
+12 nodes would give about 33 s (estimate), near the floor of the statement and the
+longest chunk, the part of a block before its item attention, of 19 s. The price is
+in the proofs, 751.8 MB against 328.5 MB, and in the verifier, 13.4 s against 5.2 s.
+At N = 1024 the layout of `column_node.sh`, tuned for N = 2048, loses to the cut by
+blocks. Nothing here is measured past N = 2048, where the exports stop; a column
+chunk of 11 GB there would be of about 176 GB at N = 8192 (estimate, as N²), which
+that layout does not fit.
+
 ## Items 1 to 3 together
 
 **Table 8: mimalloc, Keccak-256 and the threads bound to their cores (job 25687341 and

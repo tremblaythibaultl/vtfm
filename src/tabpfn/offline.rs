@@ -20,7 +20,11 @@
 //! queries then trusts.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+use p3_field::PrimeField64;
+use rayon::prelude::*;
 
 use crate::hash::ByteHash;
 use p3_symmetric::CryptographicHasher;
@@ -31,8 +35,8 @@ use super::chunk_advice::{
 };
 use super::query::QueryDims;
 use super::setup::{
-    ComW, Commitments, cache_tensor, com_kv_committed, com_kv_digest, com_w_committed,
-    com_w_digest, com_w_parts, digest_of, members,
+    ComW, Commitments, cache_layout, cache_tensor, com_kv_committed, com_kv_digest,
+    com_w_committed, com_w_digest, com_w_parts, digest_of, members,
 };
 use super::{Result, Settings, TabpfnError};
 use crate::gkr::{
@@ -102,7 +106,12 @@ pub struct Offline<P: Pcs<F, EF>> {
     pub dims: QueryDims,
     pub cache: Tensor<F>,
     pub com_kv: Commitments<P>,
+    /// The boundaries with what the prover keeps to open them: every one after the
+    /// pass (`new`), those its chunks read after `keep_for` or `load`.
     pub boundaries: Commitments<P>,
+    /// The commitment to every boundary of the cut, by name, which the statement binds
+    /// and the verifier is given.
+    pub committed: BTreeMap<String, P::Commitment>,
     /// The values of the boundaries, which the chunks read.
     pub tensors: BTreeMap<String, Tensor<F>>,
     /// The digest of the statement, which begins every chunk's transcript.
@@ -128,11 +137,14 @@ impl<P: Pcs<F, EF>> Offline<P> {
         let pass = phase_a_pass(params, run, cut)?;
         let cache = cache_tensor(&pass.cache.keys, &pass.cache.values, dims.columns())?;
         let pass_time = start.elapsed();
+        crate::profile::stage("pass: the cache as a tensor");
         let start = Instant::now();
         let com_kv = super::setup::commit_cache(pcs, cache.clone())?;
         crate::profile!("setup com_kv s={:.6}", start.elapsed().as_secs_f64());
+        crate::profile::stage("com_KV");
         let b0 = Instant::now();
         let boundaries = Commitments::apart(pcs, "boundaries", &pass.boundaries)?;
+        crate::profile::stage("the boundaries committed");
         crate::profile!(
             "setup boundaries count={} entries={} s={:.6}",
             pass.boundaries.len(),
@@ -154,6 +166,7 @@ impl<P: Pcs<F, EF>> Offline<P> {
             dims,
             cache,
             com_kv,
+            committed: boundaries.by_name(),
             boundaries,
             tensors: pass.boundaries,
             statement,
@@ -175,6 +188,7 @@ impl<P: Pcs<F, EF>> Offline<P> {
     ) -> Result<()> {
         self.com_kv = super::setup::commit_cache(pcs, self.cache.clone())?;
         self.boundaries = Commitments::apart(pcs, "boundaries", &self.tensors)?;
+        self.committed = self.boundaries.by_name();
         self.statement = statement_digest(
             &com_w.digest,
             &com_x.digest,
@@ -190,20 +204,226 @@ impl<P: Pcs<F, EF>> Offline<P> {
         OfflineProof {
             cut: self.cut,
             com_kv: self.com_kv.commitment().clone(),
-            boundaries: self.boundaries.by_name(),
+            boundaries: self.committed.clone(),
             chunks,
         }
     }
 
     pub fn hex_statement(&self) -> String {
-        self.statement.iter().map(|b| format!("{b:02x}")).collect()
+        hex(&self.statement)
     }
 
-    /// Drop the values of the boundaries which none of `chunks` reads.
+    /// Drop the values of the boundaries which none of `graphs` reads, and what the
+    /// prover keeps to open them; their commitments stay in the statement.
     pub fn keep_for(&mut self, graphs: &[&Graph]) {
-        self.tensors
-            .retain(|name, _| graphs.iter().any(|g| g.id(name).is_some()));
+        let read = |name: &str| graphs.iter().any(|g| g.id(name).is_some());
+        self.tensors.retain(|name, _| read(name));
+        self.boundaries
+            .groups
+            .retain(|k| k.committed.names().any(read));
     }
+
+    /// Write what the provers of the chunks share to `dir`, so that the pass of phase A
+    /// and the commitments are made once for all of them: the statement, i.e. the
+    /// digests of `com_W` and `com_X`, the commitments to the cache and to every
+    /// boundary and the digest which binds them (`statement.json`, written last), and
+    /// the values of the cache and of the boundaries, one file each. `load` reads it.
+    pub fn save(&self, dir: &Path, com_w: &Commitments<P>, com_x: &Commitments<P>) -> Result<()>
+    where
+        P::Commitment: serde::Serialize,
+    {
+        if self.tensors.len() != self.committed.len() {
+            return Err(TabpfnError::Prepared(
+                "the values of some boundaries were dropped".into(),
+            ));
+        }
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+        let mut files: Vec<(String, &Tensor<F>)> = vec![(CACHE_FILE.to_string(), &self.cache)];
+        files.extend(self.tensors.iter().map(|(n, t)| (tensor_file(n), t)));
+        files
+            .par_iter()
+            .try_for_each(|(file, t)| write_tensor(&dir.join(file), t))?;
+        let prepared = Prepared {
+            cut: self.cut,
+            n: self.dims.n,
+            g: self.dims.g,
+            com_w: hex(&com_w.digest),
+            com_x: hex(&com_x.digest),
+            com_kv: self.com_kv.commitment(),
+            boundaries: &self.committed,
+            statement: self.hex_statement(),
+            cache_checked: self.cache_checked,
+        };
+        let path = dir.join(STATEMENT_FILE);
+        let text = serde_json::to_vec(&prepared)
+            .map_err(|e| TabpfnError::Prepared(format!("{}: {e}", path.display())))?;
+        std::fs::write(&path, text).map_err(|e| io(&path, e))
+    }
+
+    /// What `save` wrote to `dir`, for a prover of the chunks of `graphs` alone: the
+    /// statement, which must be that of `com_W`, `com_X`, the sizes of the run and the
+    /// cut, its digest recomputed from the commitments; the cache; and the boundaries
+    /// which the graphs read. The cache and those boundaries are committed again, to
+    /// open them, and the commitments, which are deterministic, must be the
+    /// statement's. Nothing of the pass of phase A is run.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load(
+        pcs: &P,
+        params: &Params,
+        com_w: &Commitments<P>,
+        com_x: &Commitments<P>,
+        run: &Run,
+        cut: Cut,
+        dir: &Path,
+        graphs: &[&Graph],
+    ) -> Result<Self>
+    where
+        P::Commitment: serde::Serialize + serde::de::DeserializeOwned + PartialEq,
+    {
+        let start = Instant::now();
+        let other = |what: &str| TabpfnError::Prepared(format!("{}: {what}", dir.display()));
+        let path = dir.join(STATEMENT_FILE);
+        let text = std::fs::read(&path).map_err(|e| io(&path, e))?;
+        let prepared: Prepared<P::Commitment, BTreeMap<String, P::Commitment>> =
+            serde_json::from_slice(&text)
+                .map_err(|e| TabpfnError::Prepared(format!("{}: {e}", path.display())))?;
+        let dims = train_dims(run);
+        if prepared.cut != cut || prepared.n != dims.n || prepared.g != dims.g {
+            return Err(other("another cut or another training set"));
+        }
+        if prepared.com_w != hex(&com_w.digest) || prepared.com_x != hex(&com_x.digest) {
+            return Err(other("another com_W or com_X"));
+        }
+        let layouts = boundary_layouts(params, dims, cut)?;
+        let boundaries_digest = digest_of(
+            "boundaries",
+            &boundary_groups(&layouts, &prepared.boundaries)?,
+        )?;
+        let cache = read_tensor(
+            &dir.join(CACHE_FILE),
+            cache_layout(params, dims.n, dims.columns())?,
+        )?;
+        let com_kv = super::setup::commit_cache(pcs, cache.clone())?;
+        if com_kv.commitment() != &prepared.com_kv {
+            return Err(other("the cache is not the one committed"));
+        }
+        let statement = statement_digest(
+            &com_w.digest,
+            &com_x.digest,
+            &com_kv.digest,
+            cut,
+            &boundaries_digest,
+        );
+        if hex(&statement) != prepared.statement {
+            return Err(other("the digest is not that of the commitments"));
+        }
+        crate::profile::stage("prepared: the statement and com_KV");
+        let read: Vec<(&String, &Layout)> = layouts
+            .iter()
+            .filter(|(n, _)| graphs.iter().any(|g| g.id(n).is_some()))
+            .collect();
+        let tensors: BTreeMap<String, Tensor<F>> = read
+            .par_iter()
+            .map(|&(n, l)| {
+                Ok((
+                    n.clone(),
+                    read_tensor(&dir.join(tensor_file(n)), l.clone())?,
+                ))
+            })
+            .collect::<Result<_>>()?;
+        crate::profile::stage("prepared: the boundaries read");
+        let mut boundaries = Commitments::apart(pcs, "boundaries", &tensors)?;
+        boundaries.digest = boundaries_digest;
+        if boundaries
+            .by_name()
+            .iter()
+            .any(|(n, c)| prepared.boundaries.get(n) != Some(c))
+        {
+            return Err(other("a boundary is not the one committed"));
+        }
+        crate::profile::stage("prepared: the boundaries committed");
+        Ok(Self {
+            cut,
+            dims,
+            cache,
+            com_kv,
+            boundaries,
+            committed: prepared.boundaries,
+            tensors,
+            statement,
+            cache_checked: prepared.cache_checked,
+            pass: Duration::ZERO,
+            commit: start.elapsed(),
+        })
+    }
+}
+
+const STATEMENT_FILE: &str = "statement.json";
+const CACHE_FILE: &str = "cache.bin";
+
+/// The statement of a cut as `Offline::save` writes it; the values are in files
+/// beside it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Prepared<C, B> {
+    cut: Cut,
+    n: usize,
+    g: usize,
+    com_w: String,
+    com_x: String,
+    com_kv: C,
+    boundaries: B,
+    statement: String,
+    cache_checked: bool,
+}
+
+fn hex(digest: &[u8; 32]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn io(path: &Path, e: std::io::Error) -> TabpfnError {
+    TabpfnError::Prepared(format!("{}: {e}", path.display()))
+}
+
+/// The file of a boundary under the directory of a prepared statement.
+fn tensor_file(name: &str) -> String {
+    format!("{name}.bin")
+}
+
+/// The first bytes of a file of values.
+const MAGIC: &[u8; 8] = b"zktfm\0F1";
+
+/// The values of a tensor over its padded positions: `MAGIC`, their number, then each
+/// in 8 bytes, least significant first, canonical. The layout is the statement's.
+fn write_tensor(path: &Path, t: &Tensor<F>) -> Result<()> {
+    let mut bytes = vec![0u8; 16 + 8 * t.evals().len()];
+    bytes[..8].copy_from_slice(MAGIC);
+    bytes[8..16].copy_from_slice(&(t.evals().len() as u64).to_le_bytes());
+    bytes[16..]
+        .par_chunks_exact_mut(8)
+        .zip(t.evals().par_iter())
+        .for_each(|(b, v)| b.copy_from_slice(&v.as_canonical_u64().to_le_bytes()));
+    std::fs::write(path, bytes).map_err(|e| io(path, e))
+}
+
+fn read_tensor(path: &Path, layout: Layout) -> Result<Tensor<F>> {
+    let bytes = std::fs::read(path).map_err(|e| io(path, e))?;
+    let refuse = |what: &str| TabpfnError::Prepared(format!("{}: {what}", path.display()));
+    if bytes.len() != 16 + 8 * layout.len()
+        || &bytes[..8] != MAGIC
+        || bytes[8..16] != (layout.len() as u64).to_le_bytes()
+    {
+        return Err(refuse("not the values of its layout"));
+    }
+    let evals: Vec<F> = bytes[16..]
+        .par_chunks_exact(8)
+        .map(|b| {
+            let v = u64::from_le_bytes(b.try_into().unwrap());
+            (v < F::ORDER_U64)
+                .then(|| F::new(v))
+                .ok_or_else(|| refuse("a value outside the field"))
+        })
+        .collect::<Result<_>>()?;
+    Ok(Tensor::new(layout, evals)?)
 }
 
 /// The digest of the statement: `com_W`, `com_X`, `com_KV`, the cut and the
@@ -356,7 +576,8 @@ pub fn pairs(graph: &Graph) -> usize {
         .sum()
 }
 
-/// The witness of a chunk, completed, and the times it took.
+/// The values of every node of a chunk's graph under its witness, completed, and the
+/// times they took.
 #[allow(clippy::too_many_arguments)]
 fn chunk_complete<P: Pcs<F, EF>>(
     graph: &Graph,
@@ -366,7 +587,7 @@ fn chunk_complete<P: Pcs<F, EF>>(
     chunk: Chunk,
     settings: &Settings,
     sheet: &mut CostSheet,
-) -> Result<(Witness, Duration, Duration)> {
+) -> Result<(Vec<Tensor<F>>, Duration, Duration)> {
     let start = Instant::now();
     let given = chunk_witness(
         graph,
@@ -379,8 +600,10 @@ fn chunk_complete<P: Pcs<F, EF>>(
     )?;
     let advice = start.elapsed();
     let start = Instant::now();
-    let witness = gkr::complete(graph, &given, sheet)?;
-    Ok((witness, advice, start.elapsed()))
+    let values = gkr::complete_values(graph, given, sheet)?;
+    let complete = start.elapsed();
+    crate::profile::stage("complete");
+    Ok((values, advice, complete))
 }
 
 /// The proof of a complete witness of a chunk.
@@ -392,6 +615,39 @@ pub fn prove_witness<P: Pcs<F, EF>>(
     graph: &Graph,
     chunk: Chunk,
     witness: &Witness,
+) -> Result<(ProofOf<P>, CostSheet)> {
+    prove_from(pcs, com_w, com_x, off, graph, chunk, Values::Of(witness))
+}
+
+/// The proof of a chunk from the values of every node of its graph, which
+/// `gkr::complete_values` gives: the proof of `prove_witness` on the committed
+/// tensors among them, which are not evaluated again.
+pub fn prove_evaluated<P: Pcs<F, EF>>(
+    pcs: &P,
+    com_w: &Commitments<P>,
+    com_x: &Commitments<P>,
+    off: &Offline<P>,
+    graph: &Graph,
+    chunk: Chunk,
+    values: &[Tensor<F>],
+) -> Result<(ProofOf<P>, CostSheet)> {
+    prove_from(pcs, com_w, com_x, off, graph, chunk, Values::Nodes(values))
+}
+
+/// What a chunk is proven from: its complete witness, or the values of every node.
+enum Values<'a> {
+    Of(&'a Witness),
+    Nodes(&'a [Tensor<F>]),
+}
+
+fn prove_from<P: Pcs<F, EF>>(
+    pcs: &P,
+    com_w: &Commitments<P>,
+    com_x: &Commitments<P>,
+    off: &Offline<P>,
+    graph: &Graph,
+    chunk: Chunk,
+    from: Values<'_>,
 ) -> Result<(ProofOf<P>, CostSheet)> {
     let mut t = transcript(pcs, &off.statement, chunk);
     // The commitments in the verifier's order: those of com_W the chunk reads,
@@ -413,9 +669,10 @@ pub fn prove_witness<P: Pcs<F, EF>>(
         .copied()
         .filter(|n| graph.id(n).is_some())
         .collect();
-    Ok(gkr::prove_with(
-        graph, pcs, witness, &known, &values, &mut t,
-    )?)
+    Ok(match from {
+        Values::Of(witness) => gkr::prove_with(graph, pcs, witness, &known, &values, &mut t)?,
+        Values::Nodes(nodes) => gkr::prove_evaluated(graph, pcs, nodes, &known, &values, &mut t)?,
+    })
 }
 
 /// The proof of one chunk of the cut.
@@ -433,12 +690,16 @@ pub fn prove_chunk<P: Pcs<F, EF>>(
     let start = Instant::now();
     let graph = chunk_graph(params, off.dims, off.cut, chunk, settings)?;
     let graph_time = start.elapsed();
+    crate::profile::stage("the graph of the chunk");
     let mut sheet = CostSheet::default();
-    let (witness, advice, complete) =
+    let (values, advice, complete) =
         chunk_complete(&graph, params, off, run, chunk, settings, &mut sheet)?;
     let start = Instant::now();
-    let (proof, prover_sheet) = prove_witness(pcs, com_w, com_x, off, &graph, chunk, &witness)?;
+    let (proof, prover_sheet) = prove_evaluated(pcs, com_w, com_x, off, &graph, chunk, &values)?;
     let prove = start.elapsed();
+    crate::profile::stage("prove");
+    drop(values);
+    crate::profile::stage("drop: the values");
     sheet.merge(&prover_sheet);
     let committed_entries = graph
         .nodes

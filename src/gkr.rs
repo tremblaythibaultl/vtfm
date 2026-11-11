@@ -24,9 +24,9 @@ pub use cost::{Cost, CostSheet};
 pub use graph::{Builder, CommitPolicy, Constraint, Edge, Graph, Id, Kind, Node, Term, WideExp};
 pub use proof::{
     Committed, Known, Proof, ProofOf, ProofSize, Public, Statement, Step, Values, prove,
-    prove_batch, prove_with, statement, verify, verify_batch,
+    prove_batch, prove_evaluated, prove_with, statement, verify, verify_batch,
 };
-pub use witness::{Witness, complete, evaluate};
+pub use witness::{Witness, complete, complete_values, evaluate};
 
 #[derive(Debug, Error)]
 pub enum GkrError {

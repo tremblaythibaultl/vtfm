@@ -473,3 +473,8 @@ is no `verify` subcommand: a proof has no serialised form yet, and `prove-offlin
 verifies each chunk in its own process. There is no grinding and no zero-knowledge
 mask. The next milestone is M7, the WHIR adapter, which makes the proof sizes and the
 verifier times of both phases real.
+
+*Later.* A proof has a serialised form and a `verify-offline` since `speed.md`,
+Section 3, and since its Section 8 the statement of a cut is prepared once
+(`prove-offline --prepare`) and the processes of the chunks prove against it
+(`--prepared`).
