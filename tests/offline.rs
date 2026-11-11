@@ -137,7 +137,7 @@ fn statement_of<'t>(
         trusted,
         off.cut,
         off.com_kv.commitment(),
-        &off.boundaries.by_name(),
+        &off.committed,
     )
 }
 
@@ -370,6 +370,86 @@ fn small_case_last_block() {
     let alone = Offline::new(&pcs, &s.params, &s.com_w, &s.com_x, &bare, Cut::Block).unwrap();
     assert!(!alone.cache_checked);
     assert_eq!(alone.com_kv.digest(), off.com_kv.digest());
+}
+
+/// A statement prepared once (`Offline::save`) and read back by a prover of one chunk
+/// (`Offline::load`), under the cut by columns of the small case: the prover holds the
+/// boundaries its chunk reads alone, its statement is the one of the pass, and its
+/// proof of the chunk is the same bytes. A changed value of a boundary or of the
+/// cache, another `com_X` and another cut are refused.
+#[test]
+#[ignore]
+fn prepared_statement() {
+    let Some(s) = setup(SMALL) else {
+        return;
+    };
+    let pcs = TrivialPcs;
+    let settings = Settings::default();
+    let off = s.offline(Cut::Column);
+    let dir = std::env::temp_dir().join(format!("zktfm-prepared-{}", std::process::id()));
+    off.save(&dir, &s.com_w, &s.com_x).unwrap();
+    let load = |graphs: &[&Graph], com_x: &Commitments<TrivialPcs>, cut: Cut| {
+        Offline::load(&pcs, &s.params, &s.com_w, com_x, &s.run, cut, &dir, graphs)
+    };
+    let bytes = |off: &Offline<TrivialPcs>, graph: &Graph, chunk: Chunk| {
+        let given = chunk_witness(
+            graph,
+            &s.params,
+            &s.run,
+            chunk,
+            &off.tensors,
+            &off.cache,
+            &settings.policy,
+        )
+        .unwrap();
+        let w = complete(graph, &given, &mut CostSheet::default()).unwrap();
+        s.verdict(off, graph, chunk, &w).unwrap();
+        let (proof, _) =
+            offline::prove_witness(&pcs, &s.com_w, &s.com_x, off, graph, chunk, &w).unwrap();
+        serde_json::to_vec(&proof).unwrap()
+    };
+    for chunk in [
+        Chunk::Column(1, 2),
+        Chunk::Post(1),
+        Chunk::Block(s.params.arch.L - 1),
+    ] {
+        let graph = chunk_graph(&s.params, off.dims, off.cut, chunk, &settings).unwrap();
+        let loaded = load(&[&graph], &s.com_x, Cut::Column).unwrap();
+        assert_eq!(loaded.statement, off.statement);
+        assert_eq!(loaded.committed, off.committed);
+        assert_eq!(loaded.com_kv.digest(), off.com_kv.digest());
+        let read = graph
+            .nodes
+            .iter()
+            .filter(|n| off.committed.contains_key(&n.name))
+            .count();
+        assert_eq!(loaded.tensors.len(), read, "{chunk:?}");
+        assert_eq!(loaded.boundaries.groups().len(), read);
+        assert!(read < off.committed.len());
+        assert_eq!(bytes(&loaded, &graph, chunk), bytes(&off, &graph, chunk));
+    }
+    // Another training set, another cut.
+    let chunk = Chunk::Column(1, 2);
+    let graph = chunk_graph(&s.params, off.dims, off.cut, chunk, &settings).unwrap();
+    let refused =
+        |r: Result<Offline<TrivialPcs>, TabpfnError>| matches!(r, Err(TabpfnError::Prepared(_)));
+    let mut other = s.run.clone();
+    other.train_features.data[0] += 1;
+    let com_x = commit_inputs(&pcs, &other).unwrap();
+    assert!(refused(load(&[&graph], &com_x, Cut::Column)));
+    assert!(refused(load(&[&graph], &s.com_x, Cut::Block)));
+    // A changed value of a boundary the chunk reads, then of the cache.
+    for file in ["block1.item.q.c2.bin", "cache.bin"] {
+        let path = dir.join(file);
+        let kept = std::fs::read(&path).unwrap();
+        let mut changed = kept.clone();
+        changed[16] ^= 1;
+        std::fs::write(&path, &changed).unwrap();
+        assert!(refused(load(&[&graph], &s.com_x, Cut::Column)), "{file}");
+        std::fs::write(&path, &kept).unwrap();
+    }
+    load(&[&graph], &s.com_x, Cut::Column).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The three cuts of the small case prove and verify; under each, the cache of

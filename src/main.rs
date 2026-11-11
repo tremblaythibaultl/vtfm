@@ -238,6 +238,19 @@ enum Command {
         /// chunks of one cut may be proven by as many processes (`--chunk`).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Make the pass of phase A and the commitments, write the statement and the
+        /// values of the cache and of the boundaries to this directory, and stop: what
+        /// the processes of `--prepared` share.
+        #[arg(long, conflicts_with_all = ["prepared", "chunk", "out"])]
+        prepare: Option<PathBuf>,
+        /// Prove the chunks against the statement `--prepare` wrote to this directory,
+        /// without the pass of phase A: the process reads the cache and the boundaries
+        /// its chunks read, and commits to those again.
+        #[arg(long)]
+        prepared: Option<PathBuf>,
+        /// Do not verify each chunk after proving it; `verify-offline` then does.
+        #[arg(long)]
+        no_verify: bool,
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
@@ -393,6 +406,9 @@ fn main() -> anyhow::Result<()> {
             csv,
             cost_csv,
             out,
+            prepare,
+            prepared,
+            no_verify,
             pcs,
             hidden,
             width_floor,
@@ -409,7 +425,7 @@ fn main() -> anyhow::Result<()> {
                 other => anyhow::bail!("unknown cut {other}"),
             };
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
-            with_pcs!(pcs, |p| prove_offline(
+            let result = with_pcs!(pcs, |p| prove_offline(
                 p,
                 dir,
                 &run,
@@ -418,8 +434,11 @@ fn main() -> anyhow::Result<()> {
                 list,
                 &settings,
                 (csv, cost_csv, out.as_deref()),
+                (prepare.as_deref(), prepared.as_deref(), !no_verify),
                 hidden.then_some(width_floor),
-            ))
+            ));
+            zktfm::profile::stage("drop: the statement, the run and the parameters");
+            result
         }
         Command::VerifyOffline {
             dir,
@@ -985,11 +1004,15 @@ fn prove_offline<P: Pcs<F, EF>>(
     list: bool,
     settings: &Settings,
     (csv, cost_csv, out): (Option<PathBuf>, Option<PathBuf>, Option<&Path>),
+    (prepare, prepared, verify): (Option<&Path>, Option<&Path>, bool),
     hidden: Option<u32>,
 ) -> anyhow::Result<()> {
+    zktfm::profile::stage("start");
     let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    zktfm::profile::stage("load: the parameters");
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
+    zktfm::profile::stage("load: the run");
     let dims = train_dims(&run);
     let chunks = offline_plan(&params, dims, cut);
     if list {
@@ -1017,13 +1040,42 @@ fn prove_offline<P: Pcs<F, EF>>(
     let com_x = offline::commit_inputs(pcs, &run)?;
     zktfm::profile!("setup com_x s={:.6}", x0.elapsed().as_secs_f64());
     let commit_wx = start.elapsed().as_secs_f64();
-    let mut off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
+    zktfm::profile::stage("com_W and com_X");
+    if let Some(dir) = prepare {
+        let off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
+        let start = Instant::now();
+        off.save(dir, &com_w, &com_x)?;
+        zktfm::profile::stage("the statement written");
+        println!(
+            "prepared {}: {name}, N = {}, cut by {}, com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s, written in {:.3} s",
+            dir.display(),
+            dims.n,
+            cut.name(),
+            off.pass.as_secs_f64(),
+            off.committed.len(),
+            off.commit.as_secs_f64(),
+            start.elapsed().as_secs_f64()
+        );
+        println!("statement digest {}", off.hex_statement());
+        println!("com_KV digest {}", off.com_kv.hex_digest());
+        return Ok(());
+    }
     let graphs: Vec<gkr::Graph> = selected
         .iter()
         .map(|&c| offline::chunk_graph(&params, dims, cut, c, settings))
         .collect::<Result<_, _>>()?;
-    off.keep_for(&graphs.iter().collect::<Vec<_>>());
+    let read: Vec<&gkr::Graph> = graphs.iter().collect();
+    zktfm::profile::stage("the graphs of the chunks");
+    let off = match prepared {
+        Some(dir) => Offline::load(pcs, &params, &com_w, &com_x, &run, cut, dir, &read)?,
+        None => {
+            let mut off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
+            off.keep_for(&read);
+            off
+        }
+    };
     drop(graphs);
+    zktfm::profile::stage("the boundaries the chunks read kept");
     println!(
         "phase A under {}{}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
         pcs.name(),
@@ -1041,17 +1093,26 @@ fn prove_offline<P: Pcs<F, EF>>(
         settings.grouping,
         settings.limb_bits
     );
-    println!(
-        "setup: com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s; {}",
-        off.pass.as_secs_f64(),
-        off.boundaries.groups().len(),
-        off.commit.as_secs_f64(),
-        if off.cache_checked {
-            "the cache is the export's"
-        } else {
-            "the run has no exported cache"
-        }
-    );
+    let cache_checked = if off.cache_checked {
+        "the cache is the export's"
+    } else {
+        "the run has no exported cache"
+    };
+    match prepared {
+        Some(dir) => println!(
+            "prepared: com_W and com_X {commit_wx:.3} s, the statement of {} read, com_KV and {} of its {} boundaries committed again {:.3} s; {cache_checked}",
+            dir.display(),
+            off.boundaries.groups().len(),
+            off.committed.len(),
+            off.commit.as_secs_f64(),
+        ),
+        None => println!(
+            "setup: com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s; {cache_checked}",
+            off.pass.as_secs_f64(),
+            off.committed.len(),
+            off.commit.as_secs_f64(),
+        ),
+    }
     println!("statement digest {}", off.hex_statement());
     println!("com_KV digest {}", off.com_kv.hex_digest());
     let trusted = TrustedTraining::of(&com_w, &com_x, dims);
@@ -1061,8 +1122,9 @@ fn prove_offline<P: Pcs<F, EF>>(
         &trusted,
         cut,
         off.com_kv.commitment(),
-        &off.boundaries.by_name(),
+        &off.committed,
     )?;
+    zktfm::profile::stage("the verifier's statement");
     if let Some(out) = out {
         std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     }
@@ -1073,8 +1135,11 @@ fn prove_offline<P: Pcs<F, EF>>(
         let (proof, report) =
             offline::prove_chunk(pcs, &params, &com_w, &com_x, &off, &run, chunk, settings)?;
         let start = Instant::now();
-        statement.verify_chunk(pcs, &verifier, settings, chunk, &proof)?;
+        if verify {
+            statement.verify_chunk(pcs, &verifier, settings, chunk, &proof)?;
+        }
         let verifier = start.elapsed().as_secs_f64();
+        zktfm::profile::stage("verify");
         if let Some(out) = out {
             let index = chunks
                 .iter()
@@ -1086,16 +1151,16 @@ fn prove_offline<P: Pcs<F, EF>>(
                 statement: off.hex_statement(),
                 cut,
                 com_kv: off.com_kv.commitment(),
-                boundaries: off.boundaries.by_name(),
+                boundaries: &off.committed,
                 chunk,
                 proof: &proof,
             };
-            let w = std::io::BufWriter::new(
-                std::fs::File::create(&path)
-                    .with_context(|| format!("writing {}", path.display()))?,
-            );
-            serde_json::to_writer(w, &file)?;
+            // In one write: the directory may be on a network file system, where
+            // each small write waits.
+            std::fs::write(&path, serde_json::to_vec(&file)?)
+                .with_context(|| format!("writing {}", path.display()))?;
             println!("wrote {}", path.display());
+            zktfm::profile::stage("the proof written");
         }
         let size = proof.size(pcs);
         let prover = report.prove.as_secs_f64();
@@ -1138,7 +1203,12 @@ fn prove_offline<P: Pcs<F, EF>>(
         total_bytes += size.total();
     }
     println!(
-        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; every chunk verified"
+        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; {}",
+        if verify {
+            "every chunk verified"
+        } else {
+            "no chunk verified here"
+        }
     );
     print_commitment_share(&sheet, total_prove);
     if let Some(mb) = peak_rss_mb() {
@@ -1156,6 +1226,7 @@ fn prove_offline<P: Pcs<F, EF>>(
             .with_context(|| format!("writing {}", path.display()))?;
         println!("wrote {}", path.display());
     }
+    zktfm::profile::stage("the reports");
     Ok(())
 }
 

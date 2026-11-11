@@ -32,6 +32,8 @@
 //! the instance, so the caller must observe the commitments to the looked-up
 //! columns and to the multiplicities before it calls the prover or the verifier.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field, PrimeField64};
 use rayon::prelude::*;
@@ -398,7 +400,11 @@ pub fn multiplicities<F: PrimeField64>(
 ) -> Result<Vec<F>> {
     check_witness(shape, table, columns)?;
     let rows = shape.table.padded_size();
-    let mut counts = vec![0u64; rows];
+    let counts: Vec<AtomicU64> = (0..rows)
+        .into_par_iter()
+        .with_min_len(1 << 14)
+        .map(|_| AtomicU64::new(0))
+        .collect();
     for (l, cols) in shape.lookups.iter().zip(columns) {
         let mask = l.layout.mask_table::<F>();
         // The rows of the positions `base..base + m.len()`, each given to `bump`.
@@ -429,12 +435,24 @@ pub fn multiplicities<F: PrimeField64>(
         // contend on the few cache lines of a small table; a task holds at least as
         // many positions as the table has rows, so that its histogram is amortised,
         // and fewer than 2^32, which its counters hold. A site too small for two
-        // tasks counts into the total directly.
+        // tasks counts into the total directly: in turn when it is small, and in
+        // parallel when it is not, i.e. when the table is about as large as the site,
+        // e.g. the wide table of the exponential, so that the threads seldom meet on
+        // a cache line of it.
         let tasks = (mask.len() / rows.max(1 << 12))
             .clamp(1, rayon::current_num_threads().max(1))
             .max(mask.len().div_ceil(1 << 31));
+        let bump = |j: usize| {
+            counts[j].fetch_add(1, Ordering::Relaxed);
+        };
+        if tasks == 1 && mask.len() < SHARED {
+            count(0, &mask, &mut { bump })?;
+            continue;
+        }
         if tasks == 1 {
-            count(0, &mask, &mut |j| counts[j] += 1)?;
+            mask.par_chunks(SHARED / 4)
+                .enumerate()
+                .try_for_each(|(c, m)| count(c * (SHARED / 4), m, &mut { bump }))?;
             continue;
         }
         let size = mask.len().div_ceil(tasks);
@@ -449,14 +467,24 @@ pub fn multiplicities<F: PrimeField64>(
             .collect::<Result<_>>()?;
         for local in partial {
             counts
-                .par_iter_mut()
+                .par_iter()
                 .zip(local.par_iter())
                 .with_min_len(1 << 14)
-                .for_each(|(a, &b)| *a += u64::from(b));
+                .for_each(|(a, &b)| {
+                    a.fetch_add(u64::from(b), Ordering::Relaxed);
+                });
         }
     }
-    Ok(counts.into_iter().map(F::from_u64).collect())
+    Ok(counts
+        .into_par_iter()
+        .with_min_len(1 << 14)
+        .map(|c| F::from_u64(c.into_inner()))
+        .collect())
 }
+
+/// The positions of a site from which it counts into the shared counters of its
+/// table in parallel, when it is too small for a histogram per task.
+const SHARED: usize = 1 << 16;
 
 /// `[c_0, β c_1, β² c_2, …]`: the coefficients of a compressed tuple.
 fn coefficients<F: Field, EF: ExtensionField<F>>(scales: &[F], beta: EF) -> Vec<EF> {

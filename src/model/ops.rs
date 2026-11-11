@@ -8,6 +8,7 @@
 //! widest value seen and hands the result to the trace sink.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use rayon::prelude::*;
 use thiserror::Error;
@@ -127,6 +128,8 @@ pub struct Ops<'a> {
     sink: &'a mut dyn TraceSink,
     /// Per `site:op` key.
     pub stats: BTreeMap<String, SiteStats>,
+    /// The time of each primitive, of the clamps and of the sink (`ZKTFM_PROFILE`).
+    pub times: crate::profile::Parts,
 }
 
 impl<'a> Ops<'a> {
@@ -145,6 +148,7 @@ impl<'a> Ops<'a> {
             params,
             sink,
             stats: BTreeMap::new(),
+            times: crate::profile::Parts::default(),
         })
     }
 
@@ -183,17 +187,21 @@ impl<'a> Ops<'a> {
         } else {
             None
         };
+        let start = Instant::now();
         let (max_abs, clips) = match bits {
             Some(b) => clamp_into(b, &mut data),
             None => (max_abs(&data), 0),
         };
+        self.times.add("clamp", start);
         let stat = self.stat(key);
         stat.count += data.len();
         stat.max_abs = stat.max_abs.max(max_abs);
         stat.clips += clips;
         stat.clamp_bits = bits;
         let tensor = IntTensor::new(shape, data);
+        let start = Instant::now();
         self.sink.record(key, &tensor)?;
+        self.times.add("sink", start);
         Ok(tensor)
     }
 
@@ -210,6 +218,7 @@ impl<'a> Ops<'a> {
     /// `floor((x · Wᵀ + b) / 2^shift)` on the last axis, with the layer of this site.
     pub fn linear(&mut self, site: &str, x: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:linear");
+        let start = Instant::now();
         let layer = self.layer(site)?;
         let (out, n_in) = (layer.weight.shape[0], layer.weight.shape[1]);
         if x.last_dim() != n_in {
@@ -221,6 +230,7 @@ impl<'a> Ops<'a> {
         let rows = x.len() / n_in;
         let mut acc = vec![0i64; rows * out];
         let bias = layer.bias.as_ref().map(|b| &b.data[..]);
+        let fast = fits(&x.data, &layer.weight.data, n_in);
         let acc_max = acc
             .par_chunks_mut(out)
             .enumerate()
@@ -229,7 +239,11 @@ impl<'a> Ops<'a> {
                 let mut m = 0u64;
                 for (o, a) in acc_row.iter_mut().enumerate() {
                     let w = &layer.weight.data[o * n_in..(o + 1) * n_in];
-                    let mut v = dot(&key, x_row, w);
+                    let mut v = if fast {
+                        dot_wrapping(x_row, w)
+                    } else {
+                        dot(&key, x_row, w)
+                    };
                     if let Some(b) = bias {
                         v = v.checked_add(b[o]).unwrap_or_else(|| overflow(&key));
                     }
@@ -245,6 +259,7 @@ impl<'a> Ops<'a> {
         self.stat(&key).update_max("acc", to_i64(acc_max));
         let mut shape = x.shape.clone();
         *shape.last_mut().unwrap() = out;
+        self.times.add("linear", start);
         self.finish(&key, shape, acc, true)
     }
 
@@ -252,6 +267,7 @@ impl<'a> Ops<'a> {
     /// repeated over the leading axes.
     pub fn add(&mut self, site: &str, a: &IntTensor, b: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:add");
+        let start = Instant::now();
         if a.ndim() < b.ndim() || a.shape[a.ndim() - b.ndim()..] != b.shape[..] {
             return Err(ModelError::Shape(format!(
                 "{key}: {:?} + {:?}",
@@ -267,6 +283,7 @@ impl<'a> Ops<'a> {
                     .unwrap_or_else(|| overflow(&key))
             })
             .collect();
+        self.times.add("add", start);
         self.finish(&key, a.shape.clone(), data, true)
     }
 
@@ -274,10 +291,12 @@ impl<'a> Ops<'a> {
     /// leading axes; `k` may have one batch for all of `q`'s.
     pub fn scores(&mut self, site: &str, q: &IntTensor, k: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:scores");
+        let start = Instant::now();
         let (mut acc, shape, acc_max) = matmul_nt(&key, q, k)?;
         let shift = self.params.formats.score_shift;
         acc.par_iter_mut().for_each(|v| *v >>= shift);
         self.stat(&key).update_max("acc", acc_max);
+        self.times.add("scores", start);
         self.finish(&key, shape, acc, true)
     }
 
@@ -287,6 +306,7 @@ impl<'a> Ops<'a> {
     /// divides), and `attend` divides by their sum.
     pub fn softmax(&mut self, site: &str, s: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:softmax");
+        let start = Instant::now();
         let (table, table_shift): (&[i64], u32) = if site == "output" {
             (&self.params.exp_head, self.params.tables.exp_head.shift)
         } else {
@@ -331,6 +351,7 @@ impl<'a> Ops<'a> {
         let stat = self.stat(&key);
         stat.update_max("neg", neg_max);
         stat.update_max("sum", sum_max);
+        self.times.add("softmax", start);
         self.finish(&key, s.shape.clone(), p, false)
     }
 
@@ -341,6 +362,7 @@ impl<'a> Ops<'a> {
     /// numerator or the divisor first, as `qtab.quant.QuantOps._attend_deferred`.
     pub fn attend(&mut self, site: &str, p: &IntTensor, v: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:attend");
+        let start = Instant::now();
         let (mut acc, shape, acc_max) = matmul_nn(&key, p, v)?;
         let formats = &self.params.formats;
         if formats.deferred_division {
@@ -377,12 +399,14 @@ impl<'a> Ops<'a> {
             acc.par_iter_mut().for_each(|x| *x >>= attend_shift);
         }
         self.stat(&key).update_max("acc", acc_max);
+        self.times.add("attend", start);
         self.finish(&key, shape, acc, true)
     }
 
     /// `T_gelu[x + bound]`, the identity at and above `bound` and 0 below `−bound`.
     pub fn gelu(&mut self, site: &str, x: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:gelu");
+        let start = Instant::now();
         let table = &self.params.gelu;
         let bound = self
             .params
@@ -403,12 +427,14 @@ impl<'a> Ops<'a> {
                 }
             })
             .collect();
+        self.times.add("gelu", start);
         self.finish(&key, x.shape.clone(), data, false)
     }
 
     /// Integer LayerNorm over the last axis, with the exact reciprocal square root.
     pub fn layernorm(&mut self, site: &str, x: &IntTensor) -> Result<IntTensor> {
         let key = format!("{site}:layernorm");
+        let start = Instant::now();
         let ln = &self.params.layernorm;
         let width = ln.width;
         if x.last_dim() != width {
@@ -438,6 +464,7 @@ impl<'a> Ops<'a> {
         stat.update_max("variance_max", extrema.variance_max);
         stat.update_min("variance_min", extrema.variance_min);
         stat.update_max("product", extrema.product);
+        self.times.add("layernorm", start);
         self.finish(&key, x.shape.clone(), out, true)
     }
 }
@@ -555,6 +582,33 @@ fn dot(site: &str, a: &[i64], b: &[i64]) -> i64 {
     acc
 }
 
+/// Whether no sum of `terms` products of a value of `a` by a value of `b` overflows:
+/// the largest magnitudes of the two bound every partial sum. The products of such
+/// operands are then summed without the checks (`dot_wrapping`), which no term can
+/// trip, so that the compiler vectorises them; the sums are the same integers.
+fn fits(a: &[i64], b: &[i64], terms: usize) -> bool {
+    let max = |data: &[i64]| -> u128 {
+        data.par_iter()
+            .with_min_len(1 << 12)
+            .map(|v| v.unsigned_abs())
+            .max()
+            .unwrap_or(0)
+            .into()
+    };
+    max(a)
+        .checked_mul(max(b))
+        .and_then(|p| p.checked_mul(terms as u128))
+        .is_some_and(|bound| bound <= i64::MAX as u128)
+}
+
+/// `dot` for operands which `fits` clears.
+#[inline]
+fn dot_wrapping(a: &[i64], b: &[i64]) -> i64 {
+    a.iter()
+        .zip(b)
+        .fold(0i64, |acc, (&x, &w)| acc.wrapping_add(x.wrapping_mul(w)))
+}
+
 fn to_i64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
@@ -606,6 +660,7 @@ fn matmul_nt(site: &str, a: &IntTensor, b: &IntTensor) -> Result<(Vec<i64>, Vec<
         )));
     }
     let mut out = vec![0i64; batch_a * sq * sk];
+    let fast = fits(&a.data, &b.data, d);
     let max = out
         .par_chunks_mut(sk)
         .enumerate()
@@ -614,7 +669,12 @@ fn matmul_nt(site: &str, a: &IntTensor, b: &IntTensor) -> Result<(Vec<i64>, Vec<
             let b_base = if batch_b == 1 { 0 } else { (row / sq) * sk * d };
             let mut m = 0u64;
             for (j, o) in out_row.iter_mut().enumerate() {
-                let v = dot(site, a_row, &b.data[b_base + j * d..b_base + (j + 1) * d]);
+                let b_row = &b.data[b_base + j * d..b_base + (j + 1) * d];
+                let v = if fast {
+                    dot_wrapping(a_row, b_row)
+                } else {
+                    dot(site, a_row, b_row)
+                };
                 *o = v;
                 m = m.max(v.unsigned_abs());
             }
@@ -647,6 +707,7 @@ fn matmul_nn(site: &str, p: &IntTensor, v: &IntTensor) -> Result<(Vec<i64>, Vec<
         )));
     }
     let mut out = vec![0i64; batch_p * sq * d];
+    let fast = fits(&p.data, &v.data, sk);
     let max = out
         .par_chunks_mut(d)
         .enumerate()
@@ -658,8 +719,14 @@ fn matmul_nn(site: &str, p: &IntTensor, v: &IntTensor) -> Result<(Vec<i64>, Vec<
                     continue;
                 }
                 let v_row = &v.data[v_base + j * d..v_base + (j + 1) * d];
-                for (o, &vj) in out_row.iter_mut().zip(v_row) {
-                    *o = mul_add(site, *o, pj, vj);
+                if fast {
+                    for (o, &vj) in out_row.iter_mut().zip(v_row) {
+                        *o = o.wrapping_add(pj.wrapping_mul(vj));
+                    }
+                } else {
+                    for (o, &vj) in out_row.iter_mut().zip(v_row) {
+                        *o = mul_add(site, *o, pj, vj);
+                    }
                 }
             }
             out_row.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0)
@@ -810,6 +877,64 @@ mod tests {
     #[should_panic(expected = "integer overflow at dot")]
     fn dot_overflow_panics() {
         dot("dot", &[1 << 40, 1 << 40], &[1 << 30, 1 << 30]);
+    }
+
+    /// The bound which clears operands of the checks is exact at its edge, and the
+    /// unchecked sums are those of the checked ones.
+    #[test]
+    fn unchecked_products_are_the_checked_ones() {
+        assert!(fits(&[i64::MAX], &[-1], 1));
+        assert!(!fits(&[i64::MAX], &[1], 2));
+        assert!(!fits(&[i64::MIN], &[1], 1));
+        assert!(!fits(&[1 << 31], &[-(1 << 31)], 2));
+        assert!(fits(&[1 << 31], &[(1 << 31) - 1], 2));
+        assert!(fits(&[], &[5], 3));
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |bits: u32| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> (64 - bits)) as i64 - (1i64 << (bits - 1))
+        };
+        let a: Vec<i64> = (0..6 * 37).map(|_| next(24)).collect();
+        let b: Vec<i64> = (0..5 * 37).map(|_| next(30)).collect();
+        assert!(fits(&a, &b, 37));
+        assert_eq!(
+            dot_wrapping(&a[..37], &b[..37]),
+            dot("dot", &a[..37], &b[..37])
+        );
+        // The two products of the attention, against the sums written out.
+        let (ta, tb) = (
+            IntTensor::new(vec![6, 37], a.clone()),
+            IntTensor::new(vec![5, 37], b.clone()),
+        );
+        let (nt, shape, _) = matmul_nt("s", &ta, &tb).unwrap();
+        assert_eq!(shape, [6, 5]);
+        for i in 0..6 {
+            for j in 0..5 {
+                let expected: i64 = (0..37).map(|d| a[i * 37 + d] * b[j * 37 + d]).sum();
+                assert_eq!(nt[i * 5 + j], expected);
+            }
+        }
+        let tp = IntTensor::new(vec![6, 37], a.clone());
+        let tv = IntTensor::new(vec![37, 5], b.clone());
+        let (nn, shape, _) = matmul_nn("s", &tp, &tv).unwrap();
+        assert_eq!(shape, [6, 5]);
+        for i in 0..6 {
+            for d in 0..5 {
+                let expected: i64 = (0..37).map(|j| a[i * 37 + j] * b[j * 5 + d]).sum();
+                assert_eq!(nn[i * 5 + d], expected);
+            }
+        }
+    }
+
+    /// Operands which the bound does not clear keep the checks.
+    #[test]
+    #[should_panic(expected = "integer overflow at s")]
+    fn product_overflow_panics() {
+        let a = IntTensor::new(vec![1, 2], vec![1 << 40, 1 << 40]);
+        let b = IntTensor::new(vec![1, 2], vec![1 << 30, 1 << 30]);
+        let _ = matmul_nt("s", &a, &b);
     }
 
     #[test]

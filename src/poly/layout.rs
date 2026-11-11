@@ -11,6 +11,7 @@
 use std::ops::Range;
 
 use p3_field::Field;
+use rayon::prelude::*;
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -276,15 +277,27 @@ impl Layout {
     /// The dense mask over every padded position: the prover's tables of a mask and
     /// the commitment's check of the padding, the verifier using `mask_eval`.
     pub fn mask_table<F: Field>(&self) -> Vec<F> {
-        let tables: Vec<Vec<F>> = self.axes.iter().map(|a| a.mask_table()).collect();
-        let mut out = vec![F::ONE];
-        for t in &tables {
-            out = out
-                .iter()
-                .flat_map(|&o| t.iter().map(move |&m| o * m))
-                .collect();
-        }
-        out
+        // Per axis, the least significant bit of its index in the flat index, the
+        // mask of its width and its real size: a position is real when the index of
+        // every axis is.
+        let n = self.num_variables();
+        let fields: Vec<(usize, usize, usize)> = (0..self.axes.len())
+            .map(|i| {
+                let vars = self.vars(i);
+                (n - vars.end, (1 << vars.len()) - 1, self.axes[i].size)
+            })
+            .collect();
+        (0..self.len())
+            .into_par_iter()
+            .with_min_len(1 << 12)
+            .map(|x| {
+                F::from_bool(
+                    fields
+                        .iter()
+                        .all(|&(lsb, mask, size)| (x >> lsb) & mask < size),
+                )
+            })
+            .collect()
     }
 
     fn canonical(&self) -> Vec<VarTag> {

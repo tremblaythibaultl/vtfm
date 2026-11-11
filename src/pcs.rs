@@ -75,10 +75,13 @@ pub struct Opened<'a, F, EF> {
 
 /// A commitment to groups of tensors of the base field, opened at points of the
 /// extension.
-pub trait Pcs<F: Field, EF: ExtensionField<F>> {
-    type Commitment: Clone + Debug + PartialEq + Serialize + DeserializeOwned;
+///
+/// A scheme is shared by threads, and its commitments and what the prover keeps move
+/// between them, so that separate commitments are made in parallel.
+pub trait Pcs<F: Field, EF: ExtensionField<F>>: Sync {
+    type Commitment: Clone + Debug + PartialEq + Serialize + DeserializeOwned + Send + Sync;
     /// What the prover keeps between commit and open; never sent.
-    type ProverData;
+    type ProverData: Send + Sync;
     type Opening: Clone + Debug + Serialize + DeserializeOwned;
 
     /// The name of the scheme, for the reports.

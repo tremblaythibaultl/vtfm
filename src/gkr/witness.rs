@@ -187,21 +187,22 @@ fn matmul(
         pad(b.layout(), &b_op.free)?,
     );
     let (ae, be) = (a.evals(), b.evals());
-    let evals: Vec<F> = (0..instances * t)
-        .into_par_iter()
-        .flat_map_iter(|row| {
-            let (i, tt) = (row / t, row % t);
-            let b_inst = if b_op.instance.is_some() { i * bi } else { 0 };
-            (0..m).map(move |mm| {
-                if i >= real {
-                    return F::ZERO;
-                }
-                (0..k)
-                    .map(|kk| ae[i * ai + tt * at + kk * ak] * be[b_inst + mm * bm + kk * bk])
-                    .sum()
-            })
-        })
-        .collect();
+    // One row `(i, t)` of the output per task, written in place.
+    let mut evals = F::zero_vec(instances * t * m);
+    evals.par_chunks_mut(m).enumerate().for_each(|(row, out)| {
+        let (i, tt) = (row / t, row % t);
+        if i >= real {
+            return;
+        }
+        let b_inst = if b_op.instance.is_some() { i * bi } else { 0 };
+        let a_row = i * ai + tt * at;
+        for (mm, o) in out.iter_mut().enumerate() {
+            let b_row = b_inst + mm * bm;
+            *o = (0..k)
+                .map(|kk| ae[a_row + kk * ak] * be[b_row + kk * bk])
+                .sum();
+        }
+    });
     Ok(Tensor::new(output.clone(), evals)?)
 }
 
@@ -265,22 +266,66 @@ fn relabel(
 /// The limbs of the range check of a tensor at its real positions, zero elsewhere.
 fn limbs(value: &Tensor<F>, check: &logup::RangeCheck) -> Result<Vec<Tensor<F>>> {
     let mask = value.layout().mask_table::<F>();
-    let real: Vec<usize> = (0..mask.len()).filter(|&x| !mask[x].is_zero()).collect();
+    let real: Vec<usize> = (0..mask.len())
+        .into_par_iter()
+        .with_min_len(1 << 12)
+        .filter(|&x| !mask[x].is_zero())
+        .collect();
     let ints = real
-        .iter()
+        .par_iter()
+        .with_min_len(1 << 12)
         .map(|&x| unembed(value.evals()[x]))
         .collect::<std::result::Result<Vec<i64>, _>>()?;
+    // The real positions are in increasing order: position `x` is real when it is
+    // the next of them, and holds the limb of its rank.
+    let rank: Vec<u32> = if real.len() == mask.len() {
+        Vec::new()
+    } else {
+        let mut rank = vec![u32::MAX; mask.len()];
+        for (r, &x) in real.iter().enumerate() {
+            rank[x] = r as u32;
+        }
+        rank
+    };
     check
         .split(&ints)?
-        .into_iter()
+        .into_par_iter()
         .map(|limb| {
-            let mut evals = F::zero_vec(value.layout().len());
-            for (&x, &l) in real.iter().zip(&limb) {
-                evals[x] = embed(l);
-            }
+            let evals: Vec<F> = if rank.is_empty() {
+                limb.par_iter()
+                    .with_min_len(1 << 12)
+                    .map(|&l| embed(l))
+                    .collect()
+            } else {
+                rank.par_iter()
+                    .with_min_len(1 << 12)
+                    .map(|&r| {
+                        if r == u32::MAX {
+                            F::ZERO
+                        } else {
+                            embed(limb[r as usize])
+                        }
+                    })
+                    .collect()
+            };
             Ok(Tensor::new(value.layout().clone(), evals)?)
         })
         .collect()
+}
+
+/// The given tensors of an evaluation: read and copied, or moved out of.
+enum Given<'a> {
+    Read(&'a BTreeMap<String, Tensor<F>>),
+    Moved(BTreeMap<String, Tensor<F>>),
+}
+
+impl Given<'_> {
+    fn take(&mut self, name: &str) -> Option<Tensor<F>> {
+        match self {
+            Given::Read(m) => m.get(name).cloned(),
+            Given::Moved(m) => m.remove(name),
+        }
+    }
 }
 
 /// Every node's values: the given committed tensors, the masks, and the derived
@@ -292,21 +337,45 @@ pub fn evaluate(
     derive: bool,
     sheet: &mut CostSheet,
 ) -> Result<Vec<Tensor<F>>> {
+    evaluate_given(graph, Given::Read(given), derive, sheet)
+}
+
+fn evaluate_given(
+    graph: &Graph,
+    mut given: Given<'_>,
+    derive: bool,
+    sheet: &mut CostSheet,
+) -> Result<Vec<Tensor<F>>> {
+    // The multiplicities which are not given, with their instances.
+    let mut missing: Vec<(Id, usize)> = Vec::new();
     let mut values: Vec<Option<Tensor<F>>> = vec![None; graph.nodes.len()];
     // The limbs of a value, split once for all of them.
     let mut split: BTreeMap<Id, Vec<Tensor<F>>> = BTreeMap::new();
     fn get(values: &[Option<Tensor<F>>], i: Id) -> &Tensor<F> {
         values[i].as_ref().expect("a node reads an earlier node")
     }
+    let mut parts = crate::profile::Parts::default();
     for (i, node) in graph.nodes.iter().enumerate() {
         let start = Instant::now();
+        let part = match &node.kind {
+            Kind::Input | Kind::Param | Kind::Advice => "given",
+            Kind::Limb { .. } => "limbs",
+            Kind::Multiplicity { .. } => "multiplicity",
+            Kind::Mask => "mask",
+            Kind::Derived { edge, .. } => match edge {
+                Edge::Linear { .. } => "linear",
+                Edge::Hadamard { .. } => "hadamard",
+                Edge::Matmul { .. } => "matmul",
+                Edge::Sum { .. } => "sum",
+                Edge::Relabel { .. } => "relabel",
+            },
+        };
         let value = match &node.kind {
             Kind::Input | Kind::Param | Kind::Advice => given
-                .get(&node.name)
-                .cloned()
+                .take(&node.name)
                 .ok_or_else(|| GkrError::Graph(format!("no value for {}", node.name)))?,
-            Kind::Limb { of, check, k } => match given.get(&node.name) {
-                Some(t) => t.clone(),
+            Kind::Limb { of, check, k } => match given.take(&node.name) {
+                Some(t) => t,
                 None if derive => {
                     if !split.contains_key(of) {
                         split.insert(*of, limbs(get(&values, *of), check)?);
@@ -322,10 +391,13 @@ pub fn evaluate(
                 }
                 None => return Err(GkrError::Graph(format!("no value for {}", node.name))),
             },
-            Kind::Multiplicity { .. } => match given.get(&node.name) {
-                Some(t) => t.clone(),
+            Kind::Multiplicity { instance } => match given.take(&node.name) {
+                Some(t) => t,
                 // Filled below, once every column is known.
-                None => Tensor::zeros(node.layout.clone()),
+                None => {
+                    missing.push((i, *instance));
+                    Tensor::zeros(node.layout.clone())
+                }
             },
             Kind::Mask => Tensor::new(node.layout.clone(), node.layout.mask_table())?,
             Kind::Derived { edge, .. } => match edge {
@@ -366,17 +438,12 @@ pub fn evaluate(
             )));
         }
         values[i] = Some(value);
+        parts.add(part, start);
     }
+    let start = Instant::now();
+    drop(split);
+    parts.add("drop", start);
     let mut values: Vec<Tensor<F>> = values.into_iter().map(Option::unwrap).collect();
-    let missing: Vec<(Id, usize)> = graph
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, n)| match n.kind {
-            Kind::Multiplicity { instance } if !given.contains_key(&n.name) => Some((i, instance)),
-            _ => None,
-        })
-        .collect();
     if !missing.is_empty() {
         if !derive {
             return Err(GkrError::Graph("no value for the multiplicities".into()));
@@ -400,20 +467,36 @@ pub fn evaluate(
                 "multiplicity",
                 &Cost::time(start.elapsed().as_secs_f64()),
             );
+            parts.add("multiplicity", start);
         }
     }
+    parts.print("evaluate");
     Ok(values)
+}
+
+/// Every node's values under the given advice completed with its honest limbs and
+/// multiplicities: what `evaluate` gives on the witness of `complete`, in one
+/// evaluation, the given tensors moved rather than copied. `prove_evaluated` proves
+/// from them.
+pub fn complete_values(
+    graph: &Graph,
+    given: Witness,
+    sheet: &mut CostSheet,
+) -> Result<Vec<Tensor<F>>> {
+    evaluate_given(graph, Given::Moved(given.values), true, sheet)
 }
 
 /// The committed tensors of a witness completed with the honest limbs and
 /// multiplicities of the given advice.
 pub fn complete(graph: &Graph, given: &Witness, sheet: &mut CostSheet) -> Result<Witness> {
     let values = evaluate(graph, &given.values, true, sheet)?;
+    crate::profile::stage("complete: every node's values");
     let mut out = Witness::default();
     for (n, v) in graph.nodes.iter().zip(values) {
         if n.kind.is_committed() && !matches!(n.kind, Kind::Derived { .. }) {
             out.insert(&n.name, v);
         }
     }
+    crate::profile::stage("complete: the committed kept");
     Ok(out)
 }
