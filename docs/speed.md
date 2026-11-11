@@ -608,6 +608,9 @@ for the compute of the cut by blocks. One block alone on a node takes 20 s, so t
 12 nodes would give about 33 s (estimate), near the floor of the statement and the
 longest chunk, the part of a block before its item attention, of 19 s. The price is
 in the proofs, 751.8 MB against 328.5 MB, and in the verifier, 13.4 s against 5.2 s.
+The cut by blocks therefore stays the default of `prove-offline`, and `--cut column`
+is for the cases where the latency matters more than the proofs, or where a block
+chunk no longer fits a node: it peaks at 105 GB at N = 2048 and grows as N².
 At N = 1024 the layout of `column_node.sh`, tuned for N = 2048, loses to the cut by
 blocks. Nothing here is measured past N = 2048, where the exports stop; a column
 chunk of 11 GB there would be of about 176 GB at N = 8192 (estimate, as N²), which

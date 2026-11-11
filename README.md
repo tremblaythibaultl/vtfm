@@ -33,7 +33,7 @@ exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
     cargo run --release -- prove-online --run cmc_s0_N128 --policy reduced --limb-bits 16
     cargo test --release --test tabpfn -- --ignored  # six runs, every mutation, com_W and com_KV bound
     cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --csv chunks.csv   # --limb-bits 22 --policy reduced+wide26 by default
-    cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --list
+    cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --list   # blocks are the default cut; columns: half the latency, twice the proofs
     cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --chunk 5,6
     cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --prepare st   # the statement, once
     cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --prepared st --chunk 3 --no-verify --out proofs
