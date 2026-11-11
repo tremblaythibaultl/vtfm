@@ -10,6 +10,9 @@ the same range checks and the same cut by blocks. They are four:
 3. the 12 block chunks of phase A proven by as many processes, and verified together;
 4. BLAKE2s-256 in place of Keccak-256, the one hash of the crate since.
 
+Section 5, written after the four, takes the prover's passes outside the sumchecks
+and the rates of WHIR's rounds; it does change one parameter of WHIR.
+
 The before is the crate at `4e48868`, re-measured here on the same nodes; no number
 below is compared with the older code of `m8.md`. A query is row 0 of
 PhishingWebsites at N = 1024 (F = 30) at 16 threads, a chunk is block 3 of its cut by
@@ -361,6 +364,76 @@ which lose less than 2^-29 of a bit together, far above the 100 bits of a term. 
 personalisations make the leaf, the node and the plain hash three functions, so that
 neither a leaf nor a node is ever a message of another use. The grinding of LogUp
 draws its bits from the same transcript and keeps its bits too.
+
+## 5. The prover's passes and the rates of WHIR's rounds
+
+An audit of the prover's time by component (`ZKTFM_PROFILE`, `scripts/prof`) found
+four passes outside the sumchecks which ran on one thread or copied their input, and
+one parameter of WHIR. The before is the crate at `e57e53a`. The measurements are on
+one Rorqual node (EPYC 9654), the runs of a table alternated in one job, with the
+binding of Section 2: jobs 26343251 and 26344427, whose outputs are in `~/zktfm-audit`
+and `~/zktfm-audit2` on the cluster.
+
+*The passes* (`43091b9`). They change no message of a proof: the digests of
+`examples/fingerprint.txt` are reproduced.
+
+- The multiplicities of a lookup instance were counted in atomic counters shared by
+  all threads, which contend on the tables of 2 and 4 rows. They are now counted in
+  one histogram per task and merged (`logup::instance::multiplicities`);
+- the values of the boxes of a stack were computed one after the other, each on a
+  copy of its slice. They are computed in parallel on the stack (`pcs::whir`);
+- the weights of the sumcheck which batches the claims of a stack were filled claim
+  by claim. They are filled in parallel over disjoint runs of nested boxes
+  (`sumcheck::batch::weights`);
+- the first round of a layer of a fraction tree copied the layer into four tables of
+  its halves. It reads the layer in place (`sumcheck::rounds`), and the leaves of the
+  sites of a stack are written and evaluated in parallel.
+
+**Table 11: the passes, PhishingWebsites at N = 1024, the default settings. A query
+is the median of three runs, block 3 two runs. The proofs are the same bytes.**
+
+| Proof | Measure | `e57e53a` | `43091b9` |
+|---|---|---|---|
+| query, 16 threads | prover (s) | 4.13 (4.11 to 4.13) | 2.86 (2.84 to 2.89) |
+| block 3, 32 threads | prover (s) | 62.8, 63.6 | 48.9, 49.2 |
+| | multiplicities (s) | 9.74 | 3.36 |
+| | box values (s) | 3.75 | 0.43 |
+| | batching sumchecks (s) | 9.18 | 6.68 |
+| | range and lookup trees (s) | 22.9 | 15.0 |
+| | wall-clock (s) | 89 to 90 | 69 |
+
+*The rates.* `p3-whir` grows `log2` of the inverse rate by `folding − 1` per round,
+i.e. by 3 here, so that the domain of each round is half the one before, and the
+rounds of an opening together encode and hash about as much as the commitment did.
+`WhirParams::rate_step` sets the growth. At 2, the
+default since this section, the domain is divided by 4 per round, the later rounds
+take more queries each on smaller trees, and every error term keeps its 100 bits.
+`WhirParams::describe` states the step, so that the statements bind it and every
+digest under WHIR moves (`examples/fingerprint.txt`).
+
+**Table 12: the step of the rates, the same runs under `--limb-bits 22 --policy
+reduced` for block 3 (job 26344427). The bound is the union of the terms of one
+opening of a stack of 2^24 as `p3-whir` composes it (`security_at_sizes`).**
+
+| Step | Query, prover (s) | Query, proof (B) | Block 3, prover (s) | Block 3, WHIR openings (s) | Block 3, proof (MB) | Bound at 2^24 (bits) |
+|---|---|---|---|---|---|---|
+| 3 | 2.86 (2.84 to 2.89) | 2,084,846 | 38.3 | 6.24 | 15.65 | 97.58 |
+| 2 | 2.60 (2.58 to 2.61) | 2,023,374 | 36.1 | 3.75 | 14.78 | 97.59 |
+| 1 | 2.52 (2.49 to 2.54) | 2,010,838 | 34.5 | 3.08 | 14.57 | 97.67 |
+
+We observe that step 2 takes 9% off a query and 6% off a chunk, for proofs 3 to 6%
+smaller. The verifier of a query does not move, at 0.19 to 0.21 s. Step 1 gains
+about half as much again and is one field of `WhirParams` away; we keep step 2. The composed bound of an
+opening is unchanged at the largest stack, 2^24, and lower by at most 0.2 bits on
+smaller stacks (98.1 against 98.2 bits at 2^22, 98.2 against 98.4 at 2^20). The
+union bound of a whole proof (`security_budget`) is of 96.0 bits for a query, as
+before, of 91.6 to 92.0 bits for a block chunk against 91.9 to 92.3, and of 88.3 bits
+for the whole one-time phase against 88.5.
+
+The hiding WHIR and the masked proofs left the code between the two changes
+(`1ae1beb`): the project no longer needs zero-knowledge, and the randomness `p3-whir`
+adds to a hiding encoding does not fit the smaller domains of step 2 on the stacks of
+2^13 and 2^14, which step 3 allowed.
 
 ## Items 1 to 3 together
 

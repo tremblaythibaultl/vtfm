@@ -289,29 +289,12 @@ macro_rules! with_pcs {
                 $body
             }
             "whir" => {
-                let $p = &WhirPcs::new(whir_params()?);
+                let $p = &WhirPcs::default();
                 $body
             }
             other => anyhow::bail!("unknown commitment {other}"),
         }
     };
-}
-
-/// The parameters of WHIR: the defaults, with the step of the rates of
-/// `$ZKTFM_WHIR_RATE_STEP` when it is set, for measurements. The statements bind the
-/// step through `WhirParams::describe`.
-fn whir_params() -> anyhow::Result<zktfm::pcs::WhirParams> {
-    let mut params = zktfm::pcs::WhirParams::default();
-    if let Ok(step) = std::env::var("ZKTFM_WHIR_RATE_STEP") {
-        params.rate_step = step.parse()?;
-        anyhow::ensure!(
-            (1..params.folding).contains(&params.rate_step),
-            "a rate step of {} under a folding of 2^{}",
-            params.rate_step,
-            params.folding
-        );
-    }
-    Ok(params)
 }
 
 fn main() -> anyhow::Result<()> {

@@ -40,7 +40,8 @@ The proof system is a tensor GKR over Goldilocks with sumchecks for the relation
 LogUp-GKR for the lookups and range checks, and WHIR as the polynomial commitment
 (`gkr.md`, `logup.md`, `whir.md`). The union bound of a whole proof is of 96.0 bits
 for a query, 91.9 to 92.3 bits for a block chunk and 88.5 bits for the whole one-time
-phase at the defaults of 100 bits per WHIR term and per LogUp instance. At 110 bits
+phase at the defaults of 100 bits per WHIR term and per LogUp instance (91.6 to 92.0
+and 88.3 bits under the rates of `speed.md`, Section 5, the default since). At 110 bits
 for both, which `m8.md` recommends and which we did not make the default, it is of
 103.7, 99.8 to 100.2 and 96.4 bits, for openings 10% larger (`m8.md`, Tables 12 and
 13).

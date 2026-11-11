@@ -78,9 +78,11 @@ pub struct WhirParams {
     /// into several, each with its root and its proof.
     pub max_stack: usize,
     /// By how much `log2` of the inverse rate grows at each round after the first
-    /// code, at most `folding − 1`, the default, at which the domain halves per
-    /// round; a smaller step shrinks the domain of the later rounds faster, for more
-    /// queries on them.
+    /// code, at most `folding − 1`, at which the domain halves per round, the
+    /// schedule of `p3-whir`. A smaller step shrinks the domains of the later rounds
+    /// faster, for more queries on them: at 2, the default, the domain is divided
+    /// by 4 per round, and the opening of a stack of 2^24 takes 0.6 of its time at
+    /// step 3, for a smaller proof and the same bound (`docs/speed.md`, Section 5).
     pub rate_step: usize,
 }
 
@@ -93,7 +95,7 @@ impl Default for WhirParams {
             folding: 4,
             pow_bits: 16,
             max_stack: MAX_STACK,
-            rate_step: 3,
+            rate_step: 2,
         }
     }
 }
@@ -102,17 +104,12 @@ impl WhirParams {
     /// The protocol on a stack of `2^num_variables`.
     fn protocol(&self, num_variables: usize) -> ProtocolParameters {
         let folding_factor = FoldingFactor::Constant(self.folding);
-        // The default step leaves the rates to `p3-whir`, as before the step existed.
-        let round_log_inv_rates = if self.rate_step + 1 == self.folding {
-            vec![]
-        } else {
-            let rounds = folding_factor
-                .compute_folding_schedule(num_variables)
-                .map_or(0, |s| s.len().saturating_sub(1));
-            (1..=rounds)
-                .map(|i| self.starting_log_inv_rate + self.rate_step * i)
-                .collect()
-        };
+        let rounds = folding_factor
+            .compute_folding_schedule(num_variables)
+            .map_or(0, |s| s.len().saturating_sub(1));
+        let round_log_inv_rates = (1..=rounds)
+            .map(|i| self.starting_log_inv_rate + self.rate_step * i)
+            .collect();
         ProtocolParameters {
             starting_log_inv_rate: self.starting_log_inv_rate,
             round_log_inv_rates,
@@ -126,16 +123,12 @@ impl WhirParams {
     /// The parameters and the hash of the trees and the transcript, which the
     /// statements bind.
     pub fn describe(&self) -> String {
-        let step = if self.rate_step + 1 == self.folding {
-            String::new()
-        } else {
-            format!(", rate step {}", self.rate_step)
-        };
         format!(
-            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}{step}, {} bits of grinding, stacks of 2^{}, hash {}",
+            "WHIR {} bits per term, {:?}, rate 2^-{} and 2^-{} more per round, folding 2^{}, {} bits of grinding, stacks of 2^{}, hash {}",
             self.security_level,
             self.assumption,
             self.starting_log_inv_rate,
+            self.rate_step,
             self.folding,
             self.pow_bits,
             self.max_stack,
@@ -883,13 +876,18 @@ mod tests {
                 assert!(bits > 95.0);
             }
         }
-        // The Johnson bound leaves a list and needs more grinding beyond 2^22.
-        let johnson = WhirPcs::new(WhirParams {
-            assumption: SecurityAssumption::JohnsonBound,
-            ..WhirParams::default()
-        });
-        assert!(johnson.security(22, 1).unwrap().1 > 4.0);
-        assert!(johnson.security(24, 1).is_err());
+        // The Johnson bound leaves a list, and at the step of `p3-whir`, where the
+        // domain halves per round, it needs more grinding beyond 2^22.
+        let johnson = |rate_step| {
+            WhirPcs::new(WhirParams {
+                assumption: SecurityAssumption::JohnsonBound,
+                rate_step,
+                ..WhirParams::default()
+            })
+        };
+        assert!(johnson(2).security(22, 1).unwrap().1 > 4.0);
+        assert!(johnson(2).security(24, 1).unwrap().1 > 4.0);
+        assert!(johnson(3).security(24, 1).is_err());
     }
 
     /// The price of a higher target per error term under unique decoding (M8): the
