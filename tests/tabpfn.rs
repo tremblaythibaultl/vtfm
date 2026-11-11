@@ -418,6 +418,10 @@ fn settings_verify() {
             grouping: Grouping::PerSite,
             ..Settings::default()
         },
+        Settings {
+            policy: zktfm::gkr::CommitPolicy::default().with_wide_exp(26, 64),
+            ..Settings::default()
+        },
     ] {
         prove_row(&params, &run, &s, 1, &settings);
     }
@@ -591,6 +595,96 @@ fn mutations_are_rejected() {
     if !rejected_at(&result, "lookup exp") {
         failures.push(format!(
             "{}: expected lookup exp, got {result:?}",
+            mult.name
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The softmax under the wide table of the exponential (`CommitPolicy::wide_exp`): a
+/// site has no select, and a change of its maximum, of an exponential or of a
+/// remainder is rejected by the lookup of `(index, e)`, as is the exponential of a
+/// pair beyond the table set to a non-zero value and that of a pair within it set to
+/// zero.
+#[test]
+#[ignore]
+fn wide_exponential_mutations_are_rejected() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let s = setup(&params, &run);
+    let settings = Settings {
+        policy: zktfm::gkr::CommitPolicy::default().with_wide_exp(26, 64),
+        ..Settings::default()
+    };
+    let query = Query::of_run(&params, &run, 0).unwrap();
+    let graph = tabpfn::graph(&params, query.dims, &settings).unwrap();
+    let (given, _) = row_witness(&graph, &params, &run, 0, &settings.policy).unwrap();
+    let honest = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+    run_query(&params, &s, &graph, &settings, &query, &honest).unwrap();
+    for site in ["block0.feature", "block0.item.test", "block11.item.test"] {
+        assert!(graph.id(&format!("{site}.beyond")).is_none(), "{site}");
+    }
+    let mut failures = Vec::new();
+    let mut check = |name: &str, bad: Witness| {
+        let q = forged_query(&graph, &query, &bad);
+        let result = run_query(&params, &s, &graph, &settings, &q, &bad);
+        if !rejected_at(&result, "lookup expw") {
+            failures.push(format!("{name}: expected lookup expw, got {result:?}"));
+        }
+    };
+    for name in [
+        "block0.feature.q",
+        "block0.feature.k",
+        "block0.feature.max",
+        "block0.feature.e",
+        "block0.feature.exp.rem",
+        "block0.item.q",
+        "block0.item.test.max",
+        "block0.item.test.e",
+        "block0.item.test.exp.rem",
+        "block11.feature.max",
+        "block11.item.test.e",
+    ] {
+        let at = first_real(&graph, name);
+        check(
+            name,
+            forge(&graph, &given.mutated(name, at, F::ONE).unwrap()),
+        );
+    }
+    // A pair beyond the table given the exponential of index 0, and a pair within it
+    // given 0.
+    let name = "block0.item.test.e";
+    let e = given.values[name].evals();
+    let mask = graph.node(name).unwrap().layout.mask_table::<F>();
+    let real = |x: &usize| !mask[*x].is_zero();
+    let top = F::from_u64(params.exp_body[0] as u64);
+    if let Some(beyond) = (0..e.len()).filter(real).find(|&x| e[x].is_zero()) {
+        check(
+            "a pair beyond the table",
+            forge(&graph, &given.mutated(name, beyond, top).unwrap()),
+        );
+    }
+    let within = (0..e.len())
+        .filter(real)
+        .find(|&x| !e[x].is_zero())
+        .unwrap();
+    check(
+        "a pair within the table",
+        forge(&graph, &given.mutated(name, within, -e[within]).unwrap()),
+    );
+    // A multiplicity of the wide table.
+    let mult = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, Kind::Multiplicity { .. }) && n.name.starts_with("expw"))
+        .unwrap();
+    let forged = forge(&graph, &given);
+    let bad = forged.mutated(&mult.name, 0, F::ONE).unwrap();
+    let result = run_query(&params, &s, &graph, &settings, &query, &bad);
+    if !rejected_at(&result, "lookup expw") {
+        failures.push(format!(
+            "{}: expected lookup expw, got {result:?}",
             mult.name
         ));
     }

@@ -58,6 +58,34 @@ pub fn exp_table(params: &Params) -> Result<Table<F>> {
     )?)
 }
 
+/// The prefix of the names of the wide tables of the exponential, `expw<bits>`.
+pub const EXP_WIDE: &str = "expw";
+
+/// The most bits of the indices of a wide table of the exponential.
+pub const EXP_WIDE_MAX: u32 = 26;
+
+/// The exponential on every index below `2^bits`: `T[j]` at `j < 2^16` and 0 from
+/// `2^16` on, i.e. the table `exp` with its trailing row repeated, so that one lookup
+/// of `(index, e)` proves the exponential of a pair within or beyond the table and
+/// that its index is in `[0, 2^bits)`. Public: the verifier evaluates its column.
+pub fn exp_wide_table(params: &Params, bits: u32) -> Result<Table<F>> {
+    let body = &params.exp_body;
+    if bits > EXP_WIDE_MAX || 1usize << bits < body.len() || body.last() != Some(&0) {
+        return Err(TabpfnError::Statement(format!(
+            "a wide exponential of 2^{bits} rows over a table of {}",
+            body.len()
+        )));
+    }
+    let mut e = vec![0i64; 1 << bits];
+    e[..body.len()].copy_from_slice(body);
+    Ok(Table::new(
+        &format!("{EXP_WIDE}{bits}"),
+        1 << bits,
+        0,
+        &[("e", &e)],
+    )?)
+}
+
 /// GELU on `[−bound, bound)`, indexed by the input.
 pub fn gelu_table(params: &Params) -> Result<Table<F>> {
     let bound = params

@@ -464,12 +464,24 @@ fn statement(params: Params, hidden: Option<u32>) -> (Params, Params) {
     }
 }
 
+/// A commit policy: `default`, `reduced` or `cut`, then `+wide<w>` for the
+/// exponential of a softmax in one table over every index of its site, at the sites
+/// of indices of at most `w` bits and of at least a quarter as many pairs as the
+/// table has rows, e.g. `reduced+wide26`.
 fn parse_policy(policy: &str) -> anyhow::Result<CommitPolicy> {
-    Ok(match policy {
+    let (base, wide) = match policy.split_once("+wide") {
+        Some((base, w)) => (base, Some(w.parse::<u32>()?)),
+        None => (policy, None),
+    };
+    let base = match base {
         "default" => CommitPolicy::default(),
         "reduced" => CommitPolicy::reduced_quotients(),
         "cut" => CommitPolicy::default().with_cut("stream"),
         other => anyhow::bail!("unknown policy {other}"),
+    };
+    Ok(match wide {
+        Some(w) => base.with_wide_exp(w, zktfm::gkr::WideExp::FILL),
+        None => base,
     })
 }
 
@@ -640,7 +652,7 @@ fn prove_online<P: Pcs<F, EF>>(
         * graph
             .sites
             .iter()
-            .filter(|s| s.shape.table() == "exp")
+            .filter(|s| s.shape.table().starts_with("exp"))
             .map(|s| s.shape.layout().real_sizes().iter().product::<usize>())
             .sum::<usize>();
     let size = proof.size(pcs);

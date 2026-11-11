@@ -435,6 +435,59 @@ The hiding WHIR and the masked proofs left the code between the two changes
 adds to a hiding encoding does not fit the smaller domains of step 2 on the stacks of
 2^13 and 2^14, which step 3 allowed.
 
+## 6. The exponential of the softmax in one wide table
+
+Not the default: `--policy <base>+wide<w>`, e.g. `reduced+wide26`
+(`CommitPolicy::wide_exp`). Past N = 1024 the one-time phase is the softmax of the
+item attention, whose pairs grow as N² (59% of block 3 at N = 2048 under limbs of 22
+bits). A pair proves `e = T[min(h, 2^16)]` for `d = 2^7 h + ρ ≥ 0`. The graph of
+`tabpfn.md` commits `ρ`, the select `σ` of the pairs beyond the table and `e`, looks
+`(ι, e, σ)` up in the table of the exponentials, and range-checks `σ · (h − 2^16)`,
+in two limbs when the indices of the site pass the limb. A wide site instead looks
+`(h, e)` up in a table of the exponential over every index of the site, `T[j]` below
+`2^16` and 0 from there on. The lookup shows `h` in `[0, 2^b)` and `e` at once, so
+that the select, its product with the index and the range check leave: a pair commits
+`ρ` and `e` and makes two lookups, where it committed three to five values and made
+three or four. The relation is the same, and so are the logits and `com_KV`.
+
+The table of a site has the bits of its indices, 19 to 26 for the item attention of
+the checkpoint, and is public: the verifier evaluates its column, of 2^26 entries at
+most. A table larger than its lookups costs more than the select it replaces, so a
+site is wide when its pairs are at least a quarter of the rows of its table
+(`WideExp::holds`), which the sizes of the statement decide. A query has no such
+site up to N = 2048 and keeps its graph.
+
+**Table 13: a block chunk of PhishingWebsites under `--limb-bits 22` and `--policy
+reduced`, with and without `+wide26`, at 32 threads (jobs 26402446 and 26405917;
+block 8 has the widest indices, 26 bits). Prover (s) / peak (GB) / proof (MB).**
+
+| N | Block | The select | Wide |
+|---|---|---|---|
+| 1024 | 3 | 35.2 / 54.2 / 14.77 | 28.5 / 46.1 / 12.81 |
+| 1024 | 8 | 41.1 / 66.4 / 18.56 | 30.8 / 54.9 / 14.29 |
+| 2048 | 3 | 98.2 / 152.8 / 36.56 | 73.8 / 119.6 / 29.28 |
+| 2048 | 8 | 116.8 / 201.8 / 51.63 | 77.1 / 124.7 / 30.55 |
+
+**Table 14: the one-time phase at N = 2048 as 12 processes of 32 threads on 6 nodes,
+the layout of `scripts/prof/par.sbatch`: the crate at `e57e53a` under its defaults
+(job 25751764) and this branch under `--limb-bits 22 --policy reduced+wide26` (job
+26405918). Both are accepted by `verify-offline` and give the same `com_KV`.**
+
+| Measure | `e57e53a` | Wide, limbs of 22, reduced quotients |
+|---|---|---|
+| wall-clock (s) | 284.6 | 119.4 |
+| prover of a chunk (s) | 201 to 211 | 73.4 to 76.5 |
+| peak of a chunk (GB) | up to 224 | 119 to 125 |
+| proofs (MB) | 618.5 | 328.5 |
+| verifier (s) | 7.78 | 5.92 |
+
+We observe that the quadratic term of a chunk, fitted on N = 512 to 2048, falls from
+about 15.7 s to about 10.4 s per `(N / 1024)²` at 32 threads, after the 39 s or so of
+`e57e53a`. At N = 1024 the same settings prove the 12 chunks in 357 s of prover
+summed and 77 s of wall-clock time on two nodes (job 26405919): a chunk is then of
+32 s of prover in a process of 50 to 76 s, and the pass of phase A, the advice and
+the completion of each process are what remain.
+
 ## Items 1 to 3 together
 
 **Table 8: mimalloc, Keccak-256 and the threads bound to their cores (job 25687341 and

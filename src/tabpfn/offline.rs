@@ -351,7 +351,7 @@ pub fn pairs(graph: &Graph) -> usize {
     graph
         .sites
         .iter()
-        .filter(|s| s.shape.table() == "exp")
+        .filter(|s| s.shape.table().starts_with("exp"))
         .map(|s| s.shape.layout().real_sizes().iter().product::<usize>())
         .sum()
 }

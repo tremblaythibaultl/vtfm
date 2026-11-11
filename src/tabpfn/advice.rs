@@ -271,6 +271,16 @@ impl<'a> Advice<'a> {
             .get(&key)
             .ok_or_else(|| TabpfnError::Witness(format!("no clamp width for {key}")))?;
         let (top, bottom) = ((1i64 << (clamp - 1)) - 1, -(1i64 << (clamp - 1)));
+        // Under a wide table of the exponential the site has no select, and every
+        // index must be in the table.
+        let score_key = format!("{clamps}:scores");
+        let score_bits = *self
+            .params
+            .clamp_bits
+            .get(&score_key)
+            .ok_or_else(|| TabpfnError::Witness(format!("no clamp width for {score_key}")))?;
+        let wide = super::arith::wide_site(self.policy.wide_exp, score_bits, scores.len())
+            .map(|bits| 1i64 << bits);
         let keys = scores.last_dim();
         let rows = scores.len() / keys;
         let d = y.last_dim();
@@ -295,6 +305,11 @@ impl<'a> Advice<'a> {
                     rho[j] = diff & ((1 << shift) - 1);
                     let h = diff >> shift;
                     sigma[j] = i64::from(h >= size);
+                    if wide.is_some_and(|rows| h >= rows) {
+                        return Err(TabpfnError::Witness(format!(
+                            "{site}: the index {h} of pair ({row}, {j}) beyond the wide table"
+                        )));
+                    }
                     if ex[j] != table[h.min(size) as usize] {
                         return Err(differs(&format!("{site}: the exponential ({row}, {j})")));
                     }
@@ -331,11 +346,13 @@ impl<'a> Advice<'a> {
             &pair_axes,
             IntTensor::new(pair_shape.clone(), rho),
         );
-        self.put(
-            &format!("{site}.beyond"),
-            &pair_axes,
-            IntTensor::new(pair_shape.clone(), sigma),
-        );
+        if wide.is_none() {
+            self.put(
+                &format!("{site}.beyond"),
+                &pair_axes,
+                IntTensor::new(pair_shape.clone(), sigma),
+            );
+        }
         self.put(
             &format!("{site}.e"),
             &pair_axes,
