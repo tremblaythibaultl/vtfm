@@ -47,11 +47,7 @@ exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
     cargo run --release -- prove-prep --run PhishingWebsites_s0_N1024   # the preprocessing proof (M9)
     bash scripts/m9/laptop.sh                # the measurements of docs/m9.md, in results/m9/raw
     bash scripts/m9/fidelity.sh              # the fidelity run of M9 on Rorqual
-    cargo run --release -- commit-params --hidden   # hidden weights (M10a), setup proof
-    cargo run --release -- prove-offline --run cmc_s0_N128 --chunk 3 --hidden --width-floor 24
-    cargo test --release --test hidden -- --ignored   # hidden weights: a query and a chunk at N = 128
     cargo test --release --test ensemble -- --ignored # three members of cmc at N = 128
-    ZKTFM_HIDDEN=1 cargo test --release --test tabpfn -- --ignored   # M5's tests under hidden weights
     RAYON_NUM_THREADS=1 cargo run --release --example fingerprint   # digests of default proofs, to compare two versions
     python3 scripts/m8/summarise.py          # the tables of docs/m8.md from results/m8
     (cd ../quantization_experiments && PYTHONPATH=. .venv/bin/python ../zktfm/scripts/m8/fit.py)

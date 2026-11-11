@@ -296,12 +296,11 @@ impl<'a> QueryGraph<'a> {
             "activation",
         )?;
         b.scope("residual additions", "embed.column");
-        let embed = b.combine(
+        Ok(b.combine(
             "embed",
             &[(xf, F::ONE), (xt, F::ONE), (ce, F::ONE)],
             "stream",
-        )?;
-        self.a.embed_checked(embed)
+        )?)
     }
 
     /// The graph of a query under a commit policy, in limbs of `limb_bits` bits.

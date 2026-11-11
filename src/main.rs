@@ -125,14 +125,6 @@ enum Command {
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
-        /// Hidden weights (M10a): declare the width of every parameter, commit the
-        /// tables apart, and verify with the metadata and the tables alone.
-        #[arg(long)]
-        hidden: bool,
-        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
-        /// parameter of at most 24 bits at 24.
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
     },
     /// Prove and verify a query: test row `row` of a run against `com_W` and the
     /// cache of its training set (`com_KV`), and print the times, sizes and costs.
@@ -175,14 +167,6 @@ enum Command {
         /// exports).
         #[arg(long)]
         raw: bool,
-        /// Hidden weights (M10a): declare the width of every parameter, commit the
-        /// tables apart, and verify with the metadata and the tables alone.
-        #[arg(long)]
-        hidden: bool,
-        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
-        /// parameter of at most 24 bits at 24.
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
     },
     /// Prove and verify the preprocessing of a run (M9): that the model inputs of its
     /// training rows (`com_X`) and its statistics (`com_S`) are those of its raw rows
@@ -259,14 +243,6 @@ enum Command {
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
-        /// Hidden weights (M10a): declare the width of every parameter, commit the
-        /// tables apart, and verify with the metadata and the tables alone.
-        #[arg(long)]
-        hidden: bool,
-        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
-        /// parameter of at most 24 bits at 24.
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
     },
     /// Verify phase A from the chunk proofs `prove-offline --out` wrote, by one
     /// process or several: they must share one statement and cover the cut, each
@@ -292,10 +268,6 @@ enum Command {
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
-        #[arg(long)]
-        hidden: bool,
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
     },
 }
 
@@ -348,16 +320,9 @@ fn main() -> anyhow::Result<()> {
                 p, dims, &policy, &grouping, limb_bits, csv
             ))
         }
-        Command::CommitParams {
-            dir,
-            out,
-            pcs,
-            hidden,
-            width_floor,
-        } => {
+        Command::CommitParams { dir, out, pcs } => {
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
-            let hidden = hidden.then_some(width_floor);
-            with_pcs!(pcs, |p| commit_params(p, dir, out, hidden))
+            with_pcs!(pcs, |p| commit_params(p, dir, out))
         }
         Command::ProveOnline {
             dir,
@@ -371,8 +336,6 @@ fn main() -> anyhow::Result<()> {
             cache_openings,
             batch,
             raw,
-            hidden,
-            width_floor,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -392,8 +355,7 @@ fn main() -> anyhow::Result<()> {
                 &settings,
                 csv,
                 &cache_openings,
-                raw,
-                hidden.then_some(width_floor)
+                raw
             ))
         }
         Command::ProvePrep { dir, run, pcs } => {
@@ -416,8 +378,6 @@ fn main() -> anyhow::Result<()> {
             prepared,
             no_verify,
             pcs,
-            hidden,
-            width_floor,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -441,7 +401,6 @@ fn main() -> anyhow::Result<()> {
                 &settings,
                 (csv, cost_csv, out.as_deref()),
                 (prepare.as_deref(), prepared.as_deref(), !no_verify),
-                hidden.then_some(width_floor),
             ));
             zktfm::profile::stage("drop: the statement, the run and the parameters");
             result
@@ -454,8 +413,6 @@ fn main() -> anyhow::Result<()> {
             grouping,
             limb_bits,
             pcs,
-            hidden,
-            width_floor,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -463,29 +420,8 @@ fn main() -> anyhow::Result<()> {
                 grouping: parse_grouping(&grouping)?,
             };
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2);
-            with_pcs!(pcs, |p| verify_offline(
-                p,
-                dir,
-                &run,
-                &proofs,
-                &settings,
-                hidden.then_some(width_floor),
-            ))
+            with_pcs!(pcs, |p| verify_offline(p, dir, &run, &proofs, &settings))
         }
-    }
-}
-
-/// The statement of a parameter file and what its verifier holds: under hidden
-/// weights of least width `floor` (M10a), the file with its declared widths, and the
-/// file without its weights.
-fn statement(params: Params, hidden: Option<u32>) -> (Params, Params) {
-    match hidden {
-        Some(floor) => {
-            let params = tabpfn::hidden::declare(&params, floor);
-            let verifier = tabpfn::hidden::without_weights(&params);
-            (params, verifier)
-        }
-        None => (params.clone(), params),
     }
 }
 
@@ -523,17 +459,9 @@ fn parse_grouping(grouping: &str) -> anyhow::Result<Grouping> {
     })
 }
 
-fn commit_params<P: Pcs<F, EF>>(
-    pcs: &P,
-    dir: PathBuf,
-    out: Option<PathBuf>,
-    hidden: Option<u32>,
-) -> anyhow::Result<()>
-where
-    P::Commitment: PartialEq,
-{
+fn commit_params<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
     let start = Instant::now();
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    let params = Params::load(&dir.join("params.safetensors"))?;
     let load = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let com_w = tabpfn::commit_params(pcs, &params)?;
@@ -552,41 +480,8 @@ where
     let start = Instant::now();
     let views = tabpfn::prove_views(pcs, &params, &com_w)?;
     let prove = start.elapsed().as_secs_f64();
-    let widths = match hidden {
-        Some(_) => {
-            let start = Instant::now();
-            let w = tabpfn::hidden::prove_widths(pcs, &params, &com_w)?;
-            println!(
-                "setup proof, every parameter within its declared width: prove {:.3} s, {} B; widest rescale 2^{}",
-                start.elapsed().as_secs_f64(),
-                w.size(pcs).total(),
-                tabpfn::hidden::bounds(&params)?
-                    .linear
-                    .values()
-                    .max()
-                    .copied()
-                    .unwrap_or(0)
-            );
-            Some(w)
-        }
-        None => None,
-    };
     let start = Instant::now();
-    match &widths {
-        Some(w) => {
-            tabpfn::ComW::verified_hidden(
-                pcs,
-                &verifier,
-                com_w.commitments(),
-                com_w.digest(),
-                &views,
-                w,
-            )?;
-        }
-        None => {
-            tabpfn::ComW::verified(pcs, &params, com_w.commitments(), com_w.digest(), &views)?;
-        }
-    }
+    tabpfn::ComW::verified(pcs, &params, com_w.commitments(), com_w.digest(), &views)?;
     let verify = start.elapsed().as_secs_f64();
     let bytes: usize = views
         .openings
@@ -602,7 +497,6 @@ where
             "config_name": params.config_name,
             "config_hash": params.config_hash,
             "pcs": pcs.name(),
-            "hidden": params.hidden,
             "digest": com_w.hex_digest(),
             "commitments": com_w.commitments(),
             "tensors": layouts.keys().collect::<Vec<_>>(),
@@ -624,9 +518,8 @@ fn prove_online<P: Pcs<F, EF>>(
     csv: Option<PathBuf>,
     cache_openings: &[usize],
     raw: bool,
-    hidden: Option<u32>,
 ) -> anyhow::Result<()> {
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    let params = Params::load(&dir.join("params.safetensors"))?;
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
     let start = Instant::now();
@@ -668,12 +561,10 @@ fn prove_online<P: Pcs<F, EF>>(
         Some((com_s, schema)) => {
             let s = prep::TrustedStats::of(com_s, schema.clone());
             tabpfn::verify_raw_rows(
-                pcs, &verifier, &trusted, &s, &queries, settings, &proof, &mut tv,
+                pcs, &params, &trusted, &s, &queries, settings, &proof, &mut tv,
             )?
         }
-        None => tabpfn::verify_rows(
-            pcs, &verifier, &trusted, &queries, settings, &proof, &mut tv,
-        )?,
+        None => tabpfn::verify_rows(pcs, &params, &trusted, &queries, settings, &proof, &mut tv)?,
     }
     let verifier = start.elapsed().as_secs_f64();
     let graph = tabpfn::graph_from(&params, queries[0].dims, raw, settings)?;
@@ -692,13 +583,8 @@ fn prove_online<P: Pcs<F, EF>>(
         format!("rows {row} to {} in one proof", row + batch - 1)
     };
     println!(
-        "query under {}{}: {name} {rows_name}{}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        "query under {}: {name} {rows_name}{}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
         pcs.name(),
-        if hidden.is_some() {
-            ", hidden weights"
-        } else {
-            ""
-        },
         if raw { " from its raw row" } else { "" },
         run.dims.N,
         run.dims.G,
@@ -910,9 +796,8 @@ fn verify_offline<P: Pcs<F, EF>>(
     name: &str,
     proofs: &Path,
     settings: &Settings,
-    hidden: Option<u32>,
 ) -> anyhow::Result<()> {
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    let params = Params::load(&dir.join("params.safetensors"))?;
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
     let dims = train_dims(&run);
@@ -985,7 +870,7 @@ fn verify_offline<P: Pcs<F, EF>>(
         chunks,
     };
     let start = Instant::now();
-    let digest = offline::verify(pcs, &verifier, &trusted, settings, Some(cut), &proof)?;
+    let digest = offline::verify(pcs, &params, &trusted, settings, Some(cut), &proof)?;
     let verify = start.elapsed().as_secs_f64();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     println!(
@@ -1015,10 +900,9 @@ fn prove_offline<P: Pcs<F, EF>>(
     settings: &Settings,
     (csv, cost_csv, out): (Option<PathBuf>, Option<PathBuf>, Option<&Path>),
     (prepare, prepared, verify): (Option<&Path>, Option<&Path>, bool),
-    hidden: Option<u32>,
 ) -> anyhow::Result<()> {
     zktfm::profile::stage("start");
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    let params = Params::load(&dir.join("params.safetensors"))?;
     zktfm::profile::stage("load: the parameters");
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
@@ -1087,13 +971,8 @@ fn prove_offline<P: Pcs<F, EF>>(
     drop(graphs);
     zktfm::profile::stage("the boundaries the chunks read kept");
     println!(
-        "phase A under {}{}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
+        "phase A under {}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
         pcs.name(),
-        if hidden.is_some() {
-            ", hidden weights"
-        } else {
-            ""
-        },
         dims.n,
         dims.g,
         dims.columns(),
@@ -1128,7 +1007,7 @@ fn prove_offline<P: Pcs<F, EF>>(
     let trusted = TrustedTraining::of(&com_w, &com_x, dims);
     let statement = offline::Statement::new(
         pcs,
-        &verifier,
+        &params,
         &trusted,
         cut,
         off.com_kv.commitment(),
@@ -1146,7 +1025,7 @@ fn prove_offline<P: Pcs<F, EF>>(
             offline::prove_chunk(pcs, &params, &com_w, &com_x, &off, &run, chunk, settings)?;
         let start = Instant::now();
         if verify {
-            statement.verify_chunk(pcs, &verifier, settings, chunk, &proof)?;
+            statement.verify_chunk(pcs, &params, settings, chunk, &proof)?;
         }
         let verifier = start.elapsed().as_secs_f64();
         zktfm::profile::stage("verify");

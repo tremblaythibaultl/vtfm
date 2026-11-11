@@ -213,11 +213,6 @@ pub struct Params {
     pub gelu: Vec<i64>,
     /// Calibrated clamp width per `site:op` key.
     pub clamp_bits: BTreeMap<String, u32>,
-    /// Under hidden weights (M10a), the declared signed width of every committed
-    /// parameter, by the name `com_W` commits it under; `None` for public weights.
-    /// The statement binds the widths, and the setup proves every parameter within
-    /// its width, so that a verifier reads the widths here and never the weights.
-    pub hidden: Option<BTreeMap<String, u32>>,
 }
 
 impl Params {
@@ -337,7 +332,6 @@ impl Params {
             exp_head,
             gelu,
             clamp_bits,
-            hidden: None,
         })
     }
 

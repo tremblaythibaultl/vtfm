@@ -189,8 +189,6 @@ pub struct Commitments<P: Pcs<F, EF>> {
     /// The digest of the label, which for `com_W` holds the configuration and the
     /// metadata the graphs are built from, and of every commitment and its members.
     pub(crate) digest: [u8; 32],
-    /// The commitments a query opens, the first: one, or two under hidden weights.
-    pub(crate) whole: usize,
 }
 
 impl<P: Pcs<F, EF>> Commitments<P> {
@@ -207,7 +205,6 @@ impl<P: Pcs<F, EF>> Commitments<P> {
         Self {
             groups: Vec::new(),
             digest,
-            whole: 1,
         }
     }
 
@@ -254,11 +251,7 @@ impl<P: Pcs<F, EF>> Commitments<P> {
         let committed: Vec<Committed<P::Commitment>> =
             groups.iter().map(|g| g.committed.clone()).collect();
         let digest = digest_of(label, &committed)?;
-        Ok(Self {
-            groups,
-            digest,
-            whole: 1,
-        })
+        Ok(Self { groups, digest })
     }
 
     /// The commitments alone, which a verifier is given.
@@ -315,11 +308,6 @@ impl<P: Pcs<F, EF>> Commitments<P> {
         self.groups.iter().collect()
     }
 
-    /// The commitments of `com_W` a query opens.
-    pub fn whole(&self) -> &[Known<P>] {
-        &self.groups[..self.whole]
-    }
-
     pub fn hex_digest(&self) -> String {
         self.digest.iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -374,17 +362,11 @@ pub fn metadata(params: &Params) -> String {
         ));
     }
     for (site, layer) in &params.layers {
-        // Under hidden weights the width of the weights is the declared one, which the
-        // lines `width` below also bind; the checkpoint's is not published.
-        let weight_bits = match &params.hidden {
-            Some(widths) => widths.get(&format!("{site}.w")).copied().unwrap_or(0),
-            None => layer.weight_bits,
-        };
         out.push_str(&format!(
             "layer {site} {:?} shift={} weight_bits={} clamp={} out_frac={} bias={}\n",
             layer.weight.shape,
             layer.shift,
-            weight_bits,
+            layer.weight_bits,
             layer.clamp_bits,
             layer.out_frac_bits,
             layer.bias.is_some()
@@ -392,15 +374,6 @@ pub fn metadata(params: &Params) -> String {
     }
     for (key, bits) in &params.clamp_bits {
         out.push_str(&format!("clamp {key}={bits}\n"));
-    }
-    // Under hidden weights (M10a), the declared widths are the statement's: the setup
-    // proves every parameter within its width, and the bounds of the unclamped sites
-    // are derived from them.
-    if let Some(widths) = &params.hidden {
-        out.push_str("hidden weights\n");
-        for (name, bits) in widths {
-            out.push_str(&format!("width {name}={bits}\n"));
-        }
     }
     out
 }
@@ -445,7 +418,7 @@ pub fn com_w_layouts(params: &Params) -> Result<BTreeMap<String, Layout>> {
 /// `com_W` as the verifier holds it: its commitment and the members the metadata
 /// gives.
 pub fn com_w_committed<C: Clone>(params: &Params, commitments: &[C]) -> Result<Vec<Committed<C>>> {
-    let groups = com_w_groups_of(params, &com_w_layouts(params)?);
+    let groups = com_w_groups(&com_w_layouts(params)?);
     if groups.len() != commitments.len() {
         return Err(TabpfnError::Statement(format!(
             "{} commitments for the {} of com_W",
@@ -503,43 +476,9 @@ pub fn com_w_groups<T: Clone>(tensors: &BTreeMap<String, T>) -> Vec<BTreeMap<Str
         .collect()
 }
 
-/// The tensors of the commitments of `com_W` under the statement of `params`: those
-/// of `com_w_groups` for public weights. Under hidden weights (M10a) the whole holds
-/// the parameters alone, and the tables are a commitment of their own, second, which
-/// the verifier recomputes: the whole, the tables, then the other parts.
-fn com_w_groups_of<T: Clone>(
-    params: &Params,
-    tensors: &BTreeMap<String, T>,
-) -> Vec<BTreeMap<String, T>> {
-    if params.hidden.is_none() {
-        return com_w_groups(tensors);
-    }
-    let (tables, weights): (BTreeMap<String, T>, BTreeMap<String, T>) = tensors
-        .iter()
-        .map(|(n, t)| (n.clone(), t.clone()))
-        .partition(|(n, _)| com_w_group(n) == "tables");
-    let parts = com_w_groups(&weights);
-    std::iter::once(weights)
-        .chain(std::iter::once(tables))
-        .chain(parts.into_iter().skip(1))
-        .collect()
-}
-
-/// The commitments of `com_W` a query opens: the whole, and under hidden weights the
-/// tables too.
-pub fn com_w_whole<'a, T>(params: &Params, groups: &'a [T]) -> &'a [T] {
-    &groups[..if params.hidden.is_some() { 2 } else { 1 }]
-}
-
-/// The commitments of `com_W` whose consistency the views proof shows: every one but
-/// the tables under hidden weights, which the verifier recomputes.
-fn com_w_views<'a, T>(params: &Params, groups: &'a [T]) -> Vec<&'a T> {
-    groups
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| params.hidden.is_none() || i != 1)
-        .map(|(_, g)| g)
-        .collect()
+/// The commitment of `com_W` a query opens, the first.
+pub fn com_w_whole<T>(groups: &[T]) -> &[T] {
+    &groups[..1]
 }
 
 /// The commitments of `com_W` which the chunks of phase A open, the parts.
@@ -601,13 +540,6 @@ pub fn param_tensors(params: &Params) -> Result<BTreeMap<String, Tensor<F>>> {
         "embed.columns".to_string(),
         Tensor::<F>::from_int(&["group", "lane"], &params.column_embeddings)?,
     );
-    out.extend(table_tensors(params)?);
-    Ok(out)
-}
-
-/// The value columns of the large tables, by the names `com_W` commits them under.
-fn table_tensors(params: &Params) -> Result<BTreeMap<String, Tensor<F>>> {
-    let mut out = BTreeMap::new();
     for table in [exp_table(params)?, gelu_table(params)?] {
         for (c, name) in table.shape().column_names().into_iter().enumerate() {
             out.insert(name, table.column_tensor(c));
@@ -618,46 +550,16 @@ fn table_tensors(params: &Params) -> Result<BTreeMap<String, Tensor<F>>> {
 
 /// `com_W`: every parameter and the value columns of the large tables.
 pub fn commit_params<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<Commitments<P>> {
-    if params.hidden.is_some() {
-        super::hidden::check_widths(params)?;
-    }
-    commit_params_as_given(pcs, params)
-}
-
-/// For the tests only: `commit_params` without the prover's check of the declared
-/// widths of hidden weights, for a setup which declares widths its parameters exceed.
-#[doc(hidden)]
-pub fn commit_params_as_given<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<Commitments<P>> {
     let tensors = param_tensors(params)?;
     let label = params_label(params, &pcs.describe());
-    let com_w = if params.hidden.is_some() {
-        // The tables in a commitment of their own, which the verifier remakes.
-        Commitments {
-            whole: 2,
-            ..Commitments::grouped(pcs, &label, &com_w_groups_of(params, &tensors))?
-        }
-    } else {
-        Commitments::grouped(pcs, &label, &com_w_groups(&tensors))?
-    };
+    let com_w = Commitments::grouped(pcs, &label, &com_w_groups(&tensors))?;
     // What the verifier recomputes from the metadata alone.
-    let layouts = com_w_layouts(params)?;
-    if com_w.whole_layouts() != layouts && (params.hidden.is_none() || com_w.layouts() != layouts) {
+    if com_w.whole_layouts() != com_w_layouts(params)? {
         return Err(TabpfnError::Statement(
             "the tensors of com_W and the layouts of its metadata differ".into(),
         ));
     }
     Ok(com_w)
-}
-
-/// The commitment of the tables under hidden weights, which a verifier remakes from
-/// the parameter file's tables.
-pub fn commit_tables<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<P::Commitment> {
-    let tables = table_tensors(params)?;
-    let named: Vec<(&str, &Tensor<F>)> = tables.iter().map(|(n, t)| (n.as_str(), t)).collect();
-    Ok(Known::commit(pcs, &named)
-        .map_err(gkr_pcs)?
-        .committed
-        .commitment)
 }
 
 /// The cache as one tensor `(kv, block, column, key, dim)`, the last block's single
@@ -735,11 +637,6 @@ impl<C: Clone + serde::Serialize> ComW<C> {
         digest: [u8; 32],
         proof: &ViewsProof<P::Opening>,
     ) -> Result<Self> {
-        if params.hidden.is_some() {
-            return Err(TabpfnError::Statement(
-                "a com_W of hidden weights is accepted with its setup proof".into(),
-            ));
-        }
         if com_w_digest(&pcs.describe(), params, &commitments)? != digest {
             return Err(TabpfnError::Statement(
                 "the commitments of com_W are not those of its digest".into(),
@@ -752,51 +649,9 @@ impl<C: Clone + serde::Serialize> ComW<C> {
         })
     }
 
-    /// Published commitments of a `com_W` of hidden weights (M10a), accepted when
-    /// their digest is `digest`, which binds the declared widths; the commitment of
-    /// the tables is the one the verifier remakes from the parameter file; the views
-    /// proof of the other commitments verifies; and the setup proof shows every
-    /// parameter of the whole within its declared width. The verifier reads the
-    /// metadata and the tables of `params`, never its weights.
-    pub fn verified_hidden<P: Pcs<F, EF, Commitment = C>>(
-        pcs: &P,
-        params: &Params,
-        commitments: Vec<C>,
-        digest: [u8; 32],
-        views: &ViewsProof<P::Opening>,
-        widths: &super::hidden::WidthsProofOf<P>,
-    ) -> Result<Self>
-    where
-        C: PartialEq,
-    {
-        if params.hidden.is_none() {
-            return Err(TabpfnError::Statement(
-                "a setup proof of widths for public weights".into(),
-            ));
-        }
-        if com_w_digest(&pcs.describe(), params, &commitments)? != digest {
-            return Err(TabpfnError::Statement(
-                "the commitments of com_W are not those of its digest".into(),
-            ));
-        }
-        if commitments.get(1) != Some(&commit_tables(pcs, params)?) {
-            return Err(TabpfnError::Statement(
-                "the commitment of the tables is not the one of the parameter file".into(),
-            ));
-        }
-        let groups = com_w_committed(params, &commitments)?;
-        let viewed: Vec<Committed<C>> = com_w_views(params, &groups).into_iter().cloned().collect();
-        verify_views_of(pcs, &viewed, &digest, views)?;
-        super::hidden::verify_widths(pcs, params, &groups[0], &digest, widths)?;
-        Ok(Self {
-            commitments,
-            digest,
-        })
-    }
-
-    /// For the tests only: commitments taken without any check of `verified` or
-    /// `verified_hidden` (the digest, the remade tables, the views and widths proofs),
-    /// e.g. a statement which a test makes up and no proof reaches.
+    /// For the tests only: commitments taken without any check of `verified` (the
+    /// digest and the views proof), e.g. a statement which a test makes up and no
+    /// proof reaches.
     #[doc(hidden)]
     pub fn assume_consistent(commitments: Vec<C>, digest: [u8; 32]) -> Self {
         Self {
@@ -873,26 +728,14 @@ fn views_claims<C>(
 
 /// The views proof of a `com_W` of the tensors `tensors`, which its maker publishes
 /// with it.
-#[cfg(test)]
 pub(crate) fn prove_views_of<P: Pcs<F, EF>>(
     pcs: &P,
     com_w: &Commitments<P>,
     tensors: &BTreeMap<String, Tensor<F>>,
 ) -> Result<ViewsProof<P::Opening>> {
-    let known: Vec<&Known<P>> = com_w.groups.iter().collect();
-    prove_views_on(pcs, &com_w.committed(), &known, &com_w.digest, tensors)
-}
-
-/// The views proof of the commitments `groups`, whose prover data is `known`.
-fn prove_views_on<P: Pcs<F, EF>>(
-    pcs: &P,
-    groups: &[Committed<P::Commitment>],
-    known: &[&Known<P>],
-    digest: &[u8; 32],
-    tensors: &BTreeMap<String, Tensor<F>>,
-) -> Result<ViewsProof<P::Opening>> {
+    let groups = com_w.committed();
     let mut t = pcs.transcript(b"zktfm com_W views");
-    let points = views_points(pcs, groups, digest, &mut t);
+    let points = views_points(pcs, &groups, &com_w.digest, &mut t);
     let whole = &groups[0].members;
     let values: Vec<EF> = whole
         .iter()
@@ -901,7 +744,7 @@ fn prove_views_on<P: Pcs<F, EF>>(
         .collect();
     t.observe_exts(&values);
     let mut openings = Vec::with_capacity(groups.len());
-    for (g, known) in groups.iter().zip(known) {
+    for (g, known) in groups.iter().zip(&com_w.groups) {
         let claims = views_claims(g, whole, &points, &values)?;
         let opened: Vec<Opened<'_, F, EF>> = claims
             .iter()
@@ -958,11 +801,7 @@ pub fn prove_views<P: Pcs<F, EF>>(
     params: &Params,
     com_w: &Commitments<P>,
 ) -> Result<ViewsProof<P::Opening>> {
-    let groups = com_w.committed();
-    let viewed: Vec<Committed<P::Commitment>> =
-        com_w_views(params, &groups).into_iter().cloned().collect();
-    let known = com_w_views(params, &com_w.groups);
-    prove_views_on(pcs, &viewed, &known, &com_w.digest, &param_tensors(params)?)
+    prove_views_of(pcs, com_w, &param_tensors(params)?)
 }
 
 #[cfg(test)]
@@ -1008,51 +847,6 @@ mod tests {
         // The honest proof under another digest, i.e. of another statement.
         let proof = prove_views_of(pcs, &honest, &tensors).unwrap();
         assert!(verify_views_of(pcs, &honest.committed(), &[0; 32], &proof).is_err());
-    }
-
-    /// Two views which disagree under hidden weights: the whole and the tables of the
-    /// toy's weights W1, the parts of W2, one weight of which is at `2^(w + 4)`, beyond
-    /// its declared width, under one digest which binds them all, with the views proof
-    /// and the setup proof made on that digest. The setup proof covers the whole only,
-    /// which holds W1, and accepts; the views proof refuses, and only it does.
-    #[test]
-    fn mixed_views_under_hidden_weights() {
-        let toy = crate::gkr::toy::Toy::new(crate::gkr::toy::ToyDims::small()).unwrap();
-        let params = super::super::hidden::declare(&toy.params, 0);
-        let mut changed = params.clone();
-        let bits = params.hidden.as_ref().unwrap()["attn.k.w"];
-        changed.layers.get_mut("attn.k").unwrap().weight.data[0] = 1 << (bits + 4);
-        let pcs = TrivialPcs;
-        let honest = com_w_groups_of(&params, &param_tensors(&params).unwrap());
-        let other = com_w_groups_of(&params, &param_tensors(&changed).unwrap());
-        let label = params_label(&params, &Pcs::<F, EF>::describe(&pcs));
-        let groups: Vec<_> = honest[..2].iter().chain(&other[2..]).cloned().collect();
-        let mixed = Commitments {
-            whole: 2,
-            ..Commitments::grouped(&pcs, &label, &groups).unwrap()
-        };
-        let describe = Pcs::<F, EF>::describe(&pcs);
-        assert_eq!(
-            com_w_digest(&describe, &params, &mixed.commitments()).unwrap(),
-            mixed.digest
-        );
-        let views = prove_views(&pcs, &params, &mixed).unwrap();
-        let widths = super::super::hidden::prove_widths(&pcs, &params, &mixed).unwrap();
-        let groups = com_w_committed(&params, &mixed.commitments()).unwrap();
-        super::super::hidden::verify_widths(&pcs, &params, &groups[0], &mixed.digest, &widths)
-            .unwrap();
-        let result = ComW::verified_hidden(
-            &pcs,
-            &super::super::hidden::without_weights(&params),
-            mixed.commitments(),
-            mixed.digest,
-            &views,
-            &widths,
-        );
-        assert!(
-            matches!(&result, Err(TabpfnError::Statement(m)) if m.starts_with("the views of com_W")),
-            "{result:?}"
-        );
     }
 
     #[test]

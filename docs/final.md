@@ -10,8 +10,9 @@ honest-verifier zero-knowledge: every message is sent under a one-time pad and t
 relations of the messages are proven at the end, with each stack of each commitment
 opened once and published commitments laid out for a budget of openings; the
 default proofs are those of M10a. The hiding WHIR and the masked proofs were removed
-from the code after commit `43091b9`: what this note says of `--zk` and of the hiding
-commitment describes the code up to that commit.
+from the code after commit `43091b9`, and hidden weights after commit `7637fce`: what
+this note says of `--zk`, of the hiding commitment and of hidden weights describes the
+code up to those commits.
 
 ## What is proven
 

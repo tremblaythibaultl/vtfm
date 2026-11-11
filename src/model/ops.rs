@@ -850,7 +850,6 @@ mod tests {
             exp_head: vec![65536, 500, 5, 1, 0],
             gelu: (100..108).collect(),
             clamp_bits,
-            hidden: None,
         }
     }
 
