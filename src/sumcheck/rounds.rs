@@ -5,52 +5,14 @@
 //! recovering `h(1)` from the running sum. The tables start in the base field where
 //! the witness allows and move to the extension at the first fold.
 
-use p3_challenger::fs::TranscriptField;
 use p3_field::{Algebra, ExtensionField, Field};
-use p3_multilinear_util::point::Point;
-use p3_sumcheck::generic_degree::{GenericDegreeProof, RoundProver};
+use p3_sumcheck::generic_degree::RoundProver;
 use rayon::prelude::*;
 
-use super::{Transcript, log2};
+use super::log2;
 
 /// Per-variable degree of these round polynomials.
 pub const DEGREE: usize = 3;
-
-/// The rounds of a degree-three round prover from `claimed`: `p3-sumcheck`'s driver
-/// on the plain transcript; on a masked one (M11), ours, which sends `h(0), h(2),
-/// h(3)` of each round through `send_exts`, binds neither the claimed sum, which the
-/// verifier holds as a form of the pads, nor anything else, and leaves the record
-/// empty.
-pub fn generic<F, EF, T, P>(
-    prover: &mut P,
-    t: &mut T,
-    rounds: usize,
-    claimed: EF,
-) -> (GenericDegreeProof<F, EF>, Point<EF>)
-where
-    F: TranscriptField,
-    EF: ExtensionField<F>,
-    T: Transcript<F, EF>,
-    P: RoundProver<EF>,
-{
-    if !t.zk() {
-        return prover.prove::<F, T>(t, rounds, DEGREE, 0, claimed);
-    }
-    let mut rho = Vec::with_capacity(rounds);
-    for _ in 0..rounds {
-        let h = prover.round_poly();
-        t.send_exts(&h);
-        let r = t.sample_ext();
-        prover.fold(r);
-        rho.push(r);
-    }
-    let record = GenericDegreeProof {
-        claimed_sum: EF::ZERO,
-        round_polys: Vec::new(),
-        pow_witnesses: Vec::new(),
-    };
-    (record, Point::new(rho))
-}
 
 /// Entries below which a parallel loop is not split further.
 const MIN_LEN: usize = 1 << 10;
@@ -153,46 +115,6 @@ where
             },
         )
         .reduce(|| [EF::ZERO; 3], add3)
-}
-
-/// The weights of `h(0), h(1), h(2), h(3)` in `h(r)`, the Lagrange basis on
-/// `0, 1, 2, 3`.
-pub fn lagrange3<EF: Field>(r: EF) -> [EF; 4] {
-    let one = EF::ONE;
-    let (two, three) = (one.double(), one.double() + one);
-    let (r1, r2, r3) = (r - one, r - two, r - three);
-    let sixth = (two * three).inverse();
-    let half = two.inverse();
-    [
-        -(r1 * r2 * r3) * sixth,
-        r * r2 * r3 * half,
-        -(r * r1 * r3) * half,
-        r * r1 * r2 * sixth,
-    ]
-}
-
-/// The verifier's rounds of a degree-three prover under masks (M11): the running
-/// sum as a form of the pads, from `h(0), h(2), h(3)` and `h(1) = S − h(0)`.
-pub fn verify_masked<T>(
-    zk: &mut crate::zk::Masks<'_>,
-    rounds: usize,
-    claimed: crate::zk::Sym,
-    t: &mut T,
-) -> super::Result<(Vec<crate::poly::EF>, crate::zk::Sym)>
-where
-    T: Transcript<crate::poly::F, crate::poly::EF>,
-{
-    use crate::poly::EF;
-    let mut sum = claimed;
-    let mut rho = Vec::with_capacity(rounds);
-    for _ in 0..rounds {
-        let m = zk.read(t, DEGREE).map_err(super::SumcheckError::Rejected)?;
-        let r: EF = t.sample_ext();
-        let [l0, l1, l2, l3] = lagrange3(r);
-        sum = sum.scale(l1) + m[0].scale(l0 - l1) + m[1].scale(l2) + m[2].scale(l3);
-        rho.push(r);
-    }
-    Ok((rho, sum))
 }
 
 /// Two tables of the same size, in the base field until the first fold.

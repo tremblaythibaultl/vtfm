@@ -8,13 +8,12 @@
 
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field};
-use p3_sumcheck::generic_degree::GenericDegreeProof;
+use p3_sumcheck::generic_degree::{GenericDegreeProof, RoundProver};
 use serde::{Deserialize, Serialize};
 
-use super::rounds::{self, DEGREE, Pair, TripleProver};
+use super::rounds::{DEGREE, Pair, TripleProver};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{EF, F, Layout, Tensor, eq_eval, eq_table};
-use crate::zk::{Masks, SClaim};
+use crate::poly::{Layout, Tensor, eq_eval, eq_table};
 
 /// The layouts of the product and of its second factor, and the three names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,10 +118,10 @@ where
     let b = b.broadcast(&shape.layout)?;
     let pair = Pair::Base(a.evals().to_vec(), b.into_evals());
     let mut prover = TripleProver::<F, EF>::new(eq_table(&claim.point), pair);
-    let (sumcheck, rho) = rounds::generic(&mut prover, t, shape.rounds(), claim.value);
+    let (sumcheck, rho) = prover.prove::<F, T>(t, shape.rounds(), DEGREE, 0, claim.value);
     let (_, a_tab, b_tab) = prover.finish();
     let values = [a_tab[0], b_tab[0]];
-    t.send_exts(&values);
+    t.observe_exts(&values);
     let claims = shape.claims(rho.as_slice(), &values)?;
     Ok((HadamardProof { sumcheck, values }, claims))
 }
@@ -158,37 +157,6 @@ where
     }
     t.observe_exts(&proof.values);
     shape.claims(rho.as_slice(), &proof.values)
-}
-
-/// `verify` on a masked proof (M11).
-pub fn verify_masked<T>(
-    shape: &HadamardShape,
-    claim: &SClaim,
-    zk: &mut Masks<'_>,
-    t: &mut T,
-) -> Result<[SClaim; 2]>
-where
-    T: Transcript<F, EF>,
-{
-    if claim.tensor != shape.name || claim.point.len() != shape.rounds() {
-        return Err(SumcheckError::Claim(format!(
-            "a claim on {} of {} coordinates where the product is {}",
-            claim.tensor,
-            claim.point.len(),
-            shape.name
-        )));
-    }
-    crate::zk::observe_claim(t, claim);
-    let (rho, final_sum) = rounds::verify_masked(zk, shape.rounds(), claim.value.clone(), t)?;
-    let v = zk.read(t, 2).map_err(SumcheckError::Rejected)?;
-    let eq = eq_eval(&claim.point, &rho);
-    zk.book.equal_products(&final_sum, &[(eq, &v[0], &v[1])]);
-    let rho_b = shape.layout.sub_point(&shape.b_layout, &rho)?;
-    let [a, b]: [_; 2] = v.try_into().expect("two values");
-    Ok([
-        SClaim::new(&shape.a_name, rho, a),
-        SClaim::new(&shape.b_name, rho_b, b),
-    ])
 }
 
 #[cfg(test)]

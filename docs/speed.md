@@ -54,8 +54,10 @@ verified. "Prover" is the binary's prover time, without the setup; "peak" is GNU
 time's maximum resident set; "sys" is GNU time's system time, summed over the
 threads. The tables give the median and, in brackets, the range of the runs.
 
-`examples/fingerprint.txt` is made on one thread: its 16 lines on the laptop with
-`--features test-hooks`, and the first 10 on a node. It changed with item 4.
+`examples/fingerprint.txt` is made on one thread. For this note it had 16 lines, made
+on the laptop with `--features test-hooks`, the first 10 on a node too; the last 6,
+of the hiding WHIR and of the masked proofs, and the feature were removed with that
+code after commit `43091b9`. It changed with item 4.
 
 ## 1. The hash
 

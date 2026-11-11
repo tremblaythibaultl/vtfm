@@ -9,7 +9,9 @@ it, and an estimate is marked as such. Under `--zk` (M11, `m11.md`) the proofs a
 honest-verifier zero-knowledge: every message is sent under a one-time pad and the
 relations of the messages are proven at the end, with each stack of each commitment
 opened once and published commitments laid out for a budget of openings; the
-default proofs are those of M10a.
+default proofs are those of M10a. The hiding WHIR and the masked proofs were removed
+from the code after commit `43091b9`: what this note says of `--zk` and of the hiding
+commitment describes the code up to that commit.
 
 ## What is proven
 

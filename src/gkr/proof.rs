@@ -97,24 +97,12 @@ impl Step {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Proof<C, O> {
     /// The commitment to the advice, one group of every advice node in node order,
-    /// when the graph has advice; under masks (M11), with the pads last.
+    /// when the graph has advice.
     pub advice: Option<C>,
     pub steps: Vec<Step>,
     /// One opening per commitment which a kept claim reaches, the statement's
     /// commitments in their order and the advice last.
     pub openings: Vec<O>,
-    /// A masked proof (M11): the messages under their pads, in place of the steps,
-    /// and the end which proves their relations, in place of the openings.
-    pub zk: Option<Masked<C, O>>,
-}
-
-/// The masked part of a proof (M11): the messages as sent, the grinding witnesses,
-/// and the end.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Masked<C, O> {
-    pub messages: Vec<EF>,
-    pub pows: Vec<F>,
-    pub finish: crate::zk::finish::Finish<C, O>,
 }
 
 /// The proof under a commitment scheme.
@@ -148,24 +136,7 @@ impl<P: Pcs<F, EF>> Known<P> {
     /// One commitment to named tensors, each zero off its real positions.
     pub fn commit(pcs: &P, tensors: &[(&str, &Tensor<F>)]) -> crate::pcs::Result<Self> {
         let members: Vec<(&Tensor<F>, bool)> = tensors.iter().map(|&(_, t)| (t, true)).collect();
-        Self::named(tensors, pcs.commit(&members)?)
-    }
-
-    /// `commit` under the domain tag `tag` (`Pcs::commit_tagged`), for a commitment
-    /// made once and remade by the provers which open it.
-    pub fn commit_tagged(
-        pcs: &P,
-        tag: &str,
-        tensors: &[(&str, &Tensor<F>)],
-    ) -> crate::pcs::Result<Self> {
-        let members: Vec<(&Tensor<F>, bool)> = tensors.iter().map(|&(_, t)| (t, true)).collect();
-        Self::named(tensors, pcs.commit_tagged(tag, &members)?)
-    }
-
-    fn named(
-        tensors: &[(&str, &Tensor<F>)],
-        (commitment, data): (P::Commitment, P::ProverData),
-    ) -> crate::pcs::Result<Self> {
+        let (commitment, data) = pcs.commit(&members)?;
         Ok(Self {
             committed: Committed {
                 commitment,
@@ -211,22 +182,11 @@ impl ProofSize {
 
 impl<C, O> Proof<C, O> {
     pub fn size<P: Pcs<F, EF, Commitment = C, Opening = O>>(&self, pcs: &P) -> ProofSize {
-        let mut size = ProofSize {
+        ProofSize {
             messages: 16 * self.steps.iter().map(Step::len).sum::<usize>(),
             commitments: self.advice.iter().map(|c| pcs.commitment_bytes(c)).sum(),
             openings: self.openings.iter().map(|o| pcs.opening_bytes(o)).sum(),
-        };
-        if let Some(z) = &self.zk {
-            size.messages += 16 * (z.messages.len() + z.finish.messages.len()) + 8 * z.pows.len();
-            size.commitments += pcs.commitment_bytes(&z.finish.masks);
-            size.openings += z
-                .finish
-                .openings
-                .iter()
-                .map(|o| pcs.opening_bytes(o))
-                .sum::<usize>();
         }
-        size
     }
 
     /// The steps and the bytes of the sumcheck messages, per kind of step.
@@ -241,11 +201,11 @@ impl<C, O> Proof<C, O> {
     }
 }
 
-pub(super) fn digest(bytes: &[u8]) -> [u8; 32] {
+fn digest(bytes: &[u8]) -> [u8; 32] {
     ByteHash.hash_iter_slices([bytes])
 }
 
-pub(super) fn values_digest(t: &Tensor<F>) -> [u8; 32] {
+fn values_digest(t: &Tensor<F>) -> [u8; 32] {
     let mut bytes = Vec::with_capacity(8 * t.evals().len());
     for v in t.evals() {
         bytes.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
@@ -256,7 +216,7 @@ pub(super) fn values_digest(t: &Tensor<F>) -> [u8; 32] {
 /// The claims on every node, as the walk produces them. The sweep discharges the
 /// nodes from the last to the first, so that a claim on a node it has passed would
 /// never be discharged: such a claim is refused, and every list is empty at the end.
-pub(super) struct Claims<'g> {
+struct Claims<'g> {
     graph: &'g Graph,
     by_node: Vec<Vec<Claim<EF>>>,
     /// The nodes below this one are still to be swept.
@@ -264,7 +224,7 @@ pub(super) struct Claims<'g> {
 }
 
 impl<'g> Claims<'g> {
-    pub(super) fn new(graph: &'g Graph) -> Self {
+    fn new(graph: &'g Graph) -> Self {
         Self {
             graph,
             by_node: vec![Vec::new(); graph.nodes.len()],
@@ -317,12 +277,7 @@ impl<'g> Claims<'g> {
 }
 
 /// The input's point of a claim on a relabeled tensor.
-pub(super) fn relabel_point(
-    n_in: usize,
-    vars: &[usize],
-    fixed: &[(usize, bool)],
-    point: &[EF],
-) -> Vec<EF> {
+fn relabel_point(n_in: usize, vars: &[usize], fixed: &[(usize, bool)], point: &[EF]) -> Vec<EF> {
     let mut out = vec![EF::ZERO; n_in];
     for (&v, &r) in vars.iter().zip(point) {
         out[v] = r;
@@ -334,14 +289,14 @@ pub(super) fn relabel_point(
 }
 
 /// A verifier error with the relation it comes from.
-pub(super) fn named(what: &str, e: impl Into<GkrError>) -> GkrError {
+fn named(what: &str, e: impl Into<GkrError>) -> GkrError {
     GkrError::Rejected(format!("{what}: {}", e.into()))
 }
 
 /// The groups of a product's instances: `(first instance, log size)`, the binary
 /// decomposition of the real count from the largest group, or one group of the
 /// padded count when the count is a power of two or there is no instance axis.
-pub(super) fn instance_groups(graph: &Graph, a: Id, a_op: &Operand) -> Option<Vec<(usize, usize)>> {
+fn instance_groups(graph: &Graph, a: Id, a_op: &Operand) -> Option<Vec<(usize, usize)>> {
     let axis = graph.nodes[a].layout.axis(a_op.instance.as_deref()?).ok()?;
     if axis.is_full() {
         return None;
@@ -358,7 +313,7 @@ pub(super) fn instance_groups(graph: &Graph, a: Id, a_op: &Operand) -> Option<Ve
 }
 
 /// A tensor whose leading axis is cut to `[start, start + 2^k)`.
-pub(super) fn slice_leading(t: &Tensor<F>, start: usize, k: usize) -> Result<Tensor<F>> {
+fn slice_leading(t: &Tensor<F>, start: usize, k: usize) -> Result<Tensor<F>> {
     let layout = group_layout(t.layout(), k);
     let stride = t.layout().len() >> t.layout().axes()[0].log;
     let evals = t.evals()[start * stride..(start + (1 << k)) * stride].to_vec();
@@ -372,14 +327,14 @@ fn group_layout(layout: &Layout, k: usize) -> Layout {
 }
 
 /// The top bits of the first instance of a group, as field elements.
-pub(super) fn prefix(start: usize, k: usize, log: usize) -> Vec<EF> {
+fn prefix(start: usize, k: usize, log: usize) -> Vec<EF> {
     let bits = log - k;
     (0..bits)
         .map(|b| EF::from_bool((start >> (log - 1 - b)) & 1 == 1))
         .collect()
 }
 
-pub(super) fn with_prefix(op: &Operand, prefix: &[EF], point: Vec<EF>) -> Vec<EF> {
+fn with_prefix(op: &Operand, prefix: &[EF], point: Vec<EF>) -> Vec<EF> {
     if op.instance.is_some() {
         [prefix, &point].concat()
     } else {
@@ -387,12 +342,7 @@ pub(super) fn with_prefix(op: &Operand, prefix: &[EF], point: Vec<EF>) -> Vec<EF
     }
 }
 
-pub(super) fn group_shape(
-    graph: &Graph,
-    node: &Node,
-    edge: &Edge,
-    k: usize,
-) -> Result<MatmulShape> {
+fn group_shape(graph: &Graph, node: &Node, edge: &Edge, k: usize) -> Result<MatmulShape> {
     let Edge::Matmul {
         a, b, a_op, b_op, ..
     } = edge
@@ -415,11 +365,7 @@ pub(super) fn group_shape(
     )?)
 }
 
-pub(super) fn zero_shape(
-    graph: &Graph,
-    layout: &Layout,
-    terms: &[(Id, F)],
-) -> Result<ZeroCheckShape<F>> {
+fn zero_shape(graph: &Graph, layout: &Layout, terms: &[(Id, F)]) -> Result<ZeroCheckShape<F>> {
     let named: Vec<(&str, F)> = terms
         .iter()
         .map(|&(i, c)| (graph.nodes[i].name.as_str(), c))
@@ -427,7 +373,7 @@ pub(super) fn zero_shape(
     Ok(ZeroCheckShape::new(layout, &named)?)
 }
 
-pub(super) fn product_shape(graph: &Graph, leaves: Id, axis: &str) -> Result<ProductShape> {
+fn product_shape(graph: &Graph, leaves: Id, axis: &str) -> Result<ProductShape> {
     let n = &graph.nodes[leaves];
     Ok(ProductShape::new(
         &n.layout,
@@ -437,7 +383,7 @@ pub(super) fn product_shape(graph: &Graph, leaves: Id, axis: &str) -> Result<Pro
     )?)
 }
 
-pub(super) fn hadamard_shape(graph: &Graph, node: &Node, a: Id, b: Id) -> Result<HadamardShape> {
+fn hadamard_shape(graph: &Graph, node: &Node, a: Id, b: Id) -> Result<HadamardShape> {
     Ok(HadamardShape::new(
         &node.layout,
         &graph.nodes[b].layout,
@@ -450,7 +396,7 @@ pub(super) fn hadamard_shape(graph: &Graph, node: &Node, a: Id, b: Id) -> Result
 /// Where the verifier finds an input or a parameter: member `j` of commitment `g`,
 /// or a public value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Source {
+enum Source {
     Member(usize, usize),
     Value,
 }
@@ -458,7 +404,7 @@ pub(super) enum Source {
 /// Where every input and parameter of the graph is: in exactly one commitment, as a
 /// member of the same real positions and zero off them, or among the public values,
 /// zero off its real positions too.
-pub(super) fn sources<C>(
+fn sources<C>(
     graph: &Graph,
     groups: &[&Committed<C>],
     values: &BTreeMap<String, Tensor<F>>,
@@ -533,7 +479,7 @@ fn members_digest(members: &[(String, Member)]) -> [u8; 32] {
 /// The statement's part of the transcript: the graph, the commitments to the inputs
 /// and the parameters with their members, then the number of witnesses and the
 /// public values and the outputs of each.
-pub(super) fn bind_statement<P, T>(
+fn bind_statement<P, T>(
     graph: &Graph,
     pcs: &P,
     groups: &[&Committed<P::Commitment>],
@@ -577,11 +523,7 @@ where
 
 /// The members of the statement's own commitment: every input and parameter which
 /// is neither in a commitment made outside the proof nor a public value.
-pub(super) fn fresh_members(
-    graph: &Graph,
-    known: &[&Committed<impl Sized>],
-    values: &[&str],
-) -> Vec<Id> {
+fn fresh_members(graph: &Graph, known: &[&Committed<impl Sized>], values: &[&str]) -> Vec<Id> {
     graph
         .nodes
         .iter()
@@ -610,7 +552,7 @@ pub fn statement<P: Pcs<F, EF>>(
             .iter()
             .map(|&i| (graph.nodes[i].name.as_str(), &values[i]))
             .collect();
-        groups.push(commit_statement(pcs, &tensors)?.committed);
+        groups.push(Known::commit(pcs, &tensors)?.committed);
     }
     let outputs = graph
         .outputs
@@ -624,22 +566,8 @@ pub fn statement<P: Pcs<F, EF>>(
     })
 }
 
-/// The statement's own commitment to its inputs and parameters: under masks (M11),
-/// a published one, which a masked verifier lays out as it lays out every
-/// commitment of the statement.
-pub(super) fn commit_statement<P: Pcs<F, EF>>(
-    pcs: &P,
-    tensors: &[(&str, &Tensor<F>)],
-) -> crate::pcs::Result<Known<P>> {
-    if pcs.masked() {
-        Known::commit_tagged(pcs, "statement", tensors)
-    } else {
-        Known::commit(pcs, tensors)
-    }
-}
-
-pub(super) struct Timer<'s> {
-    pub(super) sheet: &'s mut CostSheet,
+struct Timer<'s> {
+    sheet: &'s mut CostSheet,
 }
 
 impl Timer<'_> {
@@ -707,18 +635,18 @@ where
 /// binds, rather than the witnesses', and an amount it moves from the first
 /// witness's share of the multiplicities of each lookup instance to the second's.
 #[derive(Clone, Copy)]
-pub(super) struct Forge<'a> {
-    pub(super) bound: Option<&'a [Values]>,
-    pub(super) shift: EF,
+struct Forge<'a> {
+    bound: Option<&'a [Values]>,
+    shift: EF,
 }
 
-pub(super) const HONEST: Forge<'static> = Forge {
+const HONEST: Forge<'static> = Forge {
     bound: None,
     shift: EF::ZERO,
 };
 
 /// `prove_batch` under a forgery, `HONEST` for the honest prover.
-pub(super) fn prove_bound<P, T>(
+fn prove_bound<P, T>(
     graph: &Graph,
     pcs: &P,
     witnesses: &[&Witness],
@@ -733,9 +661,6 @@ where
 {
     if witnesses.is_empty() {
         return Err(GkrError::Graph("a proof of no witness".into()));
-    }
-    if pcs.masked() {
-        return super::zk::prove_masked(graph, pcs, witnesses, known, values, forge, t);
     }
     let mut sheet = graph.counts.clone();
     let start = Instant::now();
@@ -817,7 +742,6 @@ where
         advice: None,
         steps: Vec::new(),
         openings: Vec::new(),
-        zk: None,
     };
     let advice: Vec<Id> = (0..graph.nodes.len())
         .filter(|&i| graph.nodes[i].kind.is_advice())
@@ -962,7 +886,7 @@ where
 
 /// The members of the commitment to the advice of `k` witnesses: the advice nodes in
 /// node order, once per witness.
-pub(super) fn advice_members(graph: &Graph, advice: &[Id], k: usize) -> Vec<Member> {
+fn advice_members(graph: &Graph, advice: &[Id], k: usize) -> Vec<Member> {
     let one: Vec<Member> = advice
         .iter()
         .map(|&i| {
@@ -980,7 +904,7 @@ pub(super) fn advice_members(graph: &Graph, advice: &[Id], k: usize) -> Vec<Memb
 /// the sites of each witness in turn, against the sum of their multiplicities, whose
 /// claim is split into one per witness by the values of each, which the verifier
 /// adds up. The claims go to each witness's manager.
-pub(super) fn prove_lookups<T>(
+fn prove_lookups<T>(
     graph: &Graph,
     values_of: &[Vec<Tensor<F>>],
     claims: &mut [Claims<'_>],
@@ -1027,7 +951,7 @@ where
             let mut shares: Vec<EF> = values_of.iter().map(|v| v[mult].eval(point)).collect();
             shares[0] -= shift;
             shares[1] += shift;
-            t.send_exts(&shares);
+            t.observe_exts(&shares);
             for (c, &v) in claims.iter_mut().zip(&shares) {
                 c.add(Claim::new(&out.multiplicity.tensor, point.clone(), v))?;
             }
@@ -1077,7 +1001,7 @@ where
 
 /// The zero-checks, the products, the outputs and the sweep of one witness of a
 /// proof, whose steps it appends; returns the claims kept for the openings.
-pub(super) fn prove_part<T>(
+fn prove_part<T>(
     graph: &Graph,
     values: &[Tensor<F>],
     mut claims: Claims<'_>,
@@ -1204,7 +1128,7 @@ where
                     vs.push(v);
                     claims.add(Claim::new(&tn.name, point, v))?;
                 }
-                t.send_exts(&vs);
+                t.observe_exts(&vs);
                 Some(Step::Linear(vs))
             }
             Edge::Hadamard { a, b } => {
@@ -1244,7 +1168,7 @@ where
                             group_values.push(v);
                             subs.push((start, k, point, v));
                         }
-                        t.send_exts(&group_values);
+                        t.observe_exts(&group_values);
                         for (j, (start, k, point, v)) in subs.into_iter().enumerate() {
                             let gs = group_shape(graph, n, edge, k)?;
                             let ga = slice_leading(va, start, k)?;
@@ -1302,7 +1226,7 @@ where
 
 /// The time of one commitment or opening of several nodes, shared by the nodes in
 /// proportion to their entries, with the committed entries when `entries`.
-pub(super) fn spread(
+fn spread(
     timer: &mut Timer<'_>,
     graph: &Graph,
     ids: &[Id],
@@ -1374,9 +1298,6 @@ where
 {
     if statements.is_empty() {
         return Err(GkrError::Rejected("a proof of no witness".into()));
-    }
-    if pcs.masked() {
-        return super::zk::verify_masked(graph, pcs, groups, statements, proof, t);
     }
     let groups: Vec<&Committed<P::Commitment>> = groups.iter().collect();
     let mut source = Vec::new();
@@ -2042,31 +1963,27 @@ mod tests {
         let refs: Vec<&Witness> = ws.iter().collect();
         let proof = prove_of(&refs);
         verdict(&proof, &[0, 1, 2]).unwrap();
-        let masked = Pcs::<F, EF>::masked(pcs);
-        // One opening of the weights and one of the advice of the three witnesses, or
-        // under masks (M11), the end.
-        assert_eq!(proof.openings.len(), if masked { 0 } else { 2 });
+        // One opening of the weights and one of the advice of the three witnesses.
+        assert_eq!(proof.openings.len(), 2);
         assert!(verdict(&proof, &[1, 0, 2]).is_err());
         assert!(verdict(&proof, &[0, 1]).is_err());
         // The split of the claim on the multiplicities: shares of another sum are
         // refused by the sum.
-        if !masked {
-            let at = proof
-                .steps
-                .iter()
-                .position(|s| matches!(s, Step::Multiplicities(_)))
-                .unwrap();
-            let mut bad = proof.clone();
-            let Step::Multiplicities(v) = &mut bad.steps[at] else {
-                unreachable!()
-            };
-            v[0] += EF::ONE;
-            let r = verdict(&bad, &[0, 1, 2]);
-            assert!(
-                matches!(&r, Err(GkrError::Rejected(m)) if m.contains("add up")),
-                "{r:?}"
-            );
-        }
+        let at = proof
+            .steps
+            .iter()
+            .position(|s| matches!(s, Step::Multiplicities(_)))
+            .unwrap();
+        let mut bad = proof.clone();
+        let Step::Multiplicities(v) = &mut bad.steps[at] else {
+            unreachable!()
+        };
+        v[0] += EF::ONE;
+        let r = verdict(&bad, &[0, 1, 2]);
+        assert!(
+            matches!(&r, Err(GkrError::Rejected(m)) if m.contains("add up")),
+            "{r:?}"
+        );
         // A prover which moves one from the first share to the second before it
         // observes them, and goes on honestly: the sum and the transcript hold, and
         // only the opening of the advice, at the two false claims, refuses it.
@@ -2084,11 +2001,7 @@ mod tests {
         )
         .unwrap();
         let r = verdict(&forged, &[0, 1, 2]);
-        assert!(
-            matches!(r, Err(GkrError::Pcs(_)))
-                || (masked && matches!(r, Err(GkrError::Rejected(_)))),
-            "{r:?}"
-        );
+        assert!(matches!(r, Err(GkrError::Pcs(_))), "{r:?}");
         let single = prove_of(&refs[..1]);
         verdict(&single, &[0]).unwrap();
         assert!(verdict(&single, &[0, 1]).is_err());
@@ -2145,11 +2058,7 @@ mod tests {
             &proof,
             &mut new_transcript(b"b"),
         );
-        assert!(
-            matches!(r, Err(GkrError::Pcs(_)))
-                || (masked && matches!(r, Err(GkrError::Rejected(_)))),
-            "{r:?}"
-        );
+        assert!(matches!(r, Err(GkrError::Pcs(_))), "{r:?}");
     }
 
     /// A product whose operand is named after another node is refused when the graph
@@ -2440,8 +2349,7 @@ mod tests {
         let mut tv = new_transcript(b"gkr-test");
         let err = verify(&graph, pcs, &claimed, &proof, &mut tv).unwrap_err();
         assert!(
-            matches!(&err, GkrError::Pcs(e) if e.to_string().contains("sq/y"))
-                || (Pcs::<F, EF>::masked(pcs) && matches!(&err, GkrError::Rejected(_))),
+            matches!(&err, GkrError::Pcs(e) if e.to_string().contains("sq/y")),
             "{err}"
         );
         // Against the commitment to its own table, the same proof verifies: what binds
@@ -2565,8 +2473,7 @@ mod tests {
         .unwrap();
         let r = verify(&graph, &pcs, &public, &proof, &mut new_transcript(b"s"));
         assert!(
-            matches!(&r, Err(GkrError::Rejected(m)) if m.contains("not the public value"))
-                || (Pcs::<F, EF>::masked(&pcs) && matches!(&r, Err(GkrError::Rejected(_)))),
+            matches!(&r, Err(GkrError::Rejected(m)) if m.contains("not the public value")),
             "{r:?}"
         );
     }

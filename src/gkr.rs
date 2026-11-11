@@ -12,7 +12,6 @@ pub mod graph;
 pub mod proof;
 pub mod toy;
 pub mod witness;
-pub mod zk;
 
 use thiserror::Error;
 

@@ -12,7 +12,7 @@ use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete, evaluate};
 use zktfm::logup::Grouping;
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
-use zktfm::pcs::{Pcs, TrivialPcs, WhirPcs};
+use zktfm::pcs::{TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::setup::CLIP_BITS;
@@ -423,11 +423,10 @@ fn settings_verify() {
     }
 }
 
-/// Refused at `relation`, or, when the trivial commitment is masked (M11), at the
-/// end of the proof.
+/// Refused at `relation`.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
     matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
-        if m.starts_with(relation) || Pcs::<F, EF>::masked(&TrivialPcs))
+        if m.starts_with(relation))
 }
 
 /// The forger's own statement: its logits are those its witness implies.
@@ -637,9 +636,7 @@ fn cache_and_parameters_are_bound() {
     let query = Query::of_run(&params, &other, row).unwrap();
     let result = run_query(&params, &s, &graph, &settings, &query, &w);
     assert!(
-        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: cache"))
-            || (Pcs::<F, EF>::masked(&TrivialPcs)
-                && matches!(&result, Err(TabpfnError::Gkr(GkrError::Rejected(_))))),
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: cache")),
         "{result:?}"
     );
     // The same proof against the commitment to its own cache verifies: com_KV is what
@@ -668,9 +665,7 @@ fn cache_and_parameters_are_bound() {
     let honest = setup(&params, &run);
     let result = run_query(&params, &honest, &graph, &settings, &query, &w);
     assert!(
-        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: block3.item.out.w"))
-            || (Pcs::<F, EF>::masked(&TrivialPcs)
-                && matches!(&result, Err(TabpfnError::Gkr(GkrError::Rejected(_))))),
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: block3.item.out.w")),
         "{result:?}"
     );
 }
@@ -933,9 +928,7 @@ fn padded_lane_under_whir() {
     let s = setup(&params, &run);
     let result = run_query(&params, &s, &graph, &settings, &query, &bad);
     assert!(
-        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("padded position"))
-            || (Pcs::<F, EF>::masked(&TrivialPcs)
-                && matches!(&result, Err(TabpfnError::Gkr(GkrError::Rejected(_))))),
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("padded position")),
         "{result:?}"
     );
     let pcs = WhirPcs::default();
@@ -1042,12 +1035,6 @@ fn security_budget() {
     };
     let pcs = [pcs_at(100), pcs_at(110)];
     let mut whir_bits: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(), BTreeMap::new()];
-    // The hiding WHIR of M10a at 100 bits per term, its stacks of at least 2^13.
-    let zk = zktfm::pcs::ZkWhirPcs::new(WhirParams::default(), [0; 32]).without_masks();
-    let mut zk_bits: BTreeMap<usize, f64> = BTreeMap::new();
-    // The same under masks (M11): the published groups with tails for 64 proofs, the
-    // advice's with its own, and one opening more, of the masks at 2^13.
-    let masked = zk.clone().with_masks(64);
     // The errors of one proof: the stacks of its groups, then its LogUp instances.
     let mut errors = |graph: &Graph, groups: &[Vec<Member>], k: usize| {
         let mut advice: Vec<Member> = Vec::new();
@@ -1057,28 +1044,10 @@ fn security_budget() {
             }
         }
         let mut stacks = Vec::new();
-        let mut zk_stacks = Vec::new();
         for g in groups.iter().chain([&advice]) {
             stacks.extend(pcs[0].stack_vars(g).unwrap());
-            zk_stacks.extend(zk.stack_vars(g).unwrap());
         }
-        let mut masked_stacks = vec![13];
-        for (g, role) in groups
-            .iter()
-            .map(|g| (g, zktfm::pcs::Role::Published))
-            .chain([(&advice, zktfm::pcs::Role::Fresh)])
-        {
-            masked_stacks.extend(masked.masked_stacks(g, role).unwrap().parts);
-        }
-        let mut out = [[0f64; 2]; 4];
-        for (row, list) in [(2, &zk_stacks), (3, &masked_stacks)] {
-            for &nv in list {
-                let bits = *zk_bits
-                    .entry(nv)
-                    .or_insert_with(|| zk.security(nv).unwrap().0);
-                out[row][0] += (-bits).exp2();
-            }
-        }
+        let mut out = [[0f64; 2]; 2];
         for (w, pcs) in pcs.iter().enumerate() {
             for &nv in &stacks {
                 let bits = *whir_bits[w]
@@ -1102,12 +1071,11 @@ fn security_budget() {
     // Sumcheck rounds of degree 3 at most, 2^18 of them per proof at most (the
     // messages of the largest chunk are 1.4 · 10^5 elements): below 2^-108.
     let rounds = 2f64.powi(18) * 3.0 / p2.exp2();
-    let report = |name: &str, s: usize, i: usize, e: [[f64; 2]; 4], pows: &[Vec<usize>; 2]| {
+    let report = |name: &str, s: usize, i: usize, e: [[f64; 2]; 2], pows: &[Vec<usize>; 2]| {
         let total = |w: usize, l: usize| bits(e[w][0] + e[l][1] + rounds);
         eprintln!(
             "{name}: {s} stacks, {i} instances; WHIR alone {:.1} / {:.1} bits, LogUp alone {:.1} / {:.1}; \
-             union at (100, 100) {:.1}, (110, 100) {:.1}, (110, 110) {:.1}; hiding WHIR alone {:.1}, union with LogUp at 100 {:.1}; \
-             masked: hiding WHIR alone {:.1}, union with LogUp at 100 {:.1}; \
+             union at (100, 100) {:.1}, (110, 100) {:.1}, (110, 110) {:.1}; \
              grinding bits at 100: max {}, sum {}; at 110: max {}, sum {}",
             bits(e[0][0]),
             bits(e[1][0]),
@@ -1116,10 +1084,6 @@ fn security_budget() {
             total(0, 0),
             total(1, 0),
             total(1, 1),
-            bits(e[2][0]),
-            total(2, 0),
-            bits(e[3][0]),
-            total(3, 0),
             pows[0].iter().max().unwrap(),
             pows[0].iter().sum::<usize>(),
             pows[1].iter().max().unwrap(),
@@ -1142,7 +1106,7 @@ fn security_budget() {
         for cut in [Cut::Block, Cut::None] {
             let boundaries = chunk::boundary_layouts(&params, dims, cut).unwrap();
             let com_x = chunk::com_x_layouts(&params, dims).unwrap();
-            let mut all = [[0f64; 2]; 4];
+            let mut all = [[0f64; 2]; 2];
             let (mut stacks, mut insts) = (0, 0);
             let mut pows_all = [Vec::new(), Vec::new()];
             for c in chunk::plan(&params, dims, cut) {

@@ -15,15 +15,14 @@
 //! knows (zero for the softmax maximum).
 
 use p3_challenger::fs::TranscriptField;
-use p3_field::{ExtensionField, Field, PrimeCharacteristicRing};
-use p3_sumcheck::generic_degree::GenericDegreeProof;
+use p3_field::{ExtensionField, Field};
+use p3_sumcheck::generic_degree::{GenericDegreeProof, RoundProver};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::rounds::{self, DEGREE, Pair, TripleProver, fix_var_bit, insert_at};
+use super::rounds::{DEGREE, Pair, TripleProver, fix_var_bit, insert_at};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{EF, F, Layout, Tensor, eq_eval, eq_table};
-use crate::zk::{Masks, SClaim};
+use crate::poly::{Layout, Tensor, eq_eval, eq_table};
 
 /// A claim on the sum over `axis` of a tensor of layout `layout`, reduced to a
 /// claim on the summand `name` at `(r, ½, …, ½)`.
@@ -53,35 +52,6 @@ pub fn reduce_sum<EF: Field>(
         value = value.halve();
     }
     Ok(Claim::new(name, point, value))
-}
-
-/// `reduce_sum` of a claim whose value is a form (M11).
-pub fn reduce_sum_masked(
-    layout: &Layout,
-    axis: &str,
-    name: &str,
-    claim: &SClaim,
-) -> Result<SClaim> {
-    let i = layout.index_of(axis)?;
-    let vars = layout.vars(i);
-    if claim.point.len() + vars.len() != layout.num_variables() {
-        return Err(SumcheckError::Claim(format!(
-            "a point of {} coordinates on a sum over {axis} of {}",
-            claim.point.len(),
-            layout.describe()
-        )));
-    }
-    let half = EF::ONE.halve();
-    let mut point = claim.point.clone();
-    point.splice(
-        vars.start..vars.start,
-        std::iter::repeat_n(half, vars.len()),
-    );
-    let mut scale = EF::ONE;
-    for _ in 0..vars.len() {
-        scale = scale.halve();
-    }
-    Ok(SClaim::new(name, point, claim.value.scale(scale)))
 }
 
 /// The layers of a product tree over one axis: layer 0 is the leaves, layer `j` has
@@ -267,10 +237,10 @@ where
         fix_var_bit(below, n + 1, split, 1),
     );
     let mut prover = TripleProver::<F, EF>::new(eq_table(&claim.point), pair);
-    let (sumcheck, rho) = rounds::generic(&mut prover, t, n, claim.value);
+    let (sumcheck, rho) = prover.prove::<F, T>(t, n, DEGREE, 0, claim.value);
     let (_, a, b) = prover.finish();
     let values = [a[0], b[0]];
-    t.send_exts(&values);
+    t.observe_exts(&values);
     let mu = t.sample_ext();
     let claim = merged_claim(shape, j - 1, rho.as_slice(), &values, mu);
     Ok((ProductLayerProof { sumcheck, values }, claim))
@@ -315,55 +285,6 @@ where
         &proof.values,
         mu,
     ))
-}
-
-/// `verify_layer` on a masked proof (M11).
-fn verify_layer_masked<T>(
-    shape: &ProductShape,
-    j: usize,
-    claim: &SClaim,
-    zk: &mut Masks<'_>,
-    t: &mut T,
-) -> Result<SClaim>
-where
-    T: Transcript<F, EF>,
-{
-    let vars = shape.layout.num_variables() - j;
-    if j == 0 || j > shape.depth() || claim.tensor != shape.name(j) || claim.point.len() != vars {
-        return Err(SumcheckError::Claim(format!(
-            "a claim on {} where layer {j} is {}",
-            claim.tensor,
-            shape.name(j)
-        )));
-    }
-    crate::zk::observe_claim(t, claim);
-    let (rho, final_sum) = rounds::verify_masked(zk, vars, claim.value.clone(), t)?;
-    let v = zk.read(t, 2).map_err(SumcheckError::Rejected)?;
-    let eq = eq_eval(&claim.point, &rho);
-    zk.book.equal_products(&final_sum, &[(eq, &v[0], &v[1])]);
-    let mu: EF = t.sample_ext();
-    Ok(SClaim::new(
-        &shape.name(j - 1),
-        insert_at(&rho, shape.split(), mu),
-        &v[0] + &(&v[1] - &v[0]).scale(mu),
-    ))
-}
-
-/// `verify` on a masked proof (M11): from a claim on the root to one on the leaves.
-pub fn verify_masked<T>(
-    shape: &ProductShape,
-    root: &SClaim,
-    zk: &mut Masks<'_>,
-    t: &mut T,
-) -> Result<SClaim>
-where
-    T: Transcript<F, EF>,
-{
-    let mut claim = root.clone();
-    for j in (1..=shape.depth()).rev() {
-        claim = verify_layer_masked(shape, j, &claim, zk, t)?;
-    }
-    Ok(claim)
 }
 
 /// From a claim on the root down to a claim on the leaves.

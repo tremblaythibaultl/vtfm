@@ -4,13 +4,6 @@
 //! extension challenges through the trait only; the Plonky3 sumcheck transcripts
 //! borrow the same chain for their rounds, so that one sequence of challenges runs
 //! through a whole proof.
-//!
-//! A prover's message goes through `send_exts`, which binds it, or `carry_exts`, for
-//! the values the proof carries and a later step binds (the claims a consumer
-//! observes). Both are the plain observation, or nothing, on the chain; the masked
-//! transcript of `zk` (M11) overrides them to send each message under its pad, and
-//! `zk` tells a driver to play its rounds through them rather than through
-//! `p3-sumcheck`'s transcripts, which observe the plain values.
 
 use p3_challenger::{
     CanObserve, CanSample, CanSampleBits, CanSampleUniformBits, FieldChallenger,
@@ -67,39 +60,9 @@ pub trait Transcript<F: Field, EF: ExtensionField<F>>:
             self.observe_base(F::from_u64(b as u64));
         }
     }
-
-    /// The prover sends messages and binds them: the plain observation.
-    fn send_exts(&mut self, xs: &[EF]) {
-        self.observe_exts(xs);
-    }
-
-    /// The prover sends messages which a later step binds, e.g. the values of a
-    /// reduction's claims, which their consumer observes: nothing on the sponge.
-    fn carry_exts(&mut self, xs: &[EF]) {
-        let _ = xs;
-    }
-
-    /// Whether the messages are masked (M11): a driver then plays its rounds through
-    /// `send_exts`, and the proof is the messages as sent.
-    fn zk(&self) -> bool {
-        false
-    }
-
-    /// A copy of the transcript in its present state, for a prover which replays its
-    /// own proof (M11), or `None`.
-    fn fork(&self) -> Option<Self>
-    where
-        Self: Sized,
-    {
-        None
-    }
 }
 
-impl<EF: ExtensionField<Goldilocks>> Transcript<Goldilocks, EF> for ProofTranscript {
-    fn fork(&self) -> Option<Self> {
-        Some(self.clone())
-    }
-}
+impl<EF: ExtensionField<Goldilocks>> Transcript<Goldilocks, EF> for ProofTranscript {}
 
 /// A hash chain over the hash of the proof (`crate::hash`), each field element
 /// observed as its 8 canonical little-endian bytes.

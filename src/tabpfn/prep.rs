@@ -617,7 +617,7 @@ fn check_dims(schema: &Schema, dims: QueryDims) -> Result<()> {
 /// The digest of a commitment of `com_R` or `com_S` from its commitment, the sizes
 /// and the schema, which it binds.
 fn digest<C: serde::Serialize + Clone>(
-    (what, scheme): (&str, &str),
+    what: &str,
     layouts: BTreeMap<String, Layout>,
     schema: &Schema,
     dims: QueryDims,
@@ -625,7 +625,7 @@ fn digest<C: serde::Serialize + Clone>(
 ) -> Result<[u8; 32]> {
     check_dims(schema, dims)?;
     digest_of(
-        &super::setup::with_scheme(&label(what, schema, dims), scheme),
+        &label(what, schema, dims),
         &[Committed {
             commitment: commitment.clone(),
             members: members(&layouts),
@@ -634,33 +634,19 @@ fn digest<C: serde::Serialize + Clone>(
 }
 
 pub fn com_r_digest<C: serde::Serialize + Clone>(
-    scheme: &str,
     schema: &Schema,
     dims: QueryDims,
     commitment: &C,
 ) -> Result<[u8; 32]> {
-    digest(
-        ("com_R", scheme),
-        com_r_layouts(dims)?,
-        schema,
-        dims,
-        commitment,
-    )
+    digest("com_R", com_r_layouts(dims)?, schema, dims, commitment)
 }
 
 pub fn com_s_digest<C: serde::Serialize + Clone>(
-    scheme: &str,
     schema: &Schema,
     dims: QueryDims,
     commitment: &C,
 ) -> Result<[u8; 32]> {
-    digest(
-        ("com_S", scheme),
-        com_s_layouts(dims)?,
-        schema,
-        dims,
-        commitment,
-    )
+    digest("com_S", com_s_layouts(dims)?, schema, dims, commitment)
 }
 
 /// `com_S` as a verifier holds it.
@@ -1748,14 +1734,13 @@ fn verify_as<P: Pcs<F, EF>>(
             "a schema which is not of the trusted training set".into(),
         ));
     }
-    let scheme = super::setup::masked_scheme(pcs);
-    if com_r_digest(&scheme, &trusted.schema, dims, &trusted.com_r)? != trusted.com_r_digest {
+    if com_r_digest(&trusted.schema, dims, &trusted.com_r)? != trusted.com_r_digest {
         return Err(TabpfnError::Statement(
             "com_R, the sizes and the schema are not the trusted ones".into(),
         ));
     }
-    let com_x_digest = super::offline::com_x_digest(&scheme, params, dims, &proof.com_x)?;
-    let com_s_digest = com_s_digest(&scheme, schema, dims, &proof.com_s)?;
+    let com_x_digest = super::offline::com_x_digest(params, dims, &proof.com_x)?;
+    let com_s_digest = com_s_digest(schema, dims, &proof.com_s)?;
     let graph = prep_graph(params, dims, schema, settings)?;
     let groups = vec![
         Committed {

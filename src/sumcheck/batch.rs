@@ -12,23 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{EF, F, Tensor, eq_eval, eq_table};
-use crate::zk::{Masks, SClaim, sym};
+use crate::poly::{Tensor, eq_eval, eq_table};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BatchProof<F, EF> {
     rounds: SumcheckData<F, EF>,
     value: EF,
-}
-
-impl<F: Default, EF: Field> BatchProof<F, EF> {
-    /// The batch of no claim, for an opening at one point (M11).
-    pub fn none() -> Self {
-        Self {
-            rounds: SumcheckData::default(),
-            value: EF::ZERO,
-        }
-    }
 }
 
 impl<F, EF> BatchProof<F, EF> {
@@ -163,8 +152,8 @@ where
     check(name, tensor.num_variables(), claims)?;
     let lambdas = sample_lambdas(claims, t);
     let weights = weights::<F, EF>(tensor.num_variables(), claims, &lambdas);
-    let (rounds, r, (value, _)) = engine::sumcheck(Table::lift(tensor.evals()), weights, t);
-    t.carry_exts(&[value]);
+    let poly = engine::product(Table::lift(tensor.evals()), weights);
+    let (rounds, r, (value, _)) = engine::prove_rounds(poly, t);
     Ok((BatchProof { rounds, value }, Claim::new(name, r, value)))
 }
 
@@ -195,43 +184,6 @@ where
         ));
     }
     Ok(Claim::new(name, r, proof.value))
-}
-
-/// `verify` on a masked proof (M11).
-pub fn verify_masked<T>(
-    num_variables: usize,
-    name: &str,
-    claims: &[SClaim],
-    zk: &mut Masks<'_>,
-    t: &mut T,
-) -> Result<SClaim>
-where
-    T: Transcript<F, EF>,
-{
-    if claims.is_empty() {
-        return Err(SumcheckError::Shape("no claim to batch".into()));
-    }
-    for c in claims {
-        if c.tensor != name || c.point.len() != num_variables {
-            return Err(SumcheckError::Claim(format!(
-                "a claim on {} of {} coordinates batched into {name} of {num_variables} variables",
-                c.tensor,
-                c.point.len()
-            )));
-        }
-        crate::zk::observe_claim(t, c);
-    }
-    let lambdas = t.sample_exts(claims.len());
-    let sum = sym::combine(claims.iter().zip(&lambdas).map(|(c, &l)| (&c.value, l)));
-    let (r, final_sum) = engine::verify_masked_rounds(zk, num_variables, sum, t)?;
-    let value = zk.read(t, 1).map_err(SumcheckError::Rejected)?.remove(0);
-    let weight: EF = claims
-        .iter()
-        .zip(&lambdas)
-        .map(|(c, &l)| l * eq_eval(&c.point, &r))
-        .sum();
-    zk.book.equal(&final_sum, &value.scale(weight));
-    Ok(SClaim::new(name, r, value))
 }
 
 #[cfg(test)]

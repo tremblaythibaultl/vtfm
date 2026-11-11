@@ -21,7 +21,7 @@ pub mod hash;
 pub mod logup;
 /// Integer TabPFN v2: the v1 and v2 semantics, the parameter and witness files, phases A and B, trace.
 pub mod model;
-/// Multilinear polynomial commitments: the trait, the trivial commitment (M4) and WHIR (M7), plain and hiding.
+/// Multilinear polynomial commitments: the trait, the trivial commitment (M4) and WHIR (M7).
 pub mod pcs;
 /// Tensors as multilinear polynomials: named axes, padding, masks, restriction, relabelings.
 pub mod poly;
@@ -30,5 +30,3 @@ pub mod profile;
 pub mod sumcheck;
 /// The model mapped to the graph: the setup commitments, the graph and advice of a query, the online proof (M5).
 pub mod tabpfn;
-/// Zero-knowledge: the messages under pads, the verifier's forms of them, and the proof of their relations (M11).
-pub mod zk;

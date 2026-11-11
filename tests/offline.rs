@@ -12,7 +12,7 @@ use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete};
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{NullSink, Ops, Params, Run, phase_a_block};
-use zktfm::pcs::{Digest, Pcs, TrivialPcs, WhirPcs};
+use zktfm::pcs::{Digest, TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, Tensor};
 use zktfm::sumcheck::new_transcript;
 use zktfm::tabpfn::chunk::{Chunk, Cut, boundary_layouts, com_x_layouts, plan, stream_name};
@@ -141,11 +141,10 @@ fn statement_of<'t>(
     )
 }
 
-/// Refused at `relation`, or, when the trivial commitment is masked (M11), at the
-/// end of the proof.
+/// Refused at `relation`.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
     matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
-        if m.starts_with(relation) || Pcs::<F, EF>::masked(&TrivialPcs))
+        if m.starts_with(relation))
 }
 
 /// The last block of the small case, cut by blocks, without its proof: the pass of
@@ -215,13 +214,7 @@ fn cuts_and_statement() {
             com_w.clone(),
             com_w_digest(&zktfm::pcs::Pcs::<F, EF>::describe(&pcs), &params, &com_w).unwrap(),
         ),
-        com_x_digest: offline::com_x_digest(
-            &zktfm::tabpfn::setup::masked_scheme(&pcs),
-            &params,
-            dims,
-            &com_x,
-        )
-        .unwrap(),
+        com_x_digest: offline::com_x_digest(&params, dims, &com_x).unwrap(),
         com_x,
         dims,
     };
@@ -260,7 +253,6 @@ fn cuts_and_statement() {
             advice: None,
             steps: vec![],
             openings: vec![],
-            zk: None,
         };
         if cut != Cut::None {
             assert!(matches!(
@@ -839,9 +831,7 @@ fn statement_binding() {
     let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
     let result = s.verdict(&off, &graph, Chunk::Block(1), &w);
     assert!(
-        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(_))))
-            || (Pcs::<F, EF>::masked(&TrivialPcs)
-                && matches!(&result, Err(TabpfnError::Gkr(GkrError::Rejected(_))))),
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(_)))),
         "{result:?}"
     );
 
@@ -992,9 +982,7 @@ fn column_cut_binding() {
     // the division there, whose limbs are the first opening to show it; the
     // exponential's own opening shows it too.
     assert!(
-        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("padded position"))
-            || (Pcs::<F, EF>::masked(&TrivialPcs)
-                && matches!(&result, Err(TabpfnError::Gkr(GkrError::Rejected(_))))),
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("padded position")),
         "{result:?}"
     );
 }
@@ -1047,9 +1035,7 @@ fn inputs_and_cache_are_bound() {
     bad.values.get_mut("in.features").unwrap().evals_mut()[at] = F::ONE;
     let result = under_com_x(&bad);
     assert!(
-        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: in.features"))
-            || (Pcs::<F, EF>::masked(&TrivialPcs)
-                && matches!(&result, Err(TabpfnError::Gkr(GkrError::Rejected(_))))),
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: in.features")),
         "{result:?}"
     );
 

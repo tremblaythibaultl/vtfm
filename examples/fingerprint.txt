@@ -1,4 +1,4 @@
-# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint --features test-hooks (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the first 10 lines without the feature
+# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9
 views: 0595558eb31b5af66eb487c27bf8281fa72caa686ab6fe009b3d592ead12fcaa
 query: 77bc154da35f405c8bc4d06a8b057bf499683f685d2aa8741542ca4fc9ee8683
 batch of 2: f41213eb31b83a5b764daada0a35fd8eb553dbf8c9991f979c14f967891deb8c
@@ -9,9 +9,3 @@ block 3, reduced quotients: ae5d2f670cf8b596e68a4583adf7f24cbeef2634fa8357b2a441
 query, limbs of 16: 0fbe8badf17e02da0fcbe08900a14ea9ace63150fdef039f8231631e8d365101
 column 3 0: d4537f1fb3bbc32c044eb747129dcbdebf0003b1938fafa40e6a9a052510ae70
 trivial query: fb4f60cd52e06264b999a39de44b23c3f3784f2378ce6410a5030fd8b11e4049
-zk query: 91249ccd0cc4ee074ed9101479059bd430559c3558bf9648fa6af7c755edb9eb
-zk block 3: d3ab84496f0b6f284f6d068b0d8e026da8ff915ddafa98f7b16ee0c39aa8086f
-zk hidden setup: 9b16d15f134204b73fde15203817e8b19177315abf9262cd9a9e0480f17a94ee
-zk hidden query: ede4e233e81fd504dd155755f0cb45632b572ec638b5eabde9a37eff13078b75
-whir-zk hidden setup: 1de8f5713e3607d41499698ce9f1b15d40b5b90d878e36dc8df958ecdfe9cd46
-whir-zk hidden query: 8ea2c5a8e38ed9737f13e06c00576b3ca41ccf3f65527eb5db448b82ba6b2c5f

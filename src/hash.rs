@@ -1,9 +1,9 @@
 //! The hash of the crate: BLAKE2s-256 (`speed.md`, Section 4), for the Merkle trees of
 //! WHIR and of the trivial commitment, for the Fiat-Shamir transcript, and for the
-//! digests of the statements and the seeds of the hiding commitments. The proofs are
-//! never recursed into, so that a hash of the field buys nothing, and `blake2s_simd`
-//! hashes eight messages at once on AVX2. `WhirParams::describe` names it, so that
-//! the label of `com_W` and every statement bind it.
+//! digests of the statements. The proofs are never recursed into, so that a hash of
+//! the field buys nothing, and `blake2s_simd` hashes eight messages at once on AVX2.
+//! `WhirParams::describe` names it, so that the label of `com_W` and every statement
+//! bind it.
 //!
 //! A Merkle digest of WHIR is four Goldilocks elements, so that the commitments, the
 //! openings and the transcript's observation of a root are vectors of the field: the
@@ -54,8 +54,8 @@ fn many(params: &Params, messages: &[u8], out: &mut [[u8; 32]]) {
     }
 }
 
-/// BLAKE2s-256 of bytes: the hash of the transcript, of the statements' digests, of
-/// the trivial commitment's tree and of the seeds of the hiding commitments.
+/// BLAKE2s-256 of bytes: the hash of the transcript, of the statements' digests and
+/// of the trivial commitment's tree.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ByteHash;
 

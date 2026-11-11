@@ -1384,7 +1384,6 @@ dependencies = [
  "blake2",
  "blake2b_simd",
  "blake2s_simd",
- "chacha20",
  "clap",
  "criterion",
  "mimalloc",
