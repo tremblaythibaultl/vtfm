@@ -238,6 +238,38 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The limbs of a query by default, `prove-online`: a query has few lookups
+    /// beside the rows of its range tables, and limbs of 18 bits prove it faster
+    /// than limbs of 20 at every N measured, up to 2048 (`speed.md`, Section 7).
+    pub const QUERY_LIMB_BITS: u32 = 18;
+    /// The limbs of the one-time phase by default, `prove-offline`.
+    pub const ONE_TIME_LIMB_BITS: u32 = 22;
+    /// The most bits of the indices of a wide table of the exponential in the
+    /// one-time phase by default.
+    pub const ONE_TIME_WIDE_BITS: u32 = 26;
+
+    /// The settings of a query by default.
+    pub fn query() -> Self {
+        Self {
+            limb_bits: Self::QUERY_LIMB_BITS,
+            ..Self::default()
+        }
+    }
+
+    /// The settings of the one-time phase by default: limbs of 22 bits, the quotients
+    /// reduced through, and the exponential of the softmax in a wide table at the
+    /// sites whose pairs fill it (`speed.md`, Sections 6 and 7).
+    pub fn one_time() -> Self {
+        Self {
+            policy: CommitPolicy::reduced_quotients()
+                .with_wide_exp(Self::ONE_TIME_WIDE_BITS, crate::gkr::WideExp::FILL),
+            limb_bits: Self::ONE_TIME_LIMB_BITS,
+            grouping: Grouping::PerTable,
+        }
+    }
+}
+
 /// The graph of a query under the settings.
 pub fn graph(params: &Params, dims: QueryDims, settings: &Settings) -> Result<Graph> {
     graph_from(params, dims, false, settings)

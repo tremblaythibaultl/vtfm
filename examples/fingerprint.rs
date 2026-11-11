@@ -219,6 +219,32 @@ fn main() {
         "query, limbs of 16: {}",
         query(&pcs, &params, (&com_w, &com_kv), &run, &[0], &limbs)
     );
+    // The defaults of the binary, `prove-online` and `prove-offline`, and the wide
+    // table of the exponential at every site, which the sizes of this run would
+    // otherwise leave out.
+    println!(
+        "query, the defaults of prove-online: {}",
+        query(
+            &pcs,
+            &params,
+            (&com_w, &com_kv),
+            &run,
+            &[0],
+            &Settings::query()
+        )
+    );
+    println!(
+        "block 3, the defaults of prove-offline: {}",
+        block(&pcs, &params, &com_w, &run, BLOCK_3, &Settings::one_time())
+    );
+    let wide = Settings {
+        policy: CommitPolicy::reduced_quotients().with_wide_exp(26, 64),
+        ..Settings::one_time()
+    };
+    println!(
+        "block 3, wide tables at every site: {}",
+        block(&pcs, &params, &com_w, &run, BLOCK_3, &wide)
+    );
     let column = (Cut::Column, Chunk::Column(3, 0));
     println!(
         "column 3 0: {}",

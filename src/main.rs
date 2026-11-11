@@ -151,7 +151,9 @@ enum Command {
         /// The grouping of the lookups: `per-table`, `per-site` or `per-chunk`.
         #[arg(long, default_value = "per-table")]
         grouping: String,
-        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        /// The limbs of the range checks, in bits. 18 by default; wider limbs, e.g.
+        /// 20 or 22, suit the queries of larger training sets.
+        #[arg(long, default_value_t = Settings::QUERY_LIMB_BITS)]
         limb_bits: u32,
         /// Write the cost sheet as CSV, in the columns of `gkr::cost`.
         #[arg(long)]
@@ -218,13 +220,16 @@ enum Command {
         /// Print the chunks of the cut and stop.
         #[arg(long)]
         list: bool,
-        /// The commit policy: `default`, `reduced` or `cut`.
-        #[arg(long, default_value = "default")]
+        /// The commit policy: `default`, `reduced` or `cut`, then `+wide<w>` for the
+        /// exponential of the softmax in a wide table at the sites of indices of at
+        /// most `w` bits whose pairs fill it.
+        #[arg(long, default_value = ONE_TIME_POLICY)]
         policy: String,
         /// The grouping of the lookups: `per-table`, `per-site` or `per-chunk`.
         #[arg(long, default_value = "per-table")]
         grouping: String,
-        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        /// The limbs of the range checks, in bits.
+        #[arg(long, default_value_t = Settings::ONE_TIME_LIMB_BITS)]
         limb_bits: u32,
         /// Write one row per chunk as CSV.
         #[arg(long)]
@@ -263,12 +268,13 @@ enum Command {
         /// The directory of the files `chunk-<index>.json`.
         #[arg(long)]
         proofs: PathBuf,
-        /// The settings of the provers: `--policy`, `--grouping`, `--limb-bits`.
-        #[arg(long, default_value = "default")]
+        /// The settings of the provers: `--policy`, `--grouping`, `--limb-bits`, with
+        /// the defaults of `prove-offline`.
+        #[arg(long, default_value = ONE_TIME_POLICY)]
         policy: String,
         #[arg(long, default_value = "per-table")]
         grouping: String,
-        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        #[arg(long, default_value_t = Settings::ONE_TIME_LIMB_BITS)]
         limb_bits: u32,
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
@@ -463,6 +469,10 @@ fn statement(params: Params, hidden: Option<u32>) -> (Params, Params) {
         None => (params.clone(), params),
     }
 }
+
+/// The policy of `prove-offline` and `verify-offline` by default, that of
+/// `Settings::one_time`.
+const ONE_TIME_POLICY: &str = "reduced+wide26";
 
 /// A commit policy: `default`, `reduced` or `cut`, then `+wide<w>` for the
 /// exponential of a softmax in one table over every index of its site, at the sites
@@ -1927,4 +1937,19 @@ fn bench(sizes: &[u32], only: &[String], csv: Option<PathBuf>) -> anyhow::Result
         println!("benchmarks written to {}", path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod defaults {
+    use super::*;
+
+    /// The policy `prove-offline` and `verify-offline` default to is that of
+    /// `Settings::one_time`.
+    #[test]
+    fn one_time_policy_is_the_library_s() {
+        assert_eq!(
+            parse_policy(ONE_TIME_POLICY).unwrap(),
+            Settings::one_time().policy
+        );
+    }
 }

@@ -437,8 +437,8 @@ adds to a hiding encoding does not fit the smaller domains of step 2 on the stac
 
 ## 6. The exponential of the softmax in one wide table
 
-Not the default: `--policy <base>+wide<w>`, e.g. `reduced+wide26`
-(`CommitPolicy::wide_exp`). Past N = 1024 the one-time phase is the softmax of the
+`--policy <base>+wide<w>`, e.g. `reduced+wide26` (`CommitPolicy::wide_exp`), the
+default of the one-time phase since Section 7. Past N = 1024 the one-time phase is the softmax of the
 item attention, whose pairs grow as N² (59% of block 3 at N = 2048 under limbs of 22
 bits). A pair proves `e = T[min(h, 2^16)]` for `d = 2^7 h + ρ ≥ 0`. The graph of
 `tabpfn.md` commits `ρ`, the select `σ` of the pairs beyond the table and `e`, looks
@@ -487,6 +487,51 @@ about 15.7 s to about 10.4 s per `(N / 1024)²` at 32 threads, after the 39 s or
 summed and 77 s of wall-clock time on two nodes (job 26405919): a chunk is then of
 32 s of prover in a process of 50 to 76 s, and the pass of phase A, the advice and
 the completion of each process are what remain.
+
+## 7. The defaults of each phase
+
+The binary now has one default per phase, which the library keeps as
+`Settings::query` and `Settings::one_time`; `Settings::default`, limbs of 20 bits and
+every quotient committed, is unchanged, and so are the proofs under it.
+
+- `prove-online`: limbs of 18 bits. A query has few lookups beside the rows of its
+  range tables, of which limbs of 20 bits commit 5.1 · 10⁶ multiplicities against
+  2.0 · 10⁶ at 18;
+- `prove-offline` and `verify-offline`: limbs of 22 bits, the quotients reduced
+  through and the wide tables of Section 6, i.e. `--limb-bits 22 --policy
+  reduced+wide26`.
+
+`--limb-bits` and `--policy` set them as before, and a verifier must be given the
+settings of the prover: a proof under other settings is rejected.
+
+**Table 15: a query against the limbs, row 0 of PhishingWebsites at 16 threads, the
+prover in seconds, two runs each (job 26398983).**
+
+| N | 16 bits | 18 bits | 20 bits |
+|---|---|---|---|
+| 128 | 1.58, 1.60 | 1.53, 1.52 | 1.90, 1.91 |
+| 1024 | 2.52, 2.53 | 2.47, 2.52 | 2.55, 2.56 |
+| 2048 | 3.14, 3.06 | 3.13, 3.14 | 3.32, 3.32 |
+
+**Table 16: block 3 against the limbs under reduced quotients at 32 threads, the
+prover in seconds, one run each (jobs 26398799 and 26402446); the two rows under wide
+tables are of their first version, one table of 2^22 rows.**
+
+| N | 18 bits | 20 bits | 22 bits | 24 bits |
+|---|---|---|---|---|
+| 256 | 8.49 | 8.46 | 7.99 | 8.30 |
+| 512 | 18.62 | 18.87 | 16.16 | 16.29 |
+| 1024, wide | | 30.24 | 28.57 | |
+| 2048, wide | | 77.37 | 73.67 | |
+
+We observe that limbs of 18 bits take a fifth off a query at N = 128 and 2 to 6% at
+N = 1024 and 2048. The gain per query is a fixed cost, the rows of the tables, and
+the price grows with N, more limbs per pair of the item attention: a line through
+N = 128 and 2048 gives 1.4 s + 0.84 ms · N at 18 bits against 1.8 s + 0.74 ms · N at
+20, which cross near N = 3900 (an extrapolation; the exports stop at N = 2048). For
+the queries of larger training sets `--limb-bits 20` or `22` is then the better
+choice. The one-time phase is the other way: limbs of 22 bits win from N = 256 on a
+node, while on the laptop at N = 128 a chunk is faster under limbs of 20.
 
 ## Items 1 to 3 together
 

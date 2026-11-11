@@ -1,4 +1,4 @@
-# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9; the 9 lines under WHIR move with the rates of its rounds, 2^-2 more per round where p3-whir halves the domain (docs/speed.md, Section 5), and the trivial query stands
+# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9; the 9 lines under WHIR move with the rates of its rounds, 2^-2 more per round where p3-whir halves the domain (docs/speed.md, Section 5), and the trivial query stands; the 3 lines of the defaults of the binary and of the wide tables added with them (docs/speed.md, Sections 6 and 7)
 views: 1a28b67af68e8d2d8a8cb7760cc02827b145b1a939bd6030247007520111f049
 query: 6085d6b7405447bdc245099225e2a44818a1ad55aee67b43a00a5648da87e7dd
 batch of 2: 9da7c4f87c1ad836bdb8636b6599ccfe2a6a662e482d70f026c667fdde06ed78
@@ -7,5 +7,8 @@ prep: 892eec0483f6144aceb829009c02cdd487ad20cda56870312eee42da67c580a0
 raw query: f40961ae0014d3b49b1106783b976d855dc92c3d934685bef3fec6d59c9c035b
 block 3, reduced quotients: cbb9970b60e15173b9034233809ce3a365fbf12b605a06888e47e4700a5e7c98
 query, limbs of 16: 9c509c50bbdef597d9f2657b34dfe21ec01e5575232b85246a37ce679aa26bc6
+query, the defaults of prove-online: 3079abf03d0ee60b5ea2279a7b5f3fa82c091ee8853dbd26297f18b2501e78b4
+block 3, the defaults of prove-offline: afd95bc6ae21cf80fae31d40752423166050c20c9916f1d4a016b7bbfea5a319
+block 3, wide tables at every site: b0c0d4756586628761dc5e5a7f1341151044bd43a314b2f40fd975b7863d465c
 column 3 0: 499dc08055682d7fb15e77d6494c1e6d0c6ce9c4b8ecb786c5d222eca4195f83
 trivial query: fb4f60cd52e06264b999a39de44b23c3f3784f2378ce6410a5030fd8b11e4049

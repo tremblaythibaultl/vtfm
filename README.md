@@ -29,10 +29,10 @@ exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
     cargo run --release -- prove-toy --policy reduced --limb-bits 16 --csv cost.csv
     cargo test --release --test gkr -- --ignored     # the toy of 2^12 tokens and every mutation
     cargo run --release -- commit-params --out com_w.json   # com_W of the v2 exports and its digest
-    cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --row 0 --csv query.csv
+    cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --row 0 --csv query.csv   # limbs of 18 bits by default
     cargo run --release -- prove-online --run cmc_s0_N128 --policy reduced --limb-bits 16
     cargo test --release --test tabpfn -- --ignored  # six runs, every mutation, com_W and com_KV bound
-    cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --csv chunks.csv
+    cargo run --release -- prove-offline --run cmc_s0_N128 --cut block --csv chunks.csv   # --limb-bits 22 --policy reduced+wide26 by default
     cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --list
     cargo run --release -- prove-offline --run PhishingWebsites_s0_N1024 --cut column --chunk 5,6
     cargo test --release --test offline -- --ignored # three cuts, N = 128, every mutation, binding
