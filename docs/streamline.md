@@ -88,6 +88,8 @@ debug build (`[profile.dev.package."*"]`) and the crate's tests at opt-level 1
 tests ran the hiding WHIR at its default target for logic which does not depend on it:
 `forged_ends_are_refused`, `hiding_open_and_reject`, `published_openings_are_counted`
 and `hidden_setup_is_accepted`. They now run it at 40 bits with 4 bits of grinding.
+The first three and `hiding_security_at_sizes` have since left with the hiding WHIR,
+and `hidden_setup_is_accepted` keeps the lower target under the plain WHIR.
 `hiding_security_at_sizes` still checks the default parameters, and
 `hidden_query_and_chunk` proves under them with `--ignored`. `mutations_are_rejected`
 proves its mutations in parallel, and the model's small case checks two rows alone

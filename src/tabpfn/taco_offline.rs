@@ -26,8 +26,7 @@
 //! acceptance the verifier returns the digest of `com_KV`, which a verifier of
 //! queries trusts, and `com_S_0`, from which T4 derives `com_Sq`.
 //!
-//! TACO has neither hidden weights nor zero-knowledge (Decision 11): the prover and
-//! the verifier refuse a masked or hiding commitment and hidden weights.
+//! TACO has no hidden weights (Decision 11): the prover and the verifier refuse them.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -45,7 +44,7 @@ use super::prep::{self, PrepCommitments, PrepProof, PrepReport, Stats, TrustedRa
 use super::query::QueryDims;
 use super::setup::{
     ComW, Commitments, cache_layout, cache_tensor, com_kv_committed, com_kv_digest,
-    com_w_committed, com_w_digest, com_w_parts, digest_of, members, with_scheme,
+    com_w_committed, com_w_digest, com_w_parts, digest_of, members,
 };
 use super::taco::TrustedCheckpoint;
 use super::{Result, Settings, TabpfnError, reads};
@@ -294,32 +293,14 @@ fn com_z_committed<C: Clone>(g: &Params, sizes: Sizes, c: &C) -> Result<Committe
     })
 }
 
-fn digest_with<C: Serialize + Clone>(
-    label: &str,
-    scheme: &str,
-    c: Committed<C>,
-) -> Result<[u8; 32]> {
-    digest_of(&with_scheme(label, scheme), &[c])
-}
-
 /// The digest of `com_KVg_0`, which binds the sizes of the compressor's cache.
-pub fn com_kvg_digest<C: Serialize + Clone>(
-    scheme: &str,
-    g: &Params,
-    sizes: Sizes,
-    c: &C,
-) -> Result<[u8; 32]> {
-    digest_with("com_KVg", scheme, com_kvg_committed(g, sizes, c)?)
+pub fn com_kvg_digest<C: Serialize + Clone>(g: &Params, sizes: Sizes, c: &C) -> Result<[u8; 32]> {
+    digest_of("com_KVg", &[com_kvg_committed(g, sizes, c)?])
 }
 
 /// The digest of `com_Z_0`, which binds K.
-pub fn com_z_digest<C: Serialize + Clone>(
-    scheme: &str,
-    g: &Params,
-    sizes: Sizes,
-    c: &C,
-) -> Result<[u8; 32]> {
-    digest_with("com_Z", scheme, com_z_committed(g, sizes, c)?)
+pub fn com_z_digest<C: Serialize + Clone>(g: &Params, sizes: Sizes, c: &C) -> Result<[u8; 32]> {
+    digest_of("com_Z", &[com_z_committed(g, sizes, c)?])
 }
 
 /// What the statement digest binds.
@@ -373,14 +354,8 @@ fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32], c: TacoChunk) -> Pro
     t
 }
 
-/// TACO's proofs are neither masked nor under hidden weights (Decision 11).
-fn plain<P: Pcs<F, EF>>(pcs: &P, params: &TacoParams) -> Result<()> {
-    if pcs.masked() || pcs.name() == "whir-zk" {
-        return Err(statement(format!(
-            "TACO has no zero-knowledge, and {} hides or masks",
-            pcs.describe()
-        )));
-    }
+/// TACO's proofs are not under hidden weights (Decision 11).
+fn plain(params: &TacoParams) -> Result<()> {
     if params.g.hidden.is_some() || params.f.hidden.is_some() {
         return Err(statement("TACO has no hidden weights"));
     }
@@ -499,7 +474,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         cuts: Cuts,
         settings: &Settings,
     ) -> Result<Self> {
-        plain(pcs, params)?;
+        plain(params)?;
         let (g, f) = (&params.g, &params.f);
         let start = Instant::now();
         let view = shard_run(run, 0)?;
@@ -949,7 +924,7 @@ impl<'t, C: Clone + Serialize + PartialEq> OneTimeStatement<'t, C> {
         settings: &Settings,
         proof: &OneTimeProof<C, P::Opening>,
     ) -> Result<Self> {
-        plain(pcs, params)?;
+        plain(params)?;
         let (g, f) = (&params.g, &params.f);
         let cp = &trusted.checkpoint;
         cp.check_com_wf(f, &trusted.com_wf)?;
@@ -965,16 +940,12 @@ impl<'t, C: Clone + Serialize + PartialEq> OneTimeStatement<'t, C> {
         }
         let sizes = Sizes::of(trusted.raw.dims, cp.rate.r, cp.rate.n_max)?;
         let accepted = prep::verify(pcs, g, &trusted.raw, settings, &proof.prep)?;
-        let scheme = super::setup::masked_scheme(pcs);
         let (dims, ctx) = (sizes.shard, sizes.context());
-        let com_kvg = com_kvg_digest(&scheme, g, sizes, &proof.com_kvg)?;
-        let com_z = com_z_digest(&scheme, g, sizes, &proof.com_z)?;
-        let com_kv_digest = com_kv_digest(&scheme, f, ctx.n, ctx.columns(), &proof.com_kv)?;
+        let com_kvg = com_kvg_digest(g, sizes, &proof.com_kvg)?;
+        let com_z = com_z_digest(g, sizes, &proof.com_z)?;
+        let com_kv_digest = com_kv_digest(f, ctx.n, ctx.columns(), &proof.com_kv)?;
         let bounds = |p: &Params, d: QueryDims, cut: Cut, label: &str, m: &BTreeMap<String, C>| {
-            digest_of(
-                &with_scheme(label, &scheme),
-                &boundary_groups(&boundary_layouts(p, d, cut)?, m)?,
-            )
+            digest_of(label, &boundary_groups(&boundary_layouts(p, d, cut)?, m)?)
         };
         let bounds_g = bounds(g, dims, proof.cuts.g, "boundaries g0", &proof.bounds_g)?;
         let bounds_f = bounds(f, ctx, proof.cuts.f, "boundaries f", &proof.bounds_f)?;

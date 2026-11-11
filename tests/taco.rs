@@ -51,17 +51,6 @@ const RUNS: [&str; 7] = [
     "PhishingWebsites_s0_N4096_r1_m1024",
 ];
 
-/// Whether the tests run under masks (`ZKTFM_ZK=1`, M11). TACO has no zero-knowledge
-/// (Decision 11 of `taco.md`), so that its proofs refuse a masked commitment: the
-/// tests of proofs skip, saying so, and `zk_is_refused` checks the refusal.
-fn masked() -> bool {
-    let on = common::masked();
-    if on {
-        eprintln!("skipping under ZKTFM_ZK=1: TACO has no zero-knowledge (taco.md, Decision 11)");
-    }
-    on
-}
-
 fn exports() -> Option<PathBuf> {
     let dir = export_dir_taco();
     if dir.join("params_g.safetensors").exists() {
@@ -817,9 +806,6 @@ fn prove_rows(t: &Queries, s: &Setup, rows: &[usize], raw: bool) {
 #[test]
 #[ignore]
 fn small_case_queries() {
-    if masked() {
-        return;
-    }
     let Some(dir) = exports() else { return };
     let t = queries(&dir, SMALL_CASE);
     let s = setup(&t);
@@ -834,9 +820,6 @@ fn small_case_queries() {
 #[test]
 #[ignore]
 fn every_run_queries() {
-    if masked() {
-        return;
-    }
     let Some(dir) = exports() else { return };
     for name in RUNS {
         let t = queries(&dir, name);
@@ -853,8 +836,7 @@ fn every_run_queries() {
 // soundness
 // -------------------------------------------------------------------------------------
 
-/// Refused at `relation`. TACO has no masked proofs, so that the relation is always
-/// named.
+/// Refused at `relation`.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
     matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m))) if m.starts_with(relation))
 }
@@ -997,9 +979,6 @@ const CLIP: [&str; 2] = ["block4.item.test.y.clip.hi", "block4.item.test.y.clip.
 #[test]
 #[ignore]
 fn mutations_are_rejected() {
-    if masked() {
-        return;
-    }
     let Some(dir) = exports() else { return };
     let t = queries(&dir, SMALL_CASE);
     let s = setup(&t);
@@ -1182,9 +1161,6 @@ fn model_logits(f: &Params, run: &Run, row: usize) -> IntTensor {
 #[test]
 #[ignore]
 fn stats_weights_and_cache_are_bound() {
-    if masked() {
-        return;
-    }
     let Some(dir) = exports() else { return };
     let t = queries(&dir, SMALL_CASE);
     let s = setup(&t);
@@ -1350,13 +1326,12 @@ fn stats_weights_and_cache_are_bound() {
     );
 }
 
-/// TACO has neither zero-knowledge nor hidden weights (Decision 11 of `taco.md`): the
-/// command line refuses `--zk`, `--pcs whir-zk` and `--hidden` for TACO before it loads
-/// anything, `prove-offline` and `verify-offline` of the one-time phase (T3) as well,
-/// and the setup and the prover of `tabpfn::taco` refuse a masked commitment
-/// and hidden weights.
+/// TACO has no hidden weights (Decision 11 of `taco.md`): the command line refuses
+/// `--hidden` for TACO before it loads anything, `prove-offline` and `verify-offline`
+/// of the one-time phase (T3) as well, and the setup and the prover of `tabpfn::taco`
+/// refuse hidden weights.
 #[test]
-fn zk_is_refused() {
+fn hidden_is_refused() {
     let refused = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_zktfm"))
             .args(args)
@@ -1369,33 +1344,19 @@ fn zk_is_refused() {
         );
     };
     let run = ["--run", SMALL_CASE];
+    refused(&[&["prove-online", "--taco", "--hidden"], &run[..]].concat());
     refused(
         &[
-            &["--zk", "prove-online", "--taco", "--pcs", "trivial"],
+            &["prove-online", "--taco", "--pcs", "trivial", "--hidden"],
             &run[..],
         ]
         .concat(),
     );
-    refused(&[&["--zk", "prove-online", "--taco", "--raw"], &run[..]].concat());
-    refused(&[&["prove-online", "--taco", "--pcs", "whir-zk"], &run[..]].concat());
-    refused(&[&["prove-online", "--taco", "--hidden"], &run[..]].concat());
-    refused(&["--zk", "commit-params", "--taco"]);
-    refused(&["commit-params", "--taco", "--pcs", "whir-zk"]);
+    refused(&[&["prove-online", "--taco", "--raw", "--hidden"], &run[..]].concat());
     refused(&["commit-params", "--taco", "--hidden"]);
     // The one-time phase (T3).
-    refused(&[&["--zk", "prove-offline", "--taco"], &run[..]].concat());
-    refused(&[&["prove-offline", "--taco", "--pcs", "whir-zk"], &run[..]].concat());
     refused(&[&["prove-offline", "--taco", "--hidden"], &run[..]].concat());
     let proofs = ["--proofs", "."];
-    refused(&[&["--zk", "verify-offline", "--taco"], &run[..], &proofs[..]].concat());
-    refused(
-        &[
-            &["verify-offline", "--taco", "--pcs", "whir-zk"],
-            &run[..],
-            &proofs[..],
-        ]
-        .concat(),
-    );
     refused(
         &[
             &["verify-offline", "--taco", "--hidden"],
@@ -1407,25 +1368,24 @@ fn zk_is_refused() {
 
     let Some(dir) = exports() else { return };
     let params = TacoParams::load(&dir).unwrap();
-    let pcs = zktfm::pcs::MaskedTrivial;
+    let pcs = TrivialPcs;
     let refusal = |r: Result<(), TabpfnError>| {
         assert!(
             matches!(&r, Err(TabpfnError::Statement(m)) if m.contains("TACO has no")),
             "{r:?}"
         );
     };
-    refusal(commit_checkpoint(&pcs, &params, &params.defaults).map(|_| ()));
     let mut hidden = params.clone();
     hidden.f = zktfm::tabpfn::hidden::declare(&params.f, 0);
-    refusal(commit_checkpoint(&TrivialPcs, &hidden, &params.defaults).map(|_| ()));
+    refusal(commit_checkpoint(&pcs, &hidden, &params.defaults).map(|_| ()));
     let run = TacoRun::load(&dir.join(format!("run_{SMALL_CASE}.safetensors"))).unwrap();
     let view = query_run(&run, &check_inputs(&params, &run).unwrap()).unwrap();
-    let none = Commitments::<zktfm::pcs::MaskedTrivial>::placeholder([0; 32]);
+    let none = Commitments::<TrivialPcs>::placeholder([0; 32]);
     let mut t = new_transcript(b"zktfm-query");
     refusal(
         taco::prove_queries(
             &pcs,
-            &params.f,
+            &hidden.f,
             &none,
             &none,
             None,

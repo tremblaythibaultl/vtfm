@@ -13,6 +13,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
-      # Builds the test hooks, the code of ZKTFM_ZK=1 and the masked fingerprint.
-      - run: cargo clippy --all-targets --features test-hooks -- -D warnings
       - run: cargo test

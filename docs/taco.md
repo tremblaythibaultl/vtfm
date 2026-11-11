@@ -18,6 +18,21 @@ we proved. The plan ends there. Several shards are left out on purpose: we first
 optimise the code, which may lessen the need for sharding. Section 7 says what the
 port covers and what it leaves out.
 
+*After the port.* The merge of `main` at `5932c7e` removed zero-knowledge from the
+code and changed the defaults of the commands (`speed.md`, Sections 5 to 7). A TACO
+query defaults to limbs of 18 bits. TACO's one-time phase and its verification default
+to `--limb-bits 22 --policy reduced+wide26`, as TabPFN v2's do. The measurements of
+this note, of `t2.md` and of `t3.md` are under the earlier defaults, `--limb-bits 20
+--policy default`. The wide table of the exponential of a softmax site has
+`2^max(b - s, 17)` rows for scores of b bits, where s is the shift of the network's table: 7
+in the predictor, as in TabPFN v2, and 11 in the compressor. At cmc and N = 128 the
+defaults make wide some sites of the compressor's blocks 5 to 9, whose graphs have 617
+or 618 nodes against 640 or 641 under `--policy reduced`. Blocks 0, 3 and 11, the test
+rows and the predictor have no wide site: their sizes are the same under both.
+`small_case_wide_exponential` and `cmc_wide_exponential` of `tests/taco_offline.rs`,
+both ignored, prove chunks of the one-time phase with every site wide. The one-time
+phase under the new defaults is not measured past N = 128.
+
 We use "shard" for what TACO calls a chunk, i.e. a contiguous set of training rows
 compressed on its own, since "chunk" already names one proof of a cut in
 `offline.md`. We write r for the compression rate in percent and `N_max` for the
@@ -75,8 +90,8 @@ within reach (Section 5).
 compressor and the MLP, and `com_Wf`, the predictor. Each is a `com_W` of `tabpfn.md`,
 with its own digest over the metadata its graphs are built from and its own views
 proof. The weights of TACO are public, and the plan has neither hidden weights nor
-zero-knowledge: `--hidden` and `--zk` stay in the code for TabPFN v2 only, and TACO
-refuses both. The digest of the checkpoint binds the
+zero-knowledge: `--hidden` stays in the code for TabPFN v2 only, and TACO refuses it.
+Zero-knowledge is no longer in the code. The digest of the checkpoint binds the
 two digests with r and `N_max`. Queries open `com_Wf` only.
 
 *The one-time phase.* The data owner commits to the raw rows as `com_R` (M9), whose
@@ -170,7 +185,7 @@ Each is stated with its reason.
 | 8 | Phase A of the compressor computes the keys and values of every column at its last block and commits them; its test rows run the whole last block on every column and stop before the head. | TACO reads every column of the last layer (`emit_context`, `test_all_slots`). Today's last block keeps the target column only. |
 | 9 | Phase A of the predictor reuses the chunk graph with a block 0 which reads the stream from a boundary instead of the embedding, its first chunk proving the MLP. One chunk for `K_tot` ≤ 256, cut by blocks above. | The context rows have no embedding. At `K_tot` ≤ 256 the phase is of at most 7 · 10⁷ pairs and a cut only adds fixed costs; at `K_tot` ≈ 1,000 it is as large as today's whole phase at N = 1024. |
 | 10 | The integer semantics is v2 (`semantics.md`, addendum) with the formats of TabPFN v2, every clamp calibrated again on both networks and the MLP under O3. The compressed context crosses into the predictor in the format of the residual stream. | The context rows are a residual stream, so the format exists and the relations of the predictor's block 0 apply unchanged. The calibration does not transfer, since the weights differ. |
-| 11 | No hidden weights and no zero-knowledge. The weights are public, `com_KVg_j`, `com_Z_j` and `com_KV` are ordinary commitments, and `commit-params`, `prove-offline` and `prove-online` refuse `--hidden` and `--zk` for TACO. | Both are out of scope (decisions of 2026-11-09). The code of M10a and M11 stays for TabPFN v2 as legacy, and no new development targets it. |
+| 11 | No hidden weights and no zero-knowledge. The weights are public, `com_KVg_j`, `com_Z_j` and `com_KV` are ordinary commitments, and `commit-params`, `prove-offline`, `verify-offline` and `prove-online` refuse `--hidden` for TACO. | Both are out of scope (decisions of 2026-11-09). The hidden weights of M10a stay for TabPFN v2 as legacy, and no new development targets them. The masked proofs of M11 and `--zk` were since removed from the code. |
 
 ## 5. The costs, measured and estimated
 

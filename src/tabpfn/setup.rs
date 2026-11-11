@@ -58,6 +58,34 @@ pub fn exp_table(params: &Params) -> Result<Table<F>> {
     )?)
 }
 
+/// The prefix of the names of the wide tables of the exponential, `expw<bits>`.
+pub const EXP_WIDE: &str = "expw";
+
+/// The most bits of the indices of a wide table of the exponential.
+pub const EXP_WIDE_MAX: u32 = 26;
+
+/// The exponential on every index below `2^bits`: `T[j]` at `j < 2^16` and 0 from
+/// `2^16` on, i.e. the table `exp` with its trailing row repeated, so that one lookup
+/// of `(index, e)` proves the exponential of a pair within or beyond the table and
+/// that its index is in `[0, 2^bits)`. Public: the verifier evaluates its column.
+pub fn exp_wide_table(params: &Params, bits: u32) -> Result<Table<F>> {
+    let body = &params.exp_body;
+    if bits > EXP_WIDE_MAX || 1usize << bits < body.len() || body.last() != Some(&0) {
+        return Err(TabpfnError::Statement(format!(
+            "a wide exponential of 2^{bits} rows over a table of {}",
+            body.len()
+        )));
+    }
+    let mut e = vec![0i64; 1 << bits];
+    e[..body.len()].copy_from_slice(body);
+    Ok(Table::new(
+        &format!("{EXP_WIDE}{bits}"),
+        1 << bits,
+        0,
+        &[("e", &e)],
+    )?)
+}
+
 /// GELU on `[−bound, bound)`, indexed by the input.
 pub fn gelu_table(params: &Params) -> Result<Table<F>> {
     let bound = params
@@ -153,26 +181,6 @@ pub fn digest_of<C: serde::Serialize>(label: &str, groups: &[Committed<C>]) -> R
     Ok(digest(&bytes))
 }
 
-/// What the digest of a published commitment binds of its scheme under masks (M11):
-/// its description, with the openings it is laid out for; nothing for a plain one,
-/// whose digests stay those of M10a. `com_W`'s digest binds the description always.
-pub fn masked_scheme<P: Pcs<F, EF>>(pcs: &P) -> String {
-    if pcs.masked() {
-        pcs.describe()
-    } else {
-        String::new()
-    }
-}
-
-/// A label with the scheme of `masked_scheme`.
-pub fn with_scheme(label: &str, scheme: &str) -> String {
-    if scheme.is_empty() {
-        label.to_string()
-    } else {
-        format!("{label}\n{scheme}")
-    }
-}
-
 /// Commitments made once, with what the prover keeps to open them: one commitment
 /// to every tensor, or one per tensor.
 pub struct Commitments<P: Pcs<F, EF>> {
@@ -186,15 +194,9 @@ pub struct Commitments<P: Pcs<F, EF>> {
 
 impl<P: Pcs<F, EF>> Commitments<P> {
     /// One commitment to the tensors under a label, the tensors kept by the caller.
-    /// Under masks the label holds the scheme, in the digest and in the tag, so that
-    /// commitments for different openings draw unrelated tails.
     pub fn of(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
-        let label = &with_scheme(label, &masked_scheme(pcs));
         let named: Vec<(&str, &Tensor<F>)> = tensors.iter().map(|(n, t)| (n.as_str(), t)).collect();
-        Self::from_groups(
-            label,
-            vec![Known::commit_tagged(pcs, label, &named).map_err(gkr_pcs)?],
-        )
+        Self::from_groups(label, vec![Known::commit(pcs, &named).map_err(gkr_pcs)?])
     }
 
     /// For the tests only: a digest with no commitment behind it, for a statement
@@ -225,11 +227,10 @@ impl<P: Pcs<F, EF>> Commitments<P> {
     ) -> Result<Self> {
         let known = groups
             .iter()
-            .enumerate()
-            .map(|(i, g)| {
+            .map(|g| {
                 let named: Vec<(&str, &Tensor<F>)> =
                     g.iter().map(|(n, t)| (n.as_str(), t)).collect();
-                Known::commit_tagged(pcs, &format!("{label}\ngroup {i}"), &named).map_err(gkr_pcs)
+                Known::commit(pcs, &named).map_err(gkr_pcs)
             })
             .collect::<Result<Vec<_>>>()?;
         Self::from_groups(label, known)
@@ -238,13 +239,9 @@ impl<P: Pcs<F, EF>> Commitments<P> {
     /// One commitment per tensor, for tensors which proofs open apart, e.g. the
     /// boundaries of a cut, each read by one or two chunks.
     pub fn apart(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
-        let label = &with_scheme(label, &masked_scheme(pcs));
         let groups = tensors
             .iter()
-            .map(|(n, t)| {
-                Known::commit_tagged(pcs, &format!("{label}\n{n}"), &[(n.as_str(), t)])
-                    .map_err(gkr_pcs)
-            })
+            .map(|(n, t)| Known::commit(pcs, &[(n.as_str(), t)]).map_err(gkr_pcs))
             .collect::<Result<Vec<_>>>()?;
         Self::from_groups(label, groups)
     }
@@ -579,17 +576,15 @@ pub fn com_kv_committed<C: Clone>(
     })
 }
 
-/// The digest of `com_KV`, which binds the sizes of the cache with its commitment,
-/// and under masks the scheme (`masked_scheme`).
+/// The digest of `com_KV`, which binds the sizes of the cache with its commitment.
 pub fn com_kv_digest<C: serde::Serialize + Clone>(
-    scheme: &str,
     params: &Params,
     n: usize,
     columns: usize,
     commitment: &C,
 ) -> Result<[u8; 32]> {
     digest_of(
-        &with_scheme("com_KV", scheme),
+        "com_KV",
         &[com_kv_committed(params, n, columns, commitment)?],
     )
 }
@@ -640,26 +635,10 @@ pub fn commit_params_as_given<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result
     let tensors = param_tensors(params)?;
     let label = params_label(params, &pcs.describe());
     let com_w = if params.hidden.is_some() {
-        // The tables under the scheme's recomputable variant, the rest hidden.
-        let public = recomputable(pcs)?;
-        let groups = com_w_groups_of(params, &tensors);
-        let known = groups
-            .iter()
-            .enumerate()
-            .map(|(i, g)| {
-                let named: Vec<(&str, &Tensor<F>)> =
-                    g.iter().map(|(n, t)| (n.as_str(), t)).collect();
-                let tag = format!("{label}\ngroup {i}");
-                if i == 1 {
-                    Known::commit_tagged(&public, TABLES_TAG, &named).map_err(gkr_pcs)
-                } else {
-                    Known::commit_tagged(pcs, &tag, &named).map_err(gkr_pcs)
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
+        // The tables in a commitment of their own, which the verifier remakes.
         Commitments {
             whole: 2,
-            ..Commitments::from_groups(&label, known)?
+            ..Commitments::grouped(pcs, &label, &com_w_groups_of(params, &tensors))?
         }
     } else {
         Commitments::grouped(pcs, &label, &com_w_groups(&tensors))?
@@ -674,31 +653,15 @@ pub fn commit_params_as_given<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result
     Ok(com_w)
 }
 
-/// The tag of the commitment of the tables under hidden weights, which the verifier
-/// remakes.
-const TABLES_TAG: &str = "com_W tables";
-
-/// The recomputable variant of a scheme, which hidden weights need for the tables.
-fn recomputable<P: Pcs<F, EF>>(pcs: &P) -> Result<P> {
-    pcs.recomputable().ok_or_else(|| {
-        TabpfnError::Statement(format!(
-            "{} has no recomputable commitment for the tables of hidden weights",
-            pcs.name()
-        ))
-    })
-}
-
 /// The commitment of the tables under hidden weights, which a verifier remakes from
 /// the parameter file's tables.
 pub fn commit_tables<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<P::Commitment> {
     let tables = table_tensors(params)?;
     let named: Vec<(&str, &Tensor<F>)> = tables.iter().map(|(n, t)| (n.as_str(), t)).collect();
-    Ok(
-        Known::commit_tagged(&recomputable(pcs)?, TABLES_TAG, &named)
-            .map_err(gkr_pcs)?
-            .committed
-            .commitment,
-    )
+    Ok(Known::commit(pcs, &named)
+        .map_err(gkr_pcs)?
+        .committed
+        .commitment)
 }
 
 /// The cache as one tensor `(kv, block, column, key, dim)`, the last block's single
@@ -774,7 +737,7 @@ impl<C: Clone + serde::Serialize> ComW<C> {
         params: &Params,
         commitments: Vec<C>,
         digest: [u8; 32],
-        proof: &ViewsProof<C, P::Opening>,
+        proof: &ViewsProof<P::Opening>,
     ) -> Result<Self> {
         if params.hidden.is_some() {
             return Err(TabpfnError::Statement(
@@ -804,7 +767,7 @@ impl<C: Clone + serde::Serialize> ComW<C> {
         params: &Params,
         commitments: Vec<C>,
         digest: [u8; 32],
-        views: &ViewsProof<C, P::Opening>,
+        views: &ViewsProof<P::Opening>,
         widths: &super::hidden::WidthsProofOf<P>,
     ) -> Result<Self>
     where
@@ -862,17 +825,10 @@ impl<C> ComW<C> {
 /// one of each part at those points and values. Under unique decoding a commitment
 /// is to one polynomial per tensor, so that two views of different tensors agree at
 /// the point of a tensor with probability at most its variables over 2^128.
-///
-/// Under masks (M11) the values are not sent: the proof is that the differences
-/// `whole_t(ρ_t) − part_t(ρ_t)` are zero, relations which the end of a masked proof
-/// proves (`zk::finish`) over the views and a commitment of pads of its own, which
-/// opens each stack once at a point the masks hide.
 #[derive(Clone, Debug)]
-pub struct ViewsProof<C, O> {
+pub struct ViewsProof<O> {
     pub values: Vec<EF>,
     pub openings: Vec<O>,
-    /// Under masks: the commitment to the pads and the end.
-    pub masked: Option<(C, crate::zk::finish::Finish<C, O>)>,
 }
 
 /// The points of the views proof, one per tensor of the whole, drawn after the
@@ -926,7 +882,7 @@ pub(crate) fn prove_views_of<P: Pcs<F, EF>>(
     pcs: &P,
     com_w: &Commitments<P>,
     tensors: &BTreeMap<String, Tensor<F>>,
-) -> Result<ViewsProof<P::Commitment, P::Opening>> {
+) -> Result<ViewsProof<P::Opening>> {
     let known: Vec<&Known<P>> = com_w.groups.iter().collect();
     prove_views_on(pcs, &com_w.committed(), &known, &com_w.digest, tensors)
 }
@@ -938,12 +894,9 @@ fn prove_views_on<P: Pcs<F, EF>>(
     known: &[&Known<P>],
     digest: &[u8; 32],
     tensors: &BTreeMap<String, Tensor<F>>,
-) -> Result<ViewsProof<P::Commitment, P::Opening>> {
+) -> Result<ViewsProof<P::Opening>> {
     let mut t = pcs.transcript(b"zktfm com_W views");
     let points = views_points(pcs, groups, digest, &mut t);
-    if pcs.masked() {
-        return prove_views_masked(pcs, groups, known, &points, &mut t);
-    }
     let whole = &groups[0].members;
     let values: Vec<EF> = whole
         .iter()
@@ -967,150 +920,7 @@ fn prove_views_on<P: Pcs<F, EF>>(
                 .map_err(|e| TabpfnError::Gkr(e.into()))?,
         );
     }
-    Ok(ViewsProof {
-        values,
-        openings,
-        masked: None,
-    })
-}
-
-/// The relations of the masked views proof: every tensor of the whole minus its
-/// part at its point.
-fn views_book<C>(groups: &[Committed<C>], points: &[Vec<EF>]) -> Result<crate::zk::Book> {
-    use crate::zk::{Book, On};
-    let whole = &groups[0].members;
-    let mut book = Book::default();
-    for (g, group) in groups.iter().enumerate().skip(1) {
-        for (j, (name, m)) in group.members.iter().enumerate() {
-            let k = whole
-                .iter()
-                .position(|(n, w)| n == name && w == m)
-                .ok_or_else(|| {
-                    TabpfnError::Statement(format!("{name} is in a part and not in the whole"))
-                })?;
-            let a = book.open(On::Group(0, k), points[k].clone());
-            let b = book.open(On::Group(g, j), points[k].clone());
-            book.zero(&a - &b);
-        }
-    }
-    Ok(book)
-}
-
-/// The commitments of the masked views proof: the views, published, and its own of
-/// the pads and the masks of the hidden sums, whose members `hidden_members` gives.
-type ViewsComs<'a, P> = (Vec<crate::zk::finish::Com<'a, P>>, Member, usize, usize);
-
-fn views_coms<'a, P: Pcs<F, EF>>(
-    pcs: &P,
-    groups: &'a [Committed<P::Commitment>],
-    known: Option<&[&'a Known<P>]>,
-    book: &crate::zk::Book,
-) -> Result<ViewsComs<'a, P>> {
-    use crate::pcs::Role;
-    use crate::zk::finish::{self, Com};
-    let layouts: Vec<(Vec<Member>, Role)> = groups
-        .iter()
-        .map(|g| (g.member_layouts(), Role::Published))
-        .collect();
-    let refs: Vec<(&[Member], Role)> = layouts.iter().map(|(m, r)| (&m[..], *r)).collect();
-    let (member, splits, masks_at) =
-        finish::hidden_member(pcs, &refs, &[], 0, book).map_err(TabpfnError::Statement)?;
-    let coms = groups
-        .iter()
-        .enumerate()
-        .map(|(i, g)| Com {
-            commitment: &g.commitment,
-            members: g.member_layouts(),
-            role: Role::Published,
-            data: known.map(|k| &k[i].data),
-        })
-        .collect();
-    Ok((coms, member, splits, masks_at))
-}
-
-/// The views proof under masks: the relations of `views_book`, proven over the views
-/// and a commitment of pads and masks, which the transcript binds after the points.
-fn prove_views_masked<P: Pcs<F, EF>>(
-    pcs: &P,
-    groups: &[Committed<P::Commitment>],
-    known: &[&Known<P>],
-    points: &[Vec<EF>],
-    t: &mut crate::sumcheck::ProofTranscript,
-) -> Result<ViewsProof<P::Commitment, P::Opening>> {
-    use crate::pcs::Role;
-    use crate::zk::finish::{self, Com, Hidden, to_base};
-    let book = views_book(groups, points)?;
-    let (mut coms, member, splits, masks_at) = views_coms(pcs, groups, Some(known), &book)?;
-    let values = crate::zk::random_exts(member.layout.len() / 2);
-    let tensor = Tensor::new(member.layout.clone(), to_base(&values))
-        .map_err(|e| TabpfnError::Gkr(e.into()))?;
-    let (c, d) = pcs
-        .masked_commit(&[(&tensor, true)], Role::Fresh, None)
-        .map_err(gkr_pcs)?;
-    pcs.observe(&c, t);
-    coms.push(Com {
-        commitment: &c,
-        members: vec![member],
-        role: Role::Fresh,
-        data: Some(&d),
-    });
-    let hidden = Hidden {
-        com: coms.len() - 1,
-        member: 0,
-        messages: 0,
-        splits,
-        masks_at,
-        pad_values: Some(&values[..masks_at]),
-        mask_values: Some(&values[masks_at..]),
-    };
-    let end = finish::prove(pcs, &coms, &hidden, &book, t).map_err(TabpfnError::Statement)?;
-    Ok(ViewsProof {
-        values: Vec::new(),
-        openings: Vec::new(),
-        masked: Some((c.clone(), end)),
-    })
-}
-
-/// The verifier of `prove_views_masked`.
-fn verify_views_masked<P: Pcs<F, EF>>(
-    pcs: &P,
-    groups: &[Committed<P::Commitment>],
-    points: &[Vec<EF>],
-    proof: &ViewsProof<P::Commitment, P::Opening>,
-    t: &mut crate::sumcheck::ProofTranscript,
-) -> Result<()> {
-    use crate::pcs::Role;
-    use crate::zk::finish::{self, Com, Hidden};
-    let Some((c, end)) = &proof.masked else {
-        return Err(TabpfnError::Statement(
-            "a plain views proof under masks".into(),
-        ));
-    };
-    if !proof.values.is_empty() || !proof.openings.is_empty() {
-        return Err(TabpfnError::Statement(
-            "a masked views proof with the values of a plain one".into(),
-        ));
-    }
-    let book = views_book(groups, points)?;
-    let (mut coms, member, splits, masks_at) = views_coms(pcs, groups, None, &book)?;
-    pcs.observe(c, t);
-    coms.push(Com {
-        commitment: c,
-        members: vec![member],
-        role: Role::Fresh,
-        data: None,
-    });
-    let hidden = Hidden {
-        com: coms.len() - 1,
-        member: 0,
-        messages: 0,
-        splits,
-        masks_at,
-        pad_values: None,
-        mask_values: None,
-    };
-    finish::verify(pcs, &coms, &hidden, &book, end, t)
-        .map_err(|e| TabpfnError::Statement(format!("the views of com_W: {e}")))
+    Ok(ViewsProof { values, openings })
 }
 
 /// Accept the views proof of the commitments `groups` of `com_W` under `digest`.
@@ -1118,19 +928,10 @@ pub(crate) fn verify_views_of<P: Pcs<F, EF>>(
     pcs: &P,
     groups: &[Committed<P::Commitment>],
     digest: &[u8; 32],
-    proof: &ViewsProof<P::Commitment, P::Opening>,
+    proof: &ViewsProof<P::Opening>,
 ) -> Result<()> {
     let mut t = pcs.transcript(b"zktfm com_W views");
     let points = views_points(pcs, groups, digest, &mut t);
-    if pcs.masked() {
-        let in_parts: usize = groups[1..].iter().map(|g| g.members.len()).sum();
-        if in_parts != groups[0].members.len() {
-            return Err(TabpfnError::Statement(
-                "the parts of com_W are not a partition of its whole".into(),
-            ));
-        }
-        return verify_views_masked(pcs, groups, &points, proof, &mut t);
-    }
     let whole = &groups[0].members;
     if proof.values.len() != whole.len() || proof.openings.len() != groups.len() {
         return Err(TabpfnError::Statement(
@@ -1160,7 +961,7 @@ pub fn prove_views<P: Pcs<F, EF>>(
     pcs: &P,
     params: &Params,
     com_w: &Commitments<P>,
-) -> Result<ViewsProof<P::Commitment, P::Opening>> {
+) -> Result<ViewsProof<P::Opening>> {
     let groups = com_w.committed();
     let viewed: Vec<Committed<P::Commitment>> =
         com_w_views(params, &groups).into_iter().cloned().collect();
@@ -1229,19 +1030,10 @@ mod tests {
         let honest = com_w_groups_of(&params, &param_tensors(&params).unwrap());
         let other = com_w_groups_of(&params, &param_tensors(&changed).unwrap());
         let label = params_label(&params, &Pcs::<F, EF>::describe(&pcs));
-        let known: Vec<Known<TrivialPcs>> = honest[..2]
-            .iter()
-            .chain(other[2..].iter())
-            .enumerate()
-            .map(|(i, g)| {
-                let named: Vec<(&str, &Tensor<F>)> =
-                    g.iter().map(|(n, t)| (n.as_str(), t)).collect();
-                Known::commit_tagged(&pcs, &format!("{label}\ngroup {i}"), &named).unwrap()
-            })
-            .collect();
+        let groups: Vec<_> = honest[..2].iter().chain(&other[2..]).cloned().collect();
         let mixed = Commitments {
             whole: 2,
-            ..Commitments::from_groups(&label, known).unwrap()
+            ..Commitments::grouped(&pcs, &label, &groups).unwrap()
         };
         let describe = Pcs::<F, EF>::describe(&pcs);
         assert_eq!(

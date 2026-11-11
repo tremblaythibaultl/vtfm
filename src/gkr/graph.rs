@@ -180,6 +180,31 @@ pub struct Site {
 pub struct CommitPolicy {
     pub quotients: bool,
     pub cut: BTreeSet<String>,
+    /// The exponential of a softmax looked up in one table over every index of its
+    /// site, the exponentials followed by zeros, in place of the table of the
+    /// exponentials, a committed select of the pairs beyond it and their range check
+    /// (`tabpfn::arith::Arith::softmax`); `None` keeps the select at every site.
+    pub wide_exp: Option<WideExp>,
+}
+
+/// Which softmax sites look their exponential up in a wide table
+/// (`CommitPolicy::wide_exp`): those whose indices have at most `max_bits` bits and
+/// whose pairs, times `2^fill`, are at least the `2^bits` rows of their table, since
+/// a table larger than its lookups costs more than the select it replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WideExp {
+    pub max_bits: u32,
+    pub fill: u32,
+}
+
+impl WideExp {
+    /// The fill of `--policy <base>+wide<w>`: a site of a quarter of its table's rows.
+    pub const FILL: u32 = 2;
+
+    /// Whether a site of `pairs` real pairs and indices of `bits` bits is wide.
+    pub fn holds(&self, bits: u32, pairs: usize) -> bool {
+        bits <= self.max_bits && (pairs as u128) << self.fill.min(64) >= 1u128 << bits
+    }
 }
 
 impl Default for CommitPolicy {
@@ -189,6 +214,7 @@ impl Default for CommitPolicy {
         Self {
             quotients: true,
             cut: BTreeSet::new(),
+            wide_exp: None,
         }
     }
 }
@@ -208,7 +234,15 @@ impl CommitPolicy {
 
     pub fn describe(&self) -> String {
         let cut: Vec<&str> = self.cut.iter().map(String::as_str).collect();
-        format!("quotients={} cut=[{}]", self.quotients, cut.join(","))
+        let wide = self.wide_exp.map_or(String::new(), |w| {
+            format!(" exp=2^{} fill=2^-{}", w.max_bits, w.fill)
+        });
+        format!("quotients={} cut=[{}]{wide}", self.quotients, cut.join(","))
+    }
+
+    pub fn with_wide_exp(mut self, max_bits: u32, fill: u32) -> Self {
+        self.wide_exp = Some(WideExp { max_bits, fill });
+        self
     }
 }
 
@@ -748,6 +782,11 @@ impl Builder {
             site: self.site.clone(),
         });
         Ok(())
+    }
+
+    /// The table of this name, if one is registered.
+    pub fn table_named(&self, name: &str) -> Option<&Table<F>> {
+        self.tables.iter().find(|t| t.shape().name() == name)
     }
 
     /// A public table; a second table of the same name must be the same table.

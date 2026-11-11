@@ -49,15 +49,16 @@ use p3_whir::{
     WhirProverData,
 };
 
-use super::{Member, Opened, Pcs, PcsError, Result, StackSlot, Stacks};
+use super::{Member, Opened, Pcs, PcsError, Result};
 use crate::hash::{LeafHash, NodeHash};
-use crate::poly::{EF, F, Layout, Tensor, log2_ceil};
+use crate::poly::{EF, F, Layout, Tensor, log2_ceil, restrict_vars};
 use crate::sumcheck::batch::BatchProof;
 use crate::sumcheck::{Claim, ProofTranscript, Transcript};
+use rayon::prelude::*;
 
 type Packed = <F as Field>::Packing;
-pub(super) type Mmcs = MerkleTreeMmcs<Packed, Packed, LeafHash, NodeHash, 2, 4>;
-pub(super) type Dft = Radix2DFTSmallBatch<F>;
+type Mmcs = MerkleTreeMmcs<Packed, Packed, LeafHash, NodeHash, 2, 4>;
+type Dft = Radix2DFTSmallBatch<F>;
 type Stack = PrefixProver<F, EF>;
 type Prover<T> = WhirProver<EF, F, Dft, Mmcs, T, Stack>;
 
@@ -76,6 +77,13 @@ pub struct WhirParams {
     /// The largest stack of one commitment, in variables: a larger group is split
     /// into several, each with its root and its proof.
     pub max_stack: usize,
+    /// By how much `log2` of the inverse rate grows at each round after the first
+    /// code, at most `folding − 1`, at which the domain halves per round, the
+    /// schedule of `p3-whir`. A smaller step shrinks the domains of the later rounds
+    /// faster, for more queries on them: at 2, the default, the domain is divided
+    /// by 4 per round, and the opening of a stack of 2^24 takes 0.6 of its time at
+    /// step 3, for a smaller proof and the same bound (`docs/speed.md`, Section 5).
+    pub rate_step: usize,
 }
 
 impl Default for WhirParams {
@@ -87,16 +95,25 @@ impl Default for WhirParams {
             folding: 4,
             pow_bits: 16,
             max_stack: MAX_STACK,
+            rate_step: 2,
         }
     }
 }
 
 impl WhirParams {
-    pub(super) fn protocol(&self) -> ProtocolParameters {
+    /// The protocol on a stack of `2^num_variables`.
+    fn protocol(&self, num_variables: usize) -> ProtocolParameters {
+        let folding_factor = FoldingFactor::Constant(self.folding);
+        let rounds = folding_factor
+            .compute_folding_schedule(num_variables)
+            .map_or(0, |s| s.len().saturating_sub(1));
+        let round_log_inv_rates = (1..=rounds)
+            .map(|i| self.starting_log_inv_rate + self.rate_step * i)
+            .collect();
         ProtocolParameters {
             starting_log_inv_rate: self.starting_log_inv_rate,
-            round_log_inv_rates: vec![],
-            folding_factor: FoldingFactor::Constant(self.folding),
+            round_log_inv_rates,
+            folding_factor,
             soundness_type: self.assumption,
             security_level: self.security_level,
             pow_bits: self.pow_bits,
@@ -107,10 +124,11 @@ impl WhirParams {
     /// statements bind.
     pub fn describe(&self) -> String {
         format!(
-            "WHIR {} bits per term, {:?}, rate 2^-{}, folding 2^{}, {} bits of grinding, stacks of 2^{}, hash {}",
+            "WHIR {} bits per term, {:?}, rate 2^-{} and 2^-{} more per round, folding 2^{}, {} bits of grinding, stacks of 2^{}, hash {}",
             self.security_level,
             self.assumption,
             self.starting_log_inv_rate,
+            self.rate_step,
             self.folding,
             self.pow_bits,
             self.max_stack,
@@ -119,7 +137,7 @@ impl WhirParams {
     }
 
     /// The Merkle commitment of the trees.
-    pub(super) fn mmcs(&self) -> Mmcs {
+    fn mmcs(&self) -> Mmcs {
         Mmcs::new(LeafHash, NodeHash, 0)
     }
 }
@@ -145,7 +163,7 @@ impl std::fmt::Debug for WhirPcs {
 }
 
 /// The smallest stack WHIR is asked to commit, in variables.
-pub(super) const MIN_STACK: usize = 10;
+const MIN_STACK: usize = 10;
 
 impl WhirPcs {
     pub fn new(params: WhirParams) -> Self {
@@ -157,8 +175,9 @@ impl WhirPcs {
     }
 
     fn prover<T: Transcript<F, EF>>(&self, num_variables: usize) -> Result<Prover<T>> {
-        let config = WhirConfig::<EF, F, T>::new(num_variables, self.params.protocol())
-            .map_err(|e| PcsError::Commit(format!("WHIR at 2^{num_variables}: {e:?}")))?;
+        let config =
+            WhirConfig::<EF, F, T>::new(num_variables, self.params.protocol(num_variables))
+                .map_err(|e| PcsError::Commit(format!("WHIR at 2^{num_variables}: {e:?}")))?;
         Ok(Prover::<T>::new(config, self.dft.clone(), self.mmcs))
     }
 }
@@ -317,9 +336,8 @@ fn box_values(layout: &Layout, b: &SubBox, values: &[F]) -> Vec<F> {
 
 /// The largest stack of one WHIR commitment, in variables. Under unique decoding,
 /// at a rate of 1/2 and 16 bits of grinding, a stack of `2^24` keeps the composed
-/// bound at 97.6 bits (97.4 under the hiding WHIR, and 97.0 at `2^25`, which
-/// `Plan::with_tail` never makes), and its weights in the batch at 256 MB; under the
-/// Johnson bound, 16 bits of grinding afford `2^22` at most.
+/// bound at 97.6 bits, and its weights in the batch at 256 MB; under the Johnson
+/// bound, 16 bits of grinding afford `2^22` at most.
 const MAX_STACK: usize = 24;
 
 /// A box of a member in a stack, at the slice `selector` of `2^arity` entries.
@@ -336,54 +354,22 @@ struct Slot {
 /// entries, and in each stack laid out the largest first, so that every box is an
 /// aligned slice of the stack, i.e. the stack at a point whose leading coordinates
 /// are the box's selector.
-pub(super) struct Plan {
+struct Plan {
     slots: Vec<Slot>,
     /// The slots and the variables of every stack.
-    pub(super) parts: Vec<(Vec<usize>, usize)>,
+    parts: Vec<(Vec<usize>, usize)>,
 }
 
 impl Plan {
     fn new(members: &[Member], params: &WhirParams) -> Result<Self> {
-        Self::with_min(members, params, MIN_STACK)
-    }
-
-    /// The plan with stacks of at least `2^min_stack` entries.
-    pub(super) fn with_min(
-        members: &[Member],
-        params: &WhirParams,
-        min_stack: usize,
-    ) -> Result<Self> {
-        Self::with_tail(members, params, min_stack, 0)
-    }
-
-    /// The plan with stacks of at least `2^min_stack` entries and at least `tail`
-    /// entries after the boxes of each, which a masked commitment fills with
-    /// randomness (M11). With a tail, the boxes are split at half the largest stack,
-    /// so that a box and its tail fit in one: no stack exceeds `2^max_stack`, nor a
-    /// masked sumcheck over it the rounds the end phase has masks for.
-    pub(super) fn with_tail(
-        members: &[Member],
-        params: &WhirParams,
-        min_stack: usize,
-        tail: usize,
-    ) -> Result<Self> {
         let (folding, max_stack) = (params.folding, params.max_stack);
-        let largest = if tail == 0 {
-            max_stack
-        } else if tail <= 1 << (max_stack - 1) {
-            max_stack - 1
-        } else {
-            return Err(PcsError::Commit(format!(
-                "a tail of {tail} entries in stacks of 2^{max_stack}"
-            )));
-        };
         let mut slots = Vec::new();
         let mut parts: Vec<(Vec<usize>, usize)> = Vec::new();
         let mut cells = 0usize;
         for (j, m) in members.iter().enumerate() {
-            for b in boxes(m, largest) {
+            for b in boxes(m, max_stack) {
                 let arity = b.free.len();
-                if parts.is_empty() || cells + (1 << arity) + tail > 1 << max_stack {
+                if parts.is_empty() || cells + (1 << arity) > 1 << max_stack {
                     parts.push((Vec::new(), 0));
                     cells = 0;
                 }
@@ -405,7 +391,7 @@ impl Plan {
             let mut order = tables.clone();
             order.sort_by_key(|&t| std::cmp::Reverse(slots[t].arity));
             let total: usize = order.iter().map(|&t| 1usize << slots[t].arity).sum();
-            *nv = log2_ceil(total + tail).max(min_stack).max(folding);
+            *nv = log2_ceil(total).max(MIN_STACK).max(folding);
             if *nv > max_stack {
                 return Err(PcsError::Commit(format!(
                     "a stack of 2^{nv} entries for stacks of 2^{max_stack}"
@@ -418,36 +404,6 @@ impl Plan {
             }
         }
         Ok(Self { slots, parts })
-    }
-
-    /// The entries the boxes of stack `part` fill, from the first: its tail follows.
-    pub(super) fn used(&self, part: usize) -> usize {
-        self.parts[part]
-            .0
-            .iter()
-            .map(|&t| 1usize << self.slots[t].arity)
-            .sum()
-    }
-
-    /// The plan as the masked proofs see it (M11), its physical stacks rotated by
-    /// `rotate` variables.
-    pub(super) fn stacks(&self, rotate: usize) -> Stacks {
-        Stacks {
-            parts: self.parts.iter().map(|p| p.1).collect(),
-            slots: self
-                .slots
-                .iter()
-                .map(|s| StackSlot {
-                    member: s.member,
-                    part: s.part,
-                    offset: s.selector << s.arity,
-                    arity: s.arity,
-                    fixed: s.b.fixed.clone(),
-                    free: s.b.free.clone(),
-                })
-                .collect(),
-            rotate,
-        }
     }
 
     /// The point of the stack of a slot for a claim: the selector of the slot, then
@@ -464,7 +420,7 @@ impl Plan {
     }
 
     /// The stack of a part, every box at its slice.
-    pub(super) fn stack(&self, part: usize, tensors: &[&Tensor<F>]) -> Vec<F> {
+    fn stack(&self, part: usize, tensors: &[&Tensor<F>]) -> Vec<F> {
         let (slots, nv) = &self.parts[part];
         let mut out = vec![F::ZERO; 1 << nv];
         for &t in slots {
@@ -565,10 +521,6 @@ impl Pcs<F, EF> for WhirPcs {
 
     fn describe(&self) -> String {
         self.params.describe()
-    }
-
-    fn recomputable(&self) -> Option<Self> {
-        Some(self.clone())
     }
 
     fn commit(&self, members: &[(&Tensor<F>, bool)]) -> Result<(WhirCommitment, Arc<WhirData>)> {
@@ -698,15 +650,25 @@ impl Pcs<F, EF> for WhirPcs {
     }
 }
 
+/// A table of `2^n` entries as a multilinear polynomial at a point of `n`
+/// coordinates, as `Tensor::eval` computes it, without a copy of the table.
+fn eval_slice(evals: &[F], point: &[EF]) -> EF {
+    let n = point.len();
+    debug_assert_eq!(evals.len(), 1 << n);
+    let top = n / 2;
+    let partial = restrict_vars(evals, n, 0..top, &point[..top]);
+    restrict_vars(&partial, n - top, 0..n - top, &point[top..])[0]
+}
+
 /// One stack's opening: its boxes' values, their batching and the opening of the
 /// stack at the batched claim.
-pub(super) type StackOpened<W> = (Vec<EF>, BatchProof<F, EF>, W);
+type StackOpened<W> = (Vec<EF>, BatchProof<F, EF>, W);
 
-/// The prover's side of an opening, either WHIR's: the value of every box of every
+/// The prover's side of an opening: the value of every box of every
 /// claim on each stack with a claim, bound in the transcript, their batching into one
 /// claim on the stack, and `finish`'s opening of the stack at that claim, stack by
 /// stack.
-pub(super) fn open_stacks<T, W>(
+fn open_stacks<T, W>(
     plan: &Plan,
     stacks: &[&Tensor<F>],
     claims: &[Opened<'_, F, EF>],
@@ -730,24 +692,26 @@ where
     for (part, entries) in plan.order(&on) {
         let t0 = std::time::Instant::now();
         let stack = stacks[part];
-        let mut values = Vec::with_capacity(entries.len());
-        let mut on_stack = Vec::with_capacity(entries.len());
-        for &(slot, c) in &entries {
-            let point = plan.point(slot, claims[c].claim);
-            let s = &plan.slots[slot];
-            // The box's value: the stack on its slice, at its free variables.
-            let slice = &stack.evals()[s.selector << s.arity..(s.selector + 1) << s.arity];
-            let local = &point[point.len() - s.arity..];
-            let v = Tensor::new(
-                Layout::new(&[("box", 1 << s.arity)])
-                    .map_err(|e| PcsError::Commit(e.to_string()))?,
-                slice.to_vec(),
-            )
-            .map_err(|e| PcsError::Commit(e.to_string()))?
-            .eval(local);
-            values.push(v);
-            on_stack.push(Claim::new(STACK, point, v));
-        }
+        // The box's value: the stack on its slice, at its free variables. The boxes
+        // are evaluated side by side, each on its slice of the stack in place.
+        let points: Vec<Vec<EF>> = entries
+            .iter()
+            .map(|&(slot, c)| plan.point(slot, claims[c].claim))
+            .collect();
+        let values: Vec<EF> = entries
+            .par_iter()
+            .zip(points.par_iter())
+            .map(|(&(slot, _), point)| {
+                let s = &plan.slots[slot];
+                let slice = &stack.evals()[s.selector << s.arity..(s.selector + 1) << s.arity];
+                eval_slice(slice, &point[point.len() - s.arity..])
+            })
+            .collect();
+        let on_stack: Vec<Claim<EF>> = points
+            .into_iter()
+            .zip(&values)
+            .map(|(point, &v)| Claim::new(STACK, point, v))
+            .collect();
         t.observe_exts(&values);
         let t1 = std::time::Instant::now();
         let (batch, claim) = crate::sumcheck::batch::prove::<F, EF, T>(stack, STACK, &on_stack, t)
@@ -770,7 +734,7 @@ where
 /// The verifier's side of `open_stacks`: every claim is the sum of its boxes'
 /// values, and on each stack with a claim the values batch to one claim, which
 /// `check` accepts with the `k`-th stack's opening of the stack `part`.
-pub(super) fn verify_stacks<T: Transcript<F, EF>>(
+fn verify_stacks<T: Transcript<F, EF>>(
     plan: &Plan,
     members: &[Member],
     commitment: &WhirCommitment,
@@ -912,13 +876,18 @@ mod tests {
                 assert!(bits > 95.0);
             }
         }
-        // The Johnson bound leaves a list and needs more grinding beyond 2^22.
-        let johnson = WhirPcs::new(WhirParams {
-            assumption: SecurityAssumption::JohnsonBound,
-            ..WhirParams::default()
-        });
-        assert!(johnson.security(22, 1).unwrap().1 > 4.0);
-        assert!(johnson.security(24, 1).is_err());
+        // The Johnson bound leaves a list, and at the step of `p3-whir`, where the
+        // domain halves per round, it needs more grinding beyond 2^22.
+        let johnson = |rate_step| {
+            WhirPcs::new(WhirParams {
+                assumption: SecurityAssumption::JohnsonBound,
+                rate_step,
+                ..WhirParams::default()
+            })
+        };
+        assert!(johnson(2).security(22, 1).unwrap().1 > 4.0);
+        assert!(johnson(2).security(24, 1).unwrap().1 > 4.0);
+        assert!(johnson(3).security(24, 1).is_err());
     }
 
     /// The price of a higher target per error term under unique decoding (M8): the
@@ -958,6 +927,59 @@ mod tests {
                 t0.elapsed(),
                 pcs.opening_bytes(&o)
             );
+        }
+    }
+
+    /// The step of the rates: the composed bound, and one opening of a stack of 2^22
+    /// at 8 claims, its time, its verifier and its size, three times each.
+    #[test]
+    #[ignore]
+    fn rate_step_cost() {
+        let mut rng = SmallRng::seed_from_u64(3);
+        let nv = 22;
+        let t = rand_tensor(&mut rng, &[("b", 8), ("x", 1 << (nv - 3))], true);
+        let m = [Member::new(t.layout().clone(), true)];
+        for (folding, step) in [(4, 3), (4, 2), (4, 1), (5, 4), (5, 2), (6, 5), (6, 2)] {
+            let pcs = WhirPcs::new(WhirParams {
+                folding,
+                rate_step: step,
+                ..WhirParams::default()
+            });
+            let t0 = std::time::Instant::now();
+            let (c, data) = pcs.commit(&[(&t, true)]).unwrap();
+            let commit = t0.elapsed();
+            let claims: Vec<Claim<EF>> = (0..8)
+                .map(|_| {
+                    let p: Vec<EF> = (0..nv).map(|_| rand_ext(&mut rng)).collect();
+                    Claim::new("x", p.clone(), t.eval(&p))
+                })
+                .collect();
+            let opened: Vec<Opened<'_, F, EF>> = claims
+                .iter()
+                .map(|claim| Opened {
+                    member: 0,
+                    claim,
+                    tensor: &t,
+                })
+                .collect();
+            let on: Vec<(usize, &Claim<EF>)> = claims.iter().map(|c| (0, c)).collect();
+            for _ in 0..3 {
+                let t0 = std::time::Instant::now();
+                let o = pcs
+                    .open(&data, &m, &opened, &mut new_transcript(b"r"))
+                    .unwrap();
+                let open = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                pcs.verify(&m, &c, &on, &o, &mut new_transcript(b"r"))
+                    .unwrap();
+                println!(
+                    "folding {folding} step {step}: composed 2^22 {:?} 2^24 {:?}; commit {commit:?} open {open:?} verify {:?} {} B",
+                    pcs.security(22, 1),
+                    pcs.security(24, 1),
+                    t0.elapsed(),
+                    pcs.opening_bytes(&o)
+                );
+            }
         }
     }
 
@@ -1352,29 +1374,5 @@ mod tests {
                 assert!(matches!(r, Err(PcsError::Rejected(m)) if m.contains("not the committed")));
             }
         }
-    }
-
-    /// A member of `2^24` entries with a tail (M11): its boxes are split at half the
-    /// largest stack, so that no stack exceeds `2^24`, as the end phase's masks of
-    /// `SPLIT_ROUNDS` rounds need; without a tail, it is one stack of `2^24`.
-    #[test]
-    fn tails_keep_stacks_at_most_the_largest() {
-        let params = WhirParams::default();
-        let member = Member::new(Layout::new(&[("x", 1 << 24)]).unwrap(), true);
-        let plain = Plan::with_tail(std::slice::from_ref(&member), &params, MIN_STACK, 0).unwrap();
-        assert_eq!(plain.parts.iter().map(|p| p.1).collect::<Vec<_>>(), [24]);
-        for tail in [1, 256, 1 << 18, 1 << 23] {
-            let plan =
-                Plan::with_tail(std::slice::from_ref(&member), &params, MIN_STACK, tail).unwrap();
-            assert!(plan.parts.iter().all(|p| p.1 <= MAX_STACK), "tail {tail}");
-            for part in 0..plan.parts.len() {
-                assert!(
-                    plan.used(part) + tail <= 1 << plan.parts[part].1,
-                    "tail {tail}"
-                );
-            }
-            assert!(plan.parts.len() >= 2);
-        }
-        assert!(Plan::with_tail(&[member], &params, MIN_STACK, (1 << 23) + 1).is_err());
     }
 }

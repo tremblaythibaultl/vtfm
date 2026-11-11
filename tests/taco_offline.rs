@@ -49,14 +49,6 @@ fn exports() -> Option<PathBuf> {
     None
 }
 
-fn masked() -> bool {
-    let on = common::masked();
-    if on {
-        eprintln!("skipping under ZKTFM_ZK=1: TACO has no zero-knowledge (taco.md, Decision 11)");
-    }
-    on
-}
-
 /// Shard 0 of a run as a run of one shard: its outputs past the compressor from the
 /// model of T1.
 fn one_shard(params: &TacoParams, run: &TacoRun) -> TacoRun {
@@ -198,14 +190,170 @@ fn small_case_relations() {
     }
 }
 
+/// The one-time phase of the small case's shard 0 under the settings of
+/// `Settings::one_time` with a wide table of the exponential at every softmax site
+/// (`CommitPolicy::wide_exp`), which the sizes of the small case would otherwise leave
+/// out: the graph and the advice agree on the wide sites under the shift of each
+/// network's table, 11 bits in the compressor and 7 in the predictor, no site keeps
+/// its select, every relation of every chunk holds, and the statement is proven and
+/// verified, with the `com_KV` of the default settings. A verifier under the default
+/// settings rejects it.
+#[test]
+#[ignore]
+fn small_case_wide_exponential() {
+    let Some(s) = small_case() else { return };
+    let pcs = TrivialPcs;
+    let settings = Settings {
+        policy: zktfm::gkr::CommitPolicy::reduced_quotients().with_wide_exp(26, 64),
+        ..Settings::one_time()
+    };
+    let cuts = Cuts {
+        g: Cut::Block,
+        f: predictor_cut(s.run.dims.K_tot),
+    };
+    let one = OneTime::new(
+        &pcs,
+        &s.params,
+        &s.checkpoint,
+        &s.com_r,
+        &s.run,
+        cuts,
+        &settings,
+    )
+    .unwrap();
+    let (shift_g, shift_f) = (
+        s.params.g.tables.exp_body.shift,
+        s.params.f.tables.exp_body.shift,
+    );
+    assert_ne!(shift_g, shift_f);
+    let proven: Vec<_> = one
+        .chunks(&s.params)
+        .into_par_iter()
+        .map(|c| {
+            let graph = one.graph(&s.params, c, &settings).unwrap();
+            assert!(
+                graph.nodes.iter().all(|n| !n.name.ends_with(".beyond")),
+                "{}: a site keeps its select",
+                c.label()
+            );
+            assert!(
+                graph.table("exp").is_err(),
+                "{}: the table of the select",
+                c.label()
+            );
+            let wide = graph
+                .sites
+                .iter()
+                .filter(|site| site.shape.table().starts_with("expw"))
+                .count();
+            assert!(wide > 0, "{}: no wide site", c.label());
+            let given = one.witness(&s.params, c, &graph, &settings).unwrap();
+            let w = complete(&graph, &given, &mut CostSheet::default())
+                .unwrap_or_else(|e| panic!("{}: {e}", c.label()));
+            holds(&graph, &w).unwrap_or_else(|e| panic!("{}: {e}", c.label()));
+            let (proof, _) = one
+                .prove_witness(&pcs, &s.checkpoint, c, &graph, &w)
+                .unwrap();
+            (c, proof)
+        })
+        .collect();
+    let proof = one.proof_of(proven);
+    let trusted = s.trusted();
+    let accepted =
+        taco_offline::verify(&pcs, &s.params, &trusted, &settings, Some(cuts), &proof).unwrap();
+    assert_eq!(accepted.com_kv_digest, s.one_time(cuts).com_kv.digest());
+    let other = taco_offline::verify(
+        &pcs,
+        &s.params,
+        &trusted,
+        &Settings::default(),
+        Some(cuts),
+        &proof,
+    );
+    assert!(other.is_err());
+}
+
+/// The same on an exported run of one shard, cmc at N = 128, where
+/// `Settings::one_time` makes wide some sites of the compressor's blocks 5 to 9 only:
+/// a block of the compressor, its last block, its test rows and the predictor, every
+/// softmax site in a wide table. The indices of every pair are within the table of
+/// their site, of `2^(score bits - shift)` rows, which the advice checks, and each
+/// chunk is proven and verified.
+#[test]
+#[ignore]
+fn cmc_wide_exponential() {
+    let Some(dir) = exports() else { return };
+    let params = TacoParams::load(&dir).unwrap();
+    let run = TacoRun::load(&dir.join("run_cmc_s0_N128_r1_m4096.safetensors")).unwrap();
+    let s = setup(params, run);
+    let pcs = TrivialPcs;
+    let settings = Settings {
+        policy: zktfm::gkr::CommitPolicy::reduced_quotients().with_wide_exp(26, 64),
+        ..Settings::one_time()
+    };
+    let cuts = Cuts {
+        g: Cut::Block,
+        f: predictor_cut(s.run.dims.K_tot),
+    };
+    let one = OneTime::new(
+        &pcs,
+        &s.params,
+        &s.checkpoint,
+        &s.com_r,
+        &s.run,
+        cuts,
+        &settings,
+    )
+    .unwrap();
+    assert!(one.exported.compressor_cache && one.exported.z && one.exported.cache);
+    let trusted: TrustedOneTime<Commitment> = s.trusted();
+    let statement =
+        OneTimeStatement::new(&pcs, &s.params, &trusted, &settings, &one.proof_of(vec![])).unwrap();
+    let blocks = s.params.g.arch.L;
+    let chunks = one.chunks(&s.params);
+    for c in [
+        chunks[3],
+        chunks[blocks - 1],
+        chunks[blocks],
+        chunks[blocks + 1],
+    ] {
+        let start = Instant::now();
+        let graph = one.graph(&s.params, c, &settings).unwrap();
+        assert!(
+            graph.nodes.iter().all(|n| !n.name.ends_with(".beyond")) && graph.table("exp").is_err(),
+            "{}: a site keeps its select",
+            c.label()
+        );
+        let tables: std::collections::BTreeSet<&str> = graph
+            .sites
+            .iter()
+            .map(|site| site.shape.table())
+            .filter(|t| t.starts_with("expw"))
+            .collect();
+        assert!(!tables.is_empty(), "{}: no wide site", c.label());
+        let given = one.witness(&s.params, c, &graph, &settings).unwrap();
+        let w = complete(&graph, &given, &mut CostSheet::default())
+            .unwrap_or_else(|e| panic!("{}: {e}", c.label()));
+        holds(&graph, &w).unwrap_or_else(|e| panic!("{}: {e}", c.label()));
+        let (proof, _) = one
+            .prove_witness(&pcs, &s.checkpoint, c, &graph, &w)
+            .unwrap();
+        statement
+            .verify_chunk(&pcs, &s.params, &settings, c, &proof)
+            .unwrap_or_else(|e| panic!("{}: {e}", c.label()));
+        eprintln!(
+            "{}: tables {tables:?}, proven and verified in {:.2?}",
+            c.label(),
+            start.elapsed()
+        );
+    }
+}
+
 /// The whole one-time phase of the small case's shard 0, proven and verified: the
 /// `com_KV` it outputs is that of the model's cache, and a query of T2 proven against
 /// it verifies with the digest the verifier of the one-time phase returns.
 #[test]
 fn small_case_end_to_end() {
-    if masked() {
-        return;
-    }
     let Some(s) = small_case() else { return };
     let pcs = TrivialPcs;
     let settings = Settings::default();
@@ -308,7 +456,7 @@ use zktfm::tabpfn::{TabpfnError, commit_cache};
 
 type Commitment = <TrivialPcs as zktfm::pcs::Pcs<zktfm::poly::F, zktfm::poly::EF>>::Commitment;
 
-/// Refused at `relation`. TACO has no masked proofs, so that the relation is named.
+/// Refused at `relation`.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
     matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m))) if m.starts_with(relation))
 }
@@ -392,9 +540,6 @@ fn rows_chunk(one: &OneTime<TrivialPcs>) -> TacoChunk {
 #[test]
 #[ignore]
 fn test_rows_are_the_last_k() {
-    if masked() {
-        return;
-    }
     let Some(s) = small_case() else { return };
     let mut one = s.one_time(CUTS);
     let (n, g) = (one.train.0.shape[0], &s.params.g);
@@ -431,9 +576,6 @@ fn test_rows_are_the_last_k() {
 #[test]
 #[ignore]
 fn wrong_k_is_refused() {
-    if masked() {
-        return;
-    }
     let Some(s) = small_case() else { return };
     let pcs = TrivialPcs;
     let settings = Settings::default();
@@ -465,7 +607,6 @@ fn wrong_k_is_refused() {
         advice: None,
         steps: vec![],
         openings: vec![],
-        zk: None,
     };
     let refused = statement.verify_chunk(&pcs, &s.params, &settings, wrong, &empty());
     assert!(
@@ -528,9 +669,6 @@ fn wrong_k_is_refused() {
 #[test]
 #[ignore]
 fn forged_z_is_rejected_at_its_producer() {
-    if masked() {
-        return;
-    }
     let Some(s) = small_case() else { return };
     let mut one = s.one_time(CUTS);
     one.z.data[5] += 1;
@@ -558,9 +696,6 @@ fn forged_z_is_rejected_at_its_producer() {
 #[test]
 #[ignore]
 fn chunk_graphs_are_separate_across_networks() {
-    if masked() {
-        return;
-    }
     let Some(s) = small_case() else { return };
     let pcs = TrivialPcs;
     let settings = Settings::default();
@@ -626,9 +761,6 @@ fn chunk_graphs_are_separate_across_networks() {
 #[test]
 #[ignore]
 fn compressor_last_block_keeps_every_column() {
-    if masked() {
-        return;
-    }
     let Some(s) = small_case() else { return };
     let settings = Settings::default();
     let g = &s.params.g;
@@ -694,9 +826,6 @@ fn compressor_last_block_keeps_every_column() {
 #[test]
 #[ignore]
 fn small_case_cuts_and_statement() {
-    if masked() {
-        return;
-    }
     let Some(s) = small_case() else { return };
     let pcs = TrivialPcs;
     let settings = Settings::default();

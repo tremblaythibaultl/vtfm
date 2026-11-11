@@ -5,52 +5,14 @@
 //! recovering `h(1)` from the running sum. The tables start in the base field where
 //! the witness allows and move to the extension at the first fold.
 
-use p3_challenger::fs::TranscriptField;
 use p3_field::{Algebra, ExtensionField, Field};
-use p3_multilinear_util::point::Point;
-use p3_sumcheck::generic_degree::{GenericDegreeProof, RoundProver};
+use p3_sumcheck::generic_degree::RoundProver;
 use rayon::prelude::*;
 
-use super::{Transcript, log2};
+use super::log2;
 
 /// Per-variable degree of these round polynomials.
 pub const DEGREE: usize = 3;
-
-/// The rounds of a degree-three round prover from `claimed`: `p3-sumcheck`'s driver
-/// on the plain transcript; on a masked one (M11), ours, which sends `h(0), h(2),
-/// h(3)` of each round through `send_exts`, binds neither the claimed sum, which the
-/// verifier holds as a form of the pads, nor anything else, and leaves the record
-/// empty.
-pub fn generic<F, EF, T, P>(
-    prover: &mut P,
-    t: &mut T,
-    rounds: usize,
-    claimed: EF,
-) -> (GenericDegreeProof<F, EF>, Point<EF>)
-where
-    F: TranscriptField,
-    EF: ExtensionField<F>,
-    T: Transcript<F, EF>,
-    P: RoundProver<EF>,
-{
-    if !t.zk() {
-        return prover.prove::<F, T>(t, rounds, DEGREE, 0, claimed);
-    }
-    let mut rho = Vec::with_capacity(rounds);
-    for _ in 0..rounds {
-        let h = prover.round_poly();
-        t.send_exts(&h);
-        let r = t.sample_ext();
-        prover.fold(r);
-        rho.push(r);
-    }
-    let record = GenericDegreeProof {
-        claimed_sum: EF::ZERO,
-        round_polys: Vec::new(),
-        pow_witnesses: Vec::new(),
-    };
-    (record, Point::new(rho))
-}
 
 /// Entries below which a parallel loop is not split further.
 const MIN_LEN: usize = 1 << 10;
@@ -155,46 +117,6 @@ where
         .reduce(|| [EF::ZERO; 3], add3)
 }
 
-/// The weights of `h(0), h(1), h(2), h(3)` in `h(r)`, the Lagrange basis on
-/// `0, 1, 2, 3`.
-pub fn lagrange3<EF: Field>(r: EF) -> [EF; 4] {
-    let one = EF::ONE;
-    let (two, three) = (one.double(), one.double() + one);
-    let (r1, r2, r3) = (r - one, r - two, r - three);
-    let sixth = (two * three).inverse();
-    let half = two.inverse();
-    [
-        -(r1 * r2 * r3) * sixth,
-        r * r2 * r3 * half,
-        -(r * r1 * r3) * half,
-        r * r1 * r2 * sixth,
-    ]
-}
-
-/// The verifier's rounds of a degree-three prover under masks (M11): the running
-/// sum as a form of the pads, from `h(0), h(2), h(3)` and `h(1) = S − h(0)`.
-pub fn verify_masked<T>(
-    zk: &mut crate::zk::Masks<'_>,
-    rounds: usize,
-    claimed: crate::zk::Sym,
-    t: &mut T,
-) -> super::Result<(Vec<crate::poly::EF>, crate::zk::Sym)>
-where
-    T: Transcript<crate::poly::F, crate::poly::EF>,
-{
-    use crate::poly::EF;
-    let mut sum = claimed;
-    let mut rho = Vec::with_capacity(rounds);
-    for _ in 0..rounds {
-        let m = zk.read(t, DEGREE).map_err(super::SumcheckError::Rejected)?;
-        let r: EF = t.sample_ext();
-        let [l0, l1, l2, l3] = lagrange3(r);
-        sum = sum.scale(l1) + m[0].scale(l0 - l1) + m[1].scale(l2) + m[2].scale(l3);
-        rho.push(r);
-    }
-    Ok((rho, sum))
-}
-
 /// Two tables of the same size, in the base field until the first fold.
 pub enum Pair<F, EF> {
     Base(Vec<F>, Vec<F>),
@@ -279,31 +201,43 @@ impl<F: Field, EF: ExtensionField<F>> RoundProver<EF> for TripleProver<F, EF> {
     }
 }
 
+/// The four halves `p0, p1, q0, q1` of a layer: the layer itself until the first
+/// fold, which writes the folded halves without a copy of the layer first.
+enum Halves<'a, EF> {
+    Layer([&'a [EF]; 4]),
+    Folded([Vec<EF>; 4]),
+}
+
+impl<EF> Halves<'_, EF> {
+    fn slices(&self) -> [&[EF]; 4] {
+        match self {
+            Halves::Layer(h) => *h,
+            Halves::Folded(h) => [&h[0], &h[1], &h[2], &h[3]],
+        }
+    }
+}
+
 /// Prover of `Σ_x eq(r, x) · (p0 q1 + p1 q0 + λ q0 q1)(x)` for the halves of a
 /// fraction-tree layer, degree three.
-pub struct FractionProver<EF> {
+pub struct FractionProver<'a, EF> {
     n: usize,
     eq: Vec<EF>,
-    p0: Vec<EF>,
-    p1: Vec<EF>,
-    q0: Vec<EF>,
-    q1: Vec<EF>,
+    halves: Halves<'a, EF>,
     lambda: EF,
 }
 
-impl<EF: Field> FractionProver<EF> {
+impl<'a, EF: Field> FractionProver<'a, EF> {
     /// `p` and `q` have `n + 1` variables; the layer sums out the first.
-    pub fn new(eq: Vec<EF>, p: &[EF], q: &[EF], lambda: EF) -> Self {
+    pub fn new(eq: Vec<EF>, p: &'a [EF], q: &'a [EF], lambda: EF) -> Self {
         let n = log2(p.len()) - 1;
         assert_eq!(eq.len(), 1 << n);
         assert_eq!(q.len(), p.len());
+        let (p0, p1) = p.split_at(1 << n);
+        let (q0, q1) = q.split_at(1 << n);
         Self {
             n,
             eq,
-            p0: fix_var_bit(p, n + 1, 0, 0),
-            p1: fix_var_bit(p, n + 1, 0, 1),
-            q0: fix_var_bit(q, n + 1, 0, 0),
-            q1: fix_var_bit(q, n + 1, 0, 1),
+            halves: Halves::Layer([p0, p1, q0, q1]),
             lambda,
         }
     }
@@ -315,21 +249,24 @@ impl<EF: Field> FractionProver<EF> {
     /// After every round: `eq(r, ρ)` and the four values at `ρ`.
     pub fn finish(self) -> (EF, [EF; 4]) {
         assert_eq!(self.n, 0);
-        (self.eq[0], [self.p0[0], self.p1[0], self.q0[0], self.q1[0]])
+        let [p0, p1, q0, q1] = self.halves.slices();
+        (self.eq[0], [p0[0], p1[0], q0[0], q1[0]])
     }
 }
 
-impl<EF: Field> RoundProver<EF> for FractionProver<EF> {
+impl<EF: Field> RoundProver<EF> for FractionProver<'_, EF> {
     fn fold(&mut self, r: EF) {
         assert!(self.n > 0);
-        for t in [
-            &mut self.eq,
-            &mut self.p0,
-            &mut self.p1,
-            &mut self.q0,
-            &mut self.q1,
-        ] {
-            fold_first_var_in_place(t, r);
+        fold_first_var_in_place(&mut self.eq, r);
+        match &mut self.halves {
+            Halves::Layer(h) => {
+                self.halves = Halves::Folded(h.map(|t| fold_first_var(t, r)));
+            }
+            Halves::Folded(h) => {
+                for t in h {
+                    fold_first_var_in_place(t, r);
+                }
+            }
         }
         self.n -= 1;
     }
@@ -337,17 +274,18 @@ impl<EF: Field> RoundProver<EF> for FractionProver<EF> {
     fn round_poly(&self) -> Vec<EF> {
         let half = self.eq.len() / 2;
         let l = self.lambda;
+        let (eq, [p0, p1, q0, q1]) = (&self.eq, self.halves.slices());
         let h = (0..half)
             .into_par_iter()
             .with_min_len(MIN_LEN)
             .fold(
                 || [EF::ZERO; 3],
                 |acc, i| {
-                    let e = line(self.eq[i], self.eq[i + half]);
-                    let p0 = line(self.p0[i], self.p0[i + half]);
-                    let p1 = line(self.p1[i], self.p1[i + half]);
-                    let q0 = line(self.q0[i], self.q0[i + half]);
-                    let q1 = line(self.q1[i], self.q1[i + half]);
+                    let e = line(eq[i], eq[i + half]);
+                    let p0 = line(p0[i], p0[i + half]);
+                    let p1 = line(p1[i], p1[i + half]);
+                    let q0 = line(q0[i], q0[i + half]);
+                    let q1 = line(q1[i], q1[i + half]);
                     let mut v = [EF::ZERO; 3];
                     for k in 0..3 {
                         v[k] = e[k] * (p0[k] * q1[k] + p1[k] * q0[k] + l * q0[k] * q1[k]);
@@ -396,18 +334,14 @@ mod tests {
         }
     }
 
-    impl FractionProver<EF> {
+    impl FractionProver<'_, EF> {
         /// The sum over the hypercube, what an honest claim equals.
         fn sum(&self) -> EF {
             let l = self.lambda;
+            let [p0, p1, q0, q1] = self.halves.slices();
             (0..self.eq.len())
                 .into_par_iter()
-                .map(|i| {
-                    self.eq[i]
-                        * (self.p0[i] * self.q1[i]
-                            + self.p1[i] * self.q0[i]
-                            + l * self.q0[i] * self.q1[i])
-                })
+                .map(|i| self.eq[i] * (p0[i] * q1[i] + p1[i] * q0[i] + l * q0[i] * q1[i]))
                 .sum()
         }
     }

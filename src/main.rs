@@ -17,7 +17,7 @@ use zktfm::logup::{self, Grouping, LogupShape, LookupShape, Table};
 use zktfm::model::export::{default_export_dir, run_files};
 use zktfm::model::tensor::{signed_bits, unsigned_bits};
 use zktfm::model::{Params, Run, SiteStats, check_one_shot, check_rows, check_run};
-use zktfm::pcs::{Member, Opened, Pcs, TrivialPcs, WhirPcs, ZkWhirPcs};
+use zktfm::pcs::{Member, Opened, Pcs, TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, Layout, Tensor, embed};
 use zktfm::sumcheck::matmul::{self, MatmulShape, Operand, Restricted};
 use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
@@ -40,16 +40,6 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 struct Cli {
     #[command(subcommand)]
     command: Command,
-    /// Zero-knowledge (M11): every message of a proof under a pad, and the proof of
-    /// their relations at its end, under the hiding WHIR (`--pcs whir` and
-    /// `whir-zk` alike), or under the trivial commitment, which hides nothing, for a
-    /// quick check.
-    #[arg(long, global = true)]
-    zk: bool,
-    /// Under `--zk`, the proofs a published commitment, e.g. `com_W` or `com_KV`, is
-    /// laid out to be opened by while it stays hidden.
-    #[arg(long, global = true, default_value_t = 64)]
-    zk_openings: usize,
 }
 
 #[derive(Subcommand)]
@@ -119,7 +109,7 @@ enum Command {
         /// Write the cost sheet as CSV, in the columns of `gkr::cost`.
         #[arg(long)]
         csv: Option<PathBuf>,
-        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
+        /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
     },
@@ -147,7 +137,7 @@ enum Command {
         /// Write the commitments as JSON.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
+        /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
         /// Hidden weights (M10a): declare the width of every parameter, commit the
@@ -183,12 +173,14 @@ enum Command {
         /// The grouping of the lookups: `per-table`, `per-site` or `per-chunk`.
         #[arg(long, default_value = "per-table")]
         grouping: String,
-        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        /// The limbs of the range checks, in bits. 18 by default; wider limbs, e.g.
+        /// 20 or 22, suit the queries of larger training sets.
+        #[arg(long, default_value_t = Settings::QUERY_LIMB_BITS)]
         limb_bits: u32,
         /// Write the cost sheet as CSV, in the columns of `gkr::cost`.
         #[arg(long)]
         csv: Option<PathBuf>,
-        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
+        /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
         /// Also open `com_KV` alone at this many random points in one opening, for
@@ -229,7 +221,7 @@ enum Command {
         /// The run, e.g. `cmc_s0_N128`.
         #[arg(long)]
         run: String,
-        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
+        /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
     },
@@ -266,13 +258,16 @@ enum Command {
         /// Print the chunks of the cut and stop.
         #[arg(long)]
         list: bool,
-        /// The commit policy: `default`, `reduced` or `cut`.
-        #[arg(long, default_value = "default")]
+        /// The commit policy: `default`, `reduced` or `cut`, then `+wide<w>` for the
+        /// exponential of the softmax in a wide table at the sites of indices of at
+        /// most `w` bits whose pairs fill it.
+        #[arg(long, default_value = ONE_TIME_POLICY)]
         policy: String,
         /// The grouping of the lookups: `per-table`, `per-site` or `per-chunk`.
         #[arg(long, default_value = "per-table")]
         grouping: String,
-        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        /// The limbs of the range checks, in bits.
+        #[arg(long, default_value_t = Settings::ONE_TIME_LIMB_BITS)]
         limb_bits: u32,
         /// Write one row per chunk as CSV.
         #[arg(long)]
@@ -286,7 +281,7 @@ enum Command {
         /// chunks of one cut may be proven by as many processes (`--chunk`).
         #[arg(long)]
         out: Option<PathBuf>,
-        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
+        /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
         /// Hidden weights (M10a): declare the width of every parameter, commit the
@@ -316,14 +311,15 @@ enum Command {
         /// The directory of the files `chunk-<index>.json`.
         #[arg(long)]
         proofs: PathBuf,
-        /// The settings of the provers: `--policy`, `--grouping`, `--limb-bits`.
-        #[arg(long, default_value = "default")]
+        /// The settings of the provers: `--policy`, `--grouping`, `--limb-bits`, with
+        /// the defaults of `prove-offline`.
+        #[arg(long, default_value = ONE_TIME_POLICY)]
         policy: String,
         #[arg(long, default_value = "per-table")]
         grouping: String,
-        #[arg(long, default_value_t = logup::DEFAULT_LIMB_BITS)]
+        #[arg(long, default_value_t = Settings::ONE_TIME_LIMB_BITS)]
         limb_bits: u32,
-        /// The commitment: `whir`, `whir-zk` (hiding, M10a) or `trivial`.
+        /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
         #[arg(long)]
@@ -333,78 +329,25 @@ enum Command {
     },
 }
 
-/// Run `$f` with the commitment named `$name`, masked under `zk`, the openings of a
-/// published commitment (M11).
+/// Run `$f` with the commitment named `$name`.
 macro_rules! with_pcs {
-    ($name:expr, $zk:expr, |$p:ident| $body:expr) => {{
-        let zk: Option<usize> = $zk;
-        match ($name.as_str(), zk) {
-            ("trivial", None) => {
+    ($name:expr, |$p:ident| $body:expr) => {
+        match $name.as_str() {
+            "trivial" => {
                 let $p = &TrivialPcs;
                 $body
             }
-            ("trivial", Some(_)) => {
-                let $p = &zktfm::pcs::MaskedTrivial;
+            "whir" => {
+                let $p = &WhirPcs::default();
                 $body
             }
-            ("whir", None) => {
-                let $p = &WhirPcs::new(Default::default());
-                $body
-            }
-            ("whir-zk", None) => {
-                let $p = &zk_pcs()?;
-                $body
-            }
-            ("whir" | "whir-zk", Some(openings)) => {
-                let $p = &zk_pcs()?.with_masks(openings);
-                $body
-            }
-            (other, _) => anyhow::bail!("unknown commitment {other}"),
-        }
-    }};
-}
-
-/// The hiding WHIR of M10a under the key of the file `$ZKTFM_ZK_KEY`, made from the
-/// operating system's randomness when the file does not exist, or under a fresh key
-/// when the variable is unset. The key fixes the randomness of the commitments, so
-/// that a published `com_W` or `com_KV` is remade by the provers which open it; it is
-/// the prover's secret. The hiding commitment alone is not zero-knowledge: the
-/// claims and the sumchecks of the proofs are in the clear but under `--zk` (M11).
-fn zk_pcs() -> anyhow::Result<ZkWhirPcs> {
-    let mut ledger = None;
-    let key = match std::env::var_os("ZKTFM_ZK_KEY") {
-        None => zktfm::pcs::hiding::os_seed(),
-        Some(path) => {
-            let path = PathBuf::from(path);
-            ledger = Some(PathBuf::from(format!("{}.openings", path.display())));
-            if !path.exists() {
-                use std::io::Write;
-                use std::os::unix::fs::OpenOptionsExt;
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&path)
-                    .and_then(|mut f| f.write_all(&zktfm::pcs::hiding::os_seed()))
-                    .with_context(|| format!("writing the key {}", path.display()))?;
-            }
-            let bytes = std::fs::read(&path)
-                .with_context(|| format!("reading the key {}", path.display()))?;
-            bytes
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("{}: a key is 32 bytes", path.display()))?
+            other => anyhow::bail!("unknown commitment {other}"),
         }
     };
-    let pcs = ZkWhirPcs::new(Default::default(), key);
-    Ok(match ledger {
-        Some(path) => pcs.with_ledger(path),
-        None => pcs,
-    })
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let zk = cli.zk.then_some(cli.zk_openings);
     match cli.command {
         Command::CheckExport { dir } => check_export(dir.unwrap_or_else(default_export_dir)),
         Command::CheckModel { dir, run, widths } => {
@@ -431,7 +374,7 @@ fn main() -> anyhow::Result<()> {
                 exp_bits,
                 seed: 7,
             };
-            with_pcs!(pcs, zk, |p| prove_toy(
+            with_pcs!(pcs, |p| prove_toy(
                 p, dims, &policy, &grouping, limb_bits, csv
             ))
         }
@@ -452,22 +395,13 @@ fn main() -> anyhow::Result<()> {
             });
             let taco = taco || is_taco(&dir);
             if taco {
-                plain_taco(zk, &pcs, hidden)?;
-            }
-            // A published com_W of the hiding commitment must be remade by its provers,
-            // i.e. under a key they hold.
-            if (pcs == "whir-zk" || (zk.is_some() && pcs == "whir"))
-                && std::env::var_os("ZKTFM_ZK_KEY").is_none()
-            {
-                anyhow::bail!(
-                    "commit-params under the hiding WHIR needs the key file $ZKTFM_ZK_KEY"
-                );
+                plain_taco(hidden)?;
             }
             let hidden = hidden.then_some(width_floor);
             if taco {
-                with_pcs!(pcs, zk, |p| commit_taco_params(p, dir, out, rate, n_max))
+                with_pcs!(pcs, |p| commit_taco_params(p, dir, out, rate, n_max))
             } else {
-                with_pcs!(pcs, zk, |p| commit_params(p, dir, out, hidden))
+                with_pcs!(pcs, |p| commit_params(p, dir, out, hidden))
             }
         }
         Command::ProveOnline {
@@ -500,9 +434,9 @@ fn main() -> anyhow::Result<()> {
                 zktfm::model::export::export_dir_v2
             });
             if taco || is_taco(&dir) {
-                plain_taco(zk, &pcs, hidden)?;
+                plain_taco(hidden)?;
             }
-            with_pcs!(pcs, zk, |p| prove_online(
+            with_pcs!(pcs, |p| prove_online(
                 p,
                 dir,
                 &run,
@@ -517,7 +451,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::ProvePrep { dir, run, pcs } => {
             let dir = dir.unwrap_or_else(zktfm::model::export::export_dir_v2p);
-            with_pcs!(pcs, zk, |p| prove_prep(p, dir, &run))
+            with_pcs!(pcs, |p| prove_prep(p, dir, &run))
         }
         Command::ProveOffline {
             dir,
@@ -549,9 +483,9 @@ fn main() -> anyhow::Result<()> {
                 zktfm::model::export::export_dir_v2
             });
             if taco || is_taco(&dir) {
-                plain_taco(zk, &pcs, hidden)?;
+                plain_taco(hidden)?;
                 let cut_f = cut_f.as_deref().map(parse_cut).transpose()?;
-                return with_pcs!(pcs, zk, |p| prove_offline_taco(
+                return with_pcs!(pcs, |p| prove_offline_taco(
                     p,
                     dir,
                     &run,
@@ -563,7 +497,7 @@ fn main() -> anyhow::Result<()> {
                 ));
             }
             anyhow::ensure!(cut_f.is_none(), "--cut-f is TACO's");
-            with_pcs!(pcs, zk, |p| prove_offline(
+            with_pcs!(pcs, |p| prove_offline(
                 p,
                 dir,
                 &run,
@@ -598,12 +532,12 @@ fn main() -> anyhow::Result<()> {
                 zktfm::model::export::export_dir_v2
             });
             if taco || is_taco(&dir) {
-                plain_taco(zk, &pcs, hidden)?;
-                return with_pcs!(pcs, zk, |p| verify_offline_taco(
+                plain_taco(hidden)?;
+                return with_pcs!(pcs, |p| verify_offline_taco(
                     p, dir, &run, &proofs, &settings
                 ));
             }
-            with_pcs!(pcs, zk, |p| verify_offline(
+            with_pcs!(pcs, |p| verify_offline(
                 p,
                 dir,
                 &run,
@@ -638,12 +572,28 @@ fn parse_cut(cut: &str) -> anyhow::Result<Cut> {
     })
 }
 
+/// The policy of `prove-offline` and `verify-offline` by default, that of
+/// `Settings::one_time`.
+const ONE_TIME_POLICY: &str = "reduced+wide26";
+
+/// A commit policy: `default`, `reduced` or `cut`, then `+wide<w>` for the
+/// exponential of a softmax in one table over every index of its site, at the sites
+/// of indices of at most `w` bits and of at least a quarter as many pairs as the
+/// table has rows, e.g. `reduced+wide26`.
 fn parse_policy(policy: &str) -> anyhow::Result<CommitPolicy> {
-    Ok(match policy {
+    let (base, wide) = match policy.split_once("+wide") {
+        Some((base, w)) => (base, Some(w.parse::<u32>()?)),
+        None => (policy, None),
+    };
+    let base = match base {
         "default" => CommitPolicy::default(),
         "reduced" => CommitPolicy::reduced_quotients(),
         "cut" => CommitPolicy::default().with_cut("stream"),
         other => anyhow::bail!("unknown policy {other}"),
+    };
+    Ok(match wide {
+        Some(w) => base.with_wide_exp(w, zktfm::gkr::WideExp::FILL),
+        None => base,
     })
 }
 
@@ -726,17 +676,7 @@ where
         .iter()
         .map(|o| pcs.opening_bytes(o))
         .sum::<usize>()
-        + 16 * views.values.len()
-        + views.masked.as_ref().map_or(0, |(c, end)| {
-            pcs.commitment_bytes(c)
-                + pcs.commitment_bytes(&end.masks)
-                + 16 * end.messages.len()
-                + end
-                    .openings
-                    .iter()
-                    .map(|o| pcs.opening_bytes(o))
-                    .sum::<usize>()
-        });
+        + 16 * views.values.len();
     println!(
         "views proof, that the whole and the parts commit to the same tensors: prove {prove:.3} s, verify {verify:.3} s, {bytes} B"
     );
@@ -912,7 +852,7 @@ fn prove_online<P: Pcs<F, EF>>(
         * graph
             .sites
             .iter()
-            .filter(|s| s.shape.table() == "exp")
+            .filter(|s| s.shape.table().starts_with("exp"))
             .map(|s| s.shape.layout().real_sizes().iter().product::<usize>())
             .sum::<usize>();
     let size = proof.size(pcs);
@@ -989,13 +929,12 @@ fn prove_online<P: Pcs<F, EF>>(
     Ok(())
 }
 
-/// TACO has neither zero-knowledge nor hidden weights (Decision 11 of `taco.md`):
-/// `--zk`, the hiding WHIR and `--hidden` are refused before anything is loaded.
-fn plain_taco(zk: Option<usize>, pcs: &str, hidden: bool) -> anyhow::Result<()> {
+/// TACO has no hidden weights (Decision 11 of `taco.md`): `--hidden` is refused
+/// before anything is loaded.
+fn plain_taco(hidden: bool) -> anyhow::Result<()> {
     anyhow::ensure!(
-        zk.is_none() && pcs != "whir-zk" && !hidden,
-        "TACO has neither zero-knowledge nor hidden weights (taco.md, Decision 11): \
-         --zk, --pcs whir-zk and --hidden are refused"
+        !hidden,
+        "TACO has no hidden weights (taco.md, Decision 11): --hidden is refused"
     );
     Ok(())
 }
@@ -2622,4 +2561,19 @@ where
         hex(&accepted.com_kv_digest)
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod defaults {
+    use super::*;
+
+    /// The policy `prove-offline` and `verify-offline` default to is that of
+    /// `Settings::one_time`.
+    #[test]
+    fn one_time_policy_is_the_library_s() {
+        assert_eq!(
+            parse_policy(ONE_TIME_POLICY).unwrap(),
+            Settings::one_time().policy
+        );
+    }
 }

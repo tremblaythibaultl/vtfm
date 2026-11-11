@@ -19,15 +19,15 @@
 //!    range check back when the declared width of the embeddings exceeds those of
 //!    the other two terms, so that the stream after it stays within the bound of the
 //!    public statement;
-//! 3. *The tables.* They are public functions of the metadata, committed apart with
-//!    the scheme's recomputable variant, which the verifier remakes
-//!    (`setup::commit_tables`), so that the hidden commitments hold parameters only.
+//! 3. *The tables.* They are public functions of the metadata, committed apart, in a
+//!    commitment which the verifier remakes (`setup::commit_tables`), so that the
+//!    other commitments hold parameters only.
 //!
 //! The views proof of M7 stays: it is sound under hidden weights, and it reveals the
-//! value of every tensor at one random point, which its zero-knowledge version, at
-//! M11, hides. The hiding of the weights rests on the hiding commitment (`whir-zk`)
-//! and, for the claims and the sumchecks of the proofs, on M11: at M10a the claims on
-//! `com_W` are sent in the clear, as are the views proof's values.
+//! value of every tensor at one random point. Nothing here hides the weights: the
+//! commitments are the plain ones, and the claims on `com_W` are sent in the clear,
+//! as are the views proof's values. The hiding WHIR and the masked proofs which hid
+//! them (M10a, M11) were removed from the code after commit 43091b9.
 
 use std::collections::BTreeMap;
 

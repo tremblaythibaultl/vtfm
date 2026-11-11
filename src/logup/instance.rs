@@ -32,19 +32,16 @@
 //! the instance, so the caller must observe the commitments to the looked-up
 //! columns and to the multiplicities before it calls the prover or the verifier.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use p3_challenger::fs::TranscriptField;
-use p3_field::{ExtensionField, Field, PrimeCharacteristicRing, PrimeField64};
+use p3_field::{ExtensionField, Field, PrimeField64};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::table::{MULT, Table, TableShape};
 use super::{LogupError, Reduced, Result};
-use crate::poly::{EF, F, Layout, Tensor, eq_eval, log2_ceil};
+use crate::poly::{Layout, Tensor, eq_eval, log2_ceil};
 use crate::sumcheck::fraction::{self, FractionProof, FractionShape, FractionTree};
 use crate::sumcheck::{Claim, Transcript};
-use crate::zk::{Masks, SClaim, Sym, sym};
 
 /// The lookups of one site: the table, the layout of the looked-up tensors and the
 /// tuple columns, each a named tensor with a public scale. The first column is
@@ -400,41 +397,65 @@ pub fn multiplicities<F: PrimeField64>(
     columns: &[Vec<&Tensor<F>>],
 ) -> Result<Vec<F>> {
     check_witness(shape, table, columns)?;
-    let counts: Vec<AtomicU64> = (0..shape.table.padded_size())
-        .map(|_| AtomicU64::new(0))
-        .collect();
+    let rows = shape.table.padded_size();
+    let mut counts = vec![0u64; rows];
     for (l, cols) in shape.lookups.iter().zip(columns) {
         let mask = l.layout.mask_table::<F>();
-        mask.par_iter()
-            .enumerate()
-            .with_min_len(1 << 12)
-            .try_for_each_init(
-                || vec![F::ZERO; l.columns.len()],
-                |tuple, (x, &real)| {
-                    if real.is_zero() {
-                        return Ok(());
-                    }
-                    for ((v, t), &(_, c)) in tuple.iter_mut().zip(cols).zip(&l.columns) {
-                        *v = t.evals()[x] * c;
-                    }
-                    match table.row_of(tuple) {
-                        Some(j) => {
-                            counts[j].fetch_add(1, Ordering::Relaxed);
-                            Ok(())
-                        }
-                        None => Err(LogupError::Outside(format!(
+        // The rows of the positions `base..base + m.len()`, each given to `bump`.
+        let count = |base: usize, m: &[F], bump: &mut dyn FnMut(usize)| -> Result<()> {
+            let mut tuple = vec![F::ZERO; l.columns.len()];
+            for (i, &real) in m.iter().enumerate() {
+                if real.is_zero() {
+                    continue;
+                }
+                let x = base + i;
+                for ((v, t), &(_, c)) in tuple.iter_mut().zip(cols).zip(&l.columns) {
+                    *v = t.evals()[x] * c;
+                }
+                match table.row_of(&tuple) {
+                    Some(j) => bump(j),
+                    None => {
+                        return Err(LogupError::Outside(format!(
                             "{} at position {x}: {tuple:?} is not a row of {}",
                             l.site,
                             shape.table.name()
-                        ))),
+                        )));
                     }
-                },
-            )?;
+                }
+            }
+            Ok(())
+        };
+        // One histogram per task rather than counters shared by the threads, which
+        // contend on the few cache lines of a small table; a task holds at least as
+        // many positions as the table has rows, so that its histogram is amortised,
+        // and fewer than 2^32, which its counters hold. A site too small for two
+        // tasks counts into the total directly.
+        let tasks = (mask.len() / rows.max(1 << 12))
+            .clamp(1, rayon::current_num_threads().max(1))
+            .max(mask.len().div_ceil(1 << 31));
+        if tasks == 1 {
+            count(0, &mask, &mut |j| counts[j] += 1)?;
+            continue;
+        }
+        let size = mask.len().div_ceil(tasks);
+        let partial: Vec<Vec<u32>> = mask
+            .par_chunks(size)
+            .enumerate()
+            .map(|(c, m)| {
+                let mut local = vec![0u32; rows];
+                count(c * size, m, &mut |j| local[j] += 1)?;
+                Ok(local)
+            })
+            .collect::<Result<_>>()?;
+        for local in partial {
+            counts
+                .par_iter_mut()
+                .zip(local.par_iter())
+                .with_min_len(1 << 14)
+                .for_each(|(a, &b)| *a += u64::from(b));
+        }
     }
-    Ok(counts
-        .into_iter()
-        .map(|c| F::from_u64(c.into_inner()))
-        .collect())
+    Ok(counts.into_iter().map(F::from_u64).collect())
 }
 
 /// `[c_0, β c_1, β² c_2, …]`: the coefficients of a compressed tuple.
@@ -450,33 +471,35 @@ fn coefficients<F: Field, EF: ExtensionField<F>>(scales: &[F], beta: EF) -> Vec<
         .collect()
 }
 
-/// The leaves of a site: the mask over `α − s`.
-fn site_leaves<F: Field, EF: ExtensionField<F>>(
+/// The leaves of a site, the mask over `α − s`, written to its slices of a stack.
+fn fill_site_leaves<F: Field, EF: ExtensionField<F>>(
     shape: &LookupShape<F>,
     columns: &[&Tensor<F>],
     alpha: EF,
     beta: EF,
-) -> (Vec<EF>, Vec<EF>) {
+    p: &mut [EF],
+    q: &mut [EF],
+) {
     let scales: Vec<F> = shape.columns.iter().map(|&(_, c)| c).collect();
     let coeffs = coefficients(&scales, beta);
-    let p = shape
-        .layout
-        .mask_table::<F>()
-        .into_par_iter()
-        .map(EF::from)
-        .collect();
-    let q = (0..shape.layout.len())
-        .into_par_iter()
-        .map(|x| {
+    let mask = shape.layout.mask_table::<F>();
+    assert_eq!(p.len(), mask.len());
+    assert_eq!(q.len(), mask.len());
+    p.par_iter_mut()
+        .zip(mask.par_iter())
+        .with_min_len(1 << 12)
+        .for_each(|(o, &m)| *o = EF::from(m));
+    q.par_iter_mut()
+        .enumerate()
+        .with_min_len(1 << 12)
+        .for_each(|(x, o)| {
             let s: EF = columns
                 .iter()
                 .zip(&coeffs)
                 .map(|(t, &c)| c * t.evals()[x])
                 .sum();
-            alpha - s
-        })
-        .collect();
-    (p, q)
+            *o = alpha - s;
+        });
 }
 
 /// The leaves of the table: the multiplicities over `α − t`.
@@ -622,24 +645,44 @@ where
     for (k, stack) in stacks.iter().enumerate() {
         let mut p = vec![EF::ZERO; 1 << stack.vars];
         let mut q = vec![EF::ONE; 1 << stack.vars];
-        for m in &stack.sites {
-            let (sp, sq) = site_leaves(&shape.lookups[m.site], &columns[m.site], alpha, beta);
-            let start = m.selector << m.vars;
-            p[start..start + sp.len()].copy_from_slice(&sp);
-            q[start..start + sq.len()].copy_from_slice(&sq);
+        // The sites of a stack are disjoint slices in increasing order: each fills
+        // its own, side by side.
+        {
+            let (mut rest_p, mut rest_q, mut at) = (&mut p[..], &mut q[..], 0usize);
+            let mut slices = Vec::with_capacity(stack.sites.len());
+            for m in &stack.sites {
+                let (start, len) = (m.selector << m.vars, 1usize << m.vars);
+                let (_, tail) = rest_p.split_at_mut(start - at);
+                let (sp, tail_p) = tail.split_at_mut(len);
+                let (_, tail) = rest_q.split_at_mut(start - at);
+                let (sq, tail_q) = tail.split_at_mut(len);
+                slices.push((m.site, sp, sq));
+                (rest_p, rest_q, at) = (tail_p, tail_q, start + len);
+            }
+            slices.into_par_iter().for_each(|(site, sp, sq)| {
+                fill_site_leaves(&shape.lookups[site], &columns[site], alpha, beta, sp, sq)
+            });
         }
         #[cfg(test)]
         tamper(k, alpha, &mut p, &mut q);
         let tree = FractionTree::new(p, q);
         let (p, q) = tree.root();
-        t.send_exts(&[p, q]);
+        t.observe_exts(&[p, q]);
         let fs = shape.stack_shape(k, stack);
         let (proof, leaves) = fraction::prove(&fs, &tree, &fs.root_claims(p, q), t)?;
         drop(tree);
-        for m in &stack.sites {
-            let (_, point) = m.split::<F, EF>(&leaves[1].point);
-            let v: Vec<EF> = columns[m.site].iter().map(|c| c.eval(&point)).collect();
-            t.send_exts(&v);
+        // The columns of the sites at their points, side by side; sent in order.
+        let at_leaves: Vec<(Vec<EF>, Vec<EF>)> = stack
+            .sites
+            .par_iter()
+            .map(|m| {
+                let (_, point) = m.split::<F, EF>(&leaves[1].point);
+                let v = columns[m.site].iter().map(|c| c.eval(&point)).collect();
+                (point, v)
+            })
+            .collect();
+        for (m, (point, v)) in stack.sites.iter().zip(at_leaves) {
+            t.observe_exts(&v);
             lookups[m.site] = shape.lookups[m.site]
                 .columns
                 .iter()
@@ -654,7 +697,7 @@ where
     let (p, q) = table_leaves(table, multiplicities, alpha, beta);
     let tree = FractionTree::new(p, q);
     let (p, q) = tree.root();
-    t.send_exts(&[p, q]);
+    t.observe_exts(&[p, q]);
     let fs = shape.fraction_shape();
     let (proof, [mult, leaf_q]) = fraction::prove(&fs, &tree, &fs.root_claims(p, q), t)?;
     drop(tree);
@@ -662,7 +705,7 @@ where
     let v: Vec<EF> = (0..shape.table.width() - 1)
         .map(|c| table.column_eval(c, &leaf_q.point))
         .collect();
-    t.send_exts(&v);
+    t.observe_exts(&v);
     let table_claims = shape
         .table
         .column_names()
@@ -672,15 +715,6 @@ where
         .collect();
     proofs.push(proof);
     values[shape.lookups.len()] = v;
-    if t.zk() {
-        // The identity of the roots under masks (M11): the inverse of every root's
-        // denominator, which the verifier's forms of the pads multiply out.
-        let inverses: Vec<EF> = roots
-            .iter()
-            .map(|&[_, q]: &[EF; 2]| q.try_inverse().unwrap_or(EF::ZERO))
-            .collect();
-        t.send_exts(&inverses);
-    }
     Ok((
         InstanceProof {
             pow,
@@ -827,119 +861,6 @@ where
         .map(|(name, &v)| Claim::new(name, q.point.clone(), v))
         .collect();
     Ok(InstanceClaims {
-        lookups,
-        multiplicity: mult,
-        table,
-    })
-}
-
-/// The claims of a masked instance (M11), their values forms.
-#[derive(Clone, Debug)]
-pub struct MaskedClaims {
-    pub lookups: Vec<Vec<SClaim>>,
-    pub multiplicity: SClaim,
-    pub table: Vec<SClaim>,
-}
-
-/// `verify` on a masked proof (M11). The identity of the roots, with their
-/// denominators nonzero, is that the prover's inverse `u` of every denominator has
-/// `q · u = 1` and that `Σ_l p_l u_l = p_T u_T` over the sites' roots and the table's,
-/// relations of the book.
-pub fn verify_masked<T>(
-    shape: &InstanceShape<F>,
-    zk: &mut Masks<'_>,
-    t: &mut T,
-) -> Result<MaskedClaims>
-where
-    T: Transcript<F, EF>,
-{
-    let stacks = shape.stacks();
-    let sites = shape.lookups.len();
-    bind_shape(shape, t);
-    if let bits @ 1.. = shape.pow_bits() {
-        let w = zk.pow().map_err(LogupError::Rejected)?;
-        if zk.is_counting() {
-            t.observe(w);
-            let _ = t.sample_bits(bits);
-        } else if !t.check_witness(bits, w) {
-            return Err(LogupError::Rejected(format!(
-                "the grinding witness of {bits} bits does not hold"
-            )));
-        }
-    }
-    let (alpha, beta): (EF, EF) = sample_challenges(t);
-    let root_claims = |fs: &FractionShape, r: &[Sym]| {
-        let (pn, qn) = fs.names(fs.depth());
-        [
-            SClaim::new(&pn, vec![], r[0].clone()),
-            SClaim::new(&qn, vec![], r[1].clone()),
-        ]
-    };
-    let mut roots: Vec<Vec<Sym>> = Vec::with_capacity(stacks.len() + 1);
-    let mut lookups = vec![Vec::new(); sites];
-    for (k, stack) in stacks.iter().enumerate() {
-        let fs = shape.stack_shape(k, stack);
-        let root = zk.read(t, 2).map_err(LogupError::Rejected)?;
-        let [p, q] = fraction::verify_masked(&fs, &root_claims(&fs, &root), zk, t)?;
-        roots.push(root);
-        let (mut p_sum, mut q_sum, mut covered) = (EF::ZERO, Sym::default(), EF::ZERO);
-        for m in &stack.sites {
-            let l = &shape.lookups[m.site];
-            let v = zk.read(t, l.columns.len()).map_err(LogupError::Rejected)?;
-            let (eq, point) = m.split::<F, EF>(&q.point);
-            let scales: Vec<F> = l.columns.iter().map(|&(_, c)| c).collect();
-            let s = sym::combine(
-                coefficients(&scales, beta)
-                    .into_iter()
-                    .zip(&v)
-                    .map(|(c, v)| (v, c)),
-            );
-            p_sum += eq * l.layout.mask_eval::<EF>(&point);
-            q_sum = q_sum + (Sym::constant(alpha) - s).scale(eq);
-            covered += eq;
-            lookups[m.site] = l
-                .columns
-                .iter()
-                .zip(v)
-                .map(|((name, _), v)| SClaim::new(name, point.clone(), v))
-                .collect();
-        }
-        zk.book.equal(&p.value, &Sym::constant(p_sum));
-        zk.book.equal(&q.value, &(q_sum + (EF::ONE - covered)));
-    }
-    let fs = shape.fraction_shape();
-    let root = zk.read(t, 2).map_err(LogupError::Rejected)?;
-    let [mult, q] = fraction::verify_masked(&fs, &root_claims(&fs, &root), zk, t)?;
-    roots.push(root);
-    let v = zk
-        .read(t, shape.table.width() - 1)
-        .map_err(LogupError::Rejected)?;
-    let coeffs = coefficients(&vec![F::ONE; shape.table.width()], beta);
-    let row = sym::combine(coeffs[1..].iter().zip(&v).map(|(&c, v)| (v, c)))
-        + shape.table.index_eval(&q.point);
-    zk.book.equal(&q.value, &(Sym::constant(alpha) - row));
-    let inverses = zk.read(t, roots.len()).map_err(LogupError::Rejected)?;
-    let one = Sym::constant(EF::ONE);
-    for (r, u) in roots.iter().zip(&inverses) {
-        zk.book.equal_products(&one, &[(EF::ONE, &r[1], u)]);
-    }
-    let (table, sites_roots) = roots.split_last().expect("the table's root");
-    let u_table = inverses.last().expect("the table's inverse");
-    let mut products: Vec<(EF, &Sym, &Sym)> = sites_roots
-        .iter()
-        .zip(&inverses)
-        .map(|(r, u)| (EF::ONE, &r[0], u))
-        .collect();
-    products.push((EF::NEG_ONE, &table[0], u_table));
-    zk.book.equal_products(&Sym::default(), &products);
-    let table = shape
-        .table
-        .column_names()
-        .iter()
-        .zip(v)
-        .map(|(name, v)| SClaim::new(name, q.point.clone(), v))
-        .collect();
-    Ok(MaskedClaims {
         lookups,
         multiplicity: mult,
         table,

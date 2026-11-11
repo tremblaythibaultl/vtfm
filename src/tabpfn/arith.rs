@@ -12,11 +12,12 @@
 use p3_field::{Field, PrimeCharacteristicRing};
 
 use super::setup::{
-    S_MAX, VARIANCE_BITS, clip_table, exp_table, gelu_table, lnpow_table, lnrem_table,
+    EXP_WIDE, EXP_WIDE_MAX, S_MAX, VARIANCE_BITS, clip_table, exp_table, exp_wide_table,
+    gelu_table, lnpow_table, lnrem_table,
 };
 use super::{Result, TabpfnError};
 use crate::gkr::graph::{pow2, term, term_masked};
-use crate::gkr::{Builder, CommitPolicy, Id};
+use crate::gkr::{Builder, CommitPolicy, Id, WideExp};
 use crate::model::Params;
 use crate::poly::{F, Layout};
 use crate::sumcheck::matmul::Operand;
@@ -79,6 +80,25 @@ pub(super) struct Arith<'a> {
     pub b: Builder,
     /// The shift of the exponential's index, `params.tables.exp_body.shift`.
     exp_shift: u32,
+    /// The wide tables of the exponential, when the policy has them.
+    wide_exp: Option<WideExp>,
+}
+
+/// The bits of the wide table in which a softmax of `pairs` real pairs on scores of
+/// `score_bits` bits looks its exponential up, if the policy makes the site wide: the
+/// bits of its indices `h < 2^(score_bits − shift)`, under the shift `shift` of the
+/// exponential's index (`params.tables.exp_body.shift`), at least those of a table
+/// which holds the exponentials and one zero.
+pub(super) fn wide_site(
+    wide_exp: Option<WideExp>,
+    score_bits: u32,
+    shift: u32,
+    pairs: usize,
+) -> Option<u32> {
+    let bits = score_bits.saturating_sub(shift).max(EXP_BITS + 1);
+    wide_exp
+        .is_some_and(|w| bits <= EXP_WIDE_MAX && w.holds(bits, pairs))
+        .then_some(bits)
 }
 
 impl<'a> Arith<'a> {
@@ -132,9 +152,12 @@ impl<'a> Arith<'a> {
         // The widths, declared under hidden weights (M10a), must bound every rescale
         // below the field, its quotient as far as the proven clamp reaches.
         super::hidden::bounds(params)?;
+        let wide_exp = policy.wide_exp;
         let mut b = Builder::new(policy, limb_bits);
         b.scope("proof: tables", "tables");
-        if exp {
+        // Under wide tables, the table of the exponentials is registered by the
+        // first site which is not wide (`softmax`), since a graph may have none.
+        if exp && wide_exp.is_none() {
             b.committed_table(exp_table(params)?)?;
         }
         if gelu {
@@ -147,6 +170,7 @@ impl<'a> Arith<'a> {
             params,
             b,
             exp_shift,
+            wide_exp,
         })
     }
 
@@ -311,8 +335,17 @@ impl<'a> Arith<'a> {
     }
 
     /// The softmax of v2 on `scores` over the axis `key`, rows `rows`: the committed
-    /// maximum and its product tree, the exponential remainder of the table's shift, the select of the pairs beyond the table, the lookup of
-    /// `(ι, e, σ)` and the row sums. Returns the exponentials and their sums.
+    /// maximum and its product tree, the exponential remainder of the table's shift
+    /// `s`, the select of the pairs beyond the table, the lookup of `(ι, e, σ)` and
+    /// the row sums. Returns the exponentials and their sums.
+    ///
+    /// At a wide site (`CommitPolicy::wide_exp`, `wide_site`) the select `σ`, its
+    /// product with the index and the range check of the pairs beyond the table are
+    /// replaced by one lookup of `(h, e)` in a table of the exponential over every
+    /// index of the site, 0 from `2^16` on. A pair then commits `ρ` and `e` and makes
+    /// two lookups, where the select commits `ρ`, `σ`, `e` and one or two limbs and
+    /// makes three or four. The relation proven is the same: `d = 2^s h + ρ ≥ 0` with
+    /// `ρ` in `[0, 2^s)`, and `e = T[min(h, 2^16)]`.
     pub fn softmax(
         &mut self,
         site: &str,
@@ -341,6 +374,31 @@ impl<'a> Arith<'a> {
             &[(diff, inv), (rho, -inv)],
             "activation",
         )?;
+        // Under a wide table, which holds every index of the site, one lookup of
+        // `(h, e)` gives the exponential, 0 from `2^16` on, and `h ≥ 0`.
+        let pairs: usize = pair.real_sizes().iter().product();
+        if let Some(bits) = wide_site(self.wide_exp, score_bits, self.exp_shift, pairs) {
+            let table = format!("{EXP_WIDE}{bits}");
+            if self.b.table_named(&table).is_none() {
+                self.b.table(exp_wide_table(self.params, bits)?)?;
+            }
+            let e = self.b.advice(&format!("{site}.e"), &pair)?;
+            self.b
+                .lookup(&format!("{site}.exp"), &table, &[(h, F::ONE), (e, F::ONE)])?;
+            let leaves = self.b.linear(
+                &format!("{site}.leaves"),
+                &pair,
+                vec![term(diff, F::ONE)],
+                vec![(F::NEG_ONE, vec![key.to_string()]), (F::ONE, vec![])],
+                "activation",
+            )?;
+            self.b.product_zero(&format!("{site}.max"), leaves, key)?;
+            let sum = self.b.sum(&format!("{site}.sum"), e, key, "activation")?;
+            return Ok((e, sum));
+        }
+        if self.wide_exp.is_some() {
+            self.b.committed_table(exp_table(self.params)?)?;
+        }
         let sigma = self.b.advice(&format!("{site}.beyond"), &pair)?;
         let sh = self
             .b

@@ -2,9 +2,8 @@
 //! declared widths, the tables the verifier recomputes, the views proof under the
 //! hidden layout of `com_W`, and the bounds re-derived from the widths. The fast
 //! tests run on the toy model of M4 and on the metadata of the export; the query and
-//! the chunk at N = 128 against a published digest and its setup proofs, under the
-//! hiding commitment, are `#[ignore]` and run with
-//! `cargo test --release --test hidden -- --ignored`.
+//! the chunk at N = 128 against a published digest and its setup proofs, under WHIR,
+//! are `#[ignore]` and run with `cargo test --release --test hidden -- --ignored`.
 
 use std::path::Path;
 
@@ -13,7 +12,7 @@ use zktfm::gkr::GkrError;
 use zktfm::gkr::toy::{Toy, ToyDims};
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{Params, Run};
-use zktfm::pcs::{Pcs, TrivialPcs, WhirParams, ZkWhirPcs};
+use zktfm::pcs::{Pcs, TrivialPcs, WhirParams, WhirPcs};
 use zktfm::poly::{EF, F};
 use zktfm::sumcheck::new_transcript;
 use zktfm::tabpfn::chunk::{Chunk, Cut};
@@ -70,21 +69,21 @@ where
 }
 
 /// The setup of the toy's hidden weights is accepted, under the trivial commitment
-/// and the hiding WHIR, by a verifier without the weights; a verifier of the public
+/// and WHIR, by a verifier without the weights; a verifier of the public
 /// statement refuses it, and so does a verifier of other declared widths.
 #[test]
 fn hidden_setup_is_accepted() {
     let params = toy_params();
     published(&TrivialPcs, &params).unwrap();
-    // The hiding WHIR at a lower target and grinding, so that the setup proofs are
-    // cheap in a debug build; acceptance does not depend on them. The setup at the
-    // default parameters is `hidden_query_and_chunk`'s, with `--ignored`.
+    // WHIR at a lower target and grinding, so that the setup proofs are cheap in a
+    // debug build; acceptance does not depend on them. The setup at the default
+    // parameters is `hidden_query_and_chunk`'s, with `--ignored`.
     let light = WhirParams {
         security_level: 40,
         pow_bits: 4,
         ..WhirParams::default()
     };
-    published(&ZkWhirPcs::new(light, [3; 32]), &params).unwrap();
+    published(&WhirPcs::new(light), &params).unwrap();
     // The digest binds the widths: one more bit declared is another statement.
     let pcs = TrivialPcs;
     let com_w = commit_params(&pcs, &params).unwrap();
@@ -128,8 +127,7 @@ fn a_parameter_outside_its_width_is_rejected() {
     let groups = zktfm::tabpfn::setup::com_w_committed(&wide, &com_w.commitments()).unwrap();
     let result = hidden::verify_widths(&pcs, &wide, &groups[0], &com_w.digest(), &proof);
     assert!(
-        matches!(&result, Err(TabpfnError::Statement(m))
-            if m.contains("lookup srange") || Pcs::<F, EF>::masked(&pcs)),
+        matches!(&result, Err(TabpfnError::Statement(m)) if m.contains("lookup srange")),
         "{result:?}"
     );
     // The honest setup's proof does not verify against the forged commitment.
@@ -166,8 +164,8 @@ fn other_tables_are_refused() {
         matches!(&result, Err(TabpfnError::Statement(m)) if m.contains("the tables")),
         "{result:?}"
     );
-    // The same under the hiding WHIR, whose tables are committed under its public key.
-    let pcs = ZkWhirPcs::new(Default::default(), [4; 32]);
+    // The same under WHIR.
+    let pcs = WhirPcs::default();
     let com_w = commit_params(&pcs, &changed).unwrap();
     assert_ne!(
         com_w.commitments()[1],
@@ -224,7 +222,7 @@ fn bounds_from_the_declared_widths() {
     assert!(QueryGraph::build(&too_wide, dims, s.policy.clone(), s.limb_bits, s.grouping).is_err());
 }
 
-/// The acceptance of M10a: with hidden weights under the hiding WHIR, the setup of
+/// The acceptance of M10a, under WHIR: with hidden weights, the setup of
 /// the export is published (the digest, the views proof and the setup proof of the
 /// widths) and accepted by a verifier without the weights; against it, a query of
 /// cmc at N = 128 and block 3 of its phase A cut by blocks verify, and a changed value
@@ -237,7 +235,7 @@ fn hidden_query_and_chunk() {
     };
     let params = declare(&params, 0);
     let verifier_params = without_weights(&params);
-    let pcs = ZkWhirPcs::new(Default::default(), [9; 32]);
+    let pcs = WhirPcs::default();
     let settings = Settings::default();
     let start = std::time::Instant::now();
     let com_w = commit_params(&pcs, &params).unwrap();
@@ -286,7 +284,7 @@ fn hidden_query_and_chunk() {
         com_kv: com_kv.commitment().clone(),
         com_kv_digest: com_kv.digest(),
     };
-    let verdict = |p: &zktfm::gkr::ProofOf<ZkWhirPcs>| {
+    let verdict = |p: &zktfm::gkr::ProofOf<WhirPcs>| {
         tabpfn::verify(
             &pcs,
             &verifier_params,
@@ -304,19 +302,11 @@ fn hidden_query_and_chunk() {
         proof.size(&pcs).total()
     );
     let mut bad = proof.clone();
-    if pcs.masked() {
-        bad.zk.as_mut().unwrap().finish.messages[0] += EF::ONE;
-        assert!(matches!(
-            verdict(&bad),
-            Err(TabpfnError::Gkr(GkrError::Rejected(_)))
-        ));
-    } else {
-        bad.openings[0].0[0].values[0] += EF::ONE;
-        assert!(matches!(
-            verdict(&bad),
-            Err(TabpfnError::Gkr(GkrError::Pcs(_)))
-        ));
-    }
+    bad.openings[0].0[0].values[0] += EF::ONE;
+    assert!(matches!(
+        verdict(&bad),
+        Err(TabpfnError::Gkr(GkrError::Pcs(_)))
+    ));
 
     // Block 3 of phase A.
     let com_x = commit_inputs(&pcs, &run).unwrap();
@@ -348,10 +338,7 @@ fn hidden_query_and_chunk() {
         p.size(&pcs).total()
     );
     let mut bad = p.clone();
-    match bad.zk.as_mut() {
-        Some(z) => z.finish.messages[0] += EF::ONE,
-        None => bad.openings[0].0[0].values[0] += EF::ONE,
-    }
+    bad.openings[0].0[0].values[0] += EF::ONE;
     assert!(
         statement
             .verify_chunk(&pcs, &verifier_params, &settings, chunk, &bad)
@@ -494,8 +481,7 @@ fn embedding_beyond_its_clamp() {
         assert!(bounds(&hidden_w).unwrap().restore_embed);
         let refused = verdict(&hidden_w, &model, &run_m);
         assert!(
-            matches!(&refused, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
-                if m.contains("srange20") || Pcs::<F, EF>::masked(&pcs)),
+            matches!(&refused, Err(TabpfnError::Gkr(GkrError::Rejected(m))) if m.contains("srange20")),
             "{refused:?}"
         );
         return;

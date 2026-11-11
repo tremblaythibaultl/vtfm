@@ -12,23 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{EF, F, Tensor, eq_eval, eq_table};
-use crate::zk::{Masks, SClaim, sym};
+use crate::poly::{Tensor, eq_eval, eq_table};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BatchProof<F, EF> {
     rounds: SumcheckData<F, EF>,
     value: EF,
-}
-
-impl<F: Default, EF: Field> BatchProof<F, EF> {
-    /// The batch of no claim, for an opening at one point (M11).
-    pub fn none() -> Self {
-        Self {
-            rounds: SumcheckData::default(),
-            value: EF::ZERO,
-        }
-    }
 }
 
 impl<F, EF> BatchProof<F, EF> {
@@ -99,17 +88,53 @@ fn weights<F: Field, EF: ExtensionField<F>>(
         return weights;
     }
     let mut w = EF::zero_vec(1 << n);
-    for ((c, &l), &k) in claims.iter().zip(lambdas).zip(&prefixes) {
-        let slice = c.point[..k]
-            .iter()
-            .fold(0usize, |acc, &b| (acc << 1) | usize::from(b == EF::ONE));
-        let len = 1usize << (n - k);
-        let eq = eq_table(&c.point[k..]);
-        w[slice * len..(slice + 1) * len]
-            .par_iter_mut()
-            .zip(eq.par_iter())
-            .for_each(|(x, &e)| *x += l * e);
+    // The slice of every claim, `(start, length, claim)`. Aligned slices are nested
+    // or disjoint, so that, the widest first at each start, they fall into runs of
+    // slices within one widest slice; the runs are disjoint and filled side by side.
+    let mut spans: Vec<(usize, usize, usize)> = claims
+        .iter()
+        .zip(&prefixes)
+        .enumerate()
+        .map(|(j, (c, &k))| {
+            let slice = c.point[..k]
+                .iter()
+                .fold(0usize, |acc, &b| (acc << 1) | usize::from(b == EF::ONE));
+            let len = 1usize << (n - k);
+            (slice * len, len, j)
+        })
+        .collect();
+    spans.sort_by_key(|&(start, len, j)| (start, std::cmp::Reverse(len), j));
+    let mut runs: Vec<(&mut [EF], usize, Vec<usize>)> = Vec::new();
+    let (mut rest, mut at) = (&mut w[..], 0usize);
+    let mut i = 0;
+    while i < spans.len() {
+        let (start, len, _) = spans[i];
+        let mut members = Vec::new();
+        while i < spans.len() && spans[i].0 < start + len {
+            members.push(i);
+            i += 1;
+        }
+        let (_, tail) = rest.split_at_mut(start - at);
+        let (run, tail) = tail.split_at_mut(len);
+        runs.push((run, start, members));
+        (rest, at) = (tail, start + len);
     }
+    runs.into_par_iter().for_each(|(run, origin, members)| {
+        for m in members {
+            let (start, len, j) = spans[m];
+            let (l, k) = (lambdas[j], prefixes[j]);
+            let eq = eq_table(&claims[j].point[k..]);
+            let out = &mut run[start - origin..start - origin + len];
+            if len >= 1 << 14 {
+                out.par_iter_mut()
+                    .zip(eq.par_iter())
+                    .with_min_len(1 << 12)
+                    .for_each(|(x, &e)| *x += l * e);
+            } else {
+                out.iter_mut().zip(&eq).for_each(|(x, &e)| *x += l * e);
+            }
+        }
+    });
     Table::ext(w)
 }
 
@@ -127,8 +152,8 @@ where
     check(name, tensor.num_variables(), claims)?;
     let lambdas = sample_lambdas(claims, t);
     let weights = weights::<F, EF>(tensor.num_variables(), claims, &lambdas);
-    let (rounds, r, (value, _)) = engine::sumcheck(Table::lift(tensor.evals()), weights, t);
-    t.carry_exts(&[value]);
+    let poly = engine::product(Table::lift(tensor.evals()), weights);
+    let (rounds, r, (value, _)) = engine::prove_rounds(poly, t);
     Ok((BatchProof { rounds, value }, Claim::new(name, r, value)))
 }
 
@@ -159,43 +184,6 @@ where
         ));
     }
     Ok(Claim::new(name, r, proof.value))
-}
-
-/// `verify` on a masked proof (M11).
-pub fn verify_masked<T>(
-    num_variables: usize,
-    name: &str,
-    claims: &[SClaim],
-    zk: &mut Masks<'_>,
-    t: &mut T,
-) -> Result<SClaim>
-where
-    T: Transcript<F, EF>,
-{
-    if claims.is_empty() {
-        return Err(SumcheckError::Shape("no claim to batch".into()));
-    }
-    for c in claims {
-        if c.tensor != name || c.point.len() != num_variables {
-            return Err(SumcheckError::Claim(format!(
-                "a claim on {} of {} coordinates batched into {name} of {num_variables} variables",
-                c.tensor,
-                c.point.len()
-            )));
-        }
-        crate::zk::observe_claim(t, c);
-    }
-    let lambdas = t.sample_exts(claims.len());
-    let sum = sym::combine(claims.iter().zip(&lambdas).map(|(c, &l)| (&c.value, l)));
-    let (r, final_sum) = engine::verify_masked_rounds(zk, num_variables, sum, t)?;
-    let value = zk.read(t, 1).map_err(SumcheckError::Rejected)?.remove(0);
-    let weight: EF = claims
-        .iter()
-        .zip(&lambdas)
-        .map(|(c, &l)| l * eq_eval(&c.point, &r))
-        .sum();
-    zk.book.equal(&final_sum, &value.scale(weight));
-    Ok(SClaim::new(name, r, value))
 }
 
 #[cfg(test)]

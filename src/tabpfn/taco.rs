@@ -19,9 +19,8 @@
 //! of each shard, refitted, its training features and targets, and the query rows
 //! under the statistics of `com_Sq`.
 //!
-//! TACO has neither hidden weights nor zero-knowledge (Decision 11 of `taco.md`): the
-//! setup, the prover and the verifier of its queries refuse a masked commitment, and
-//! `Params::hidden`.
+//! TACO has no hidden weights (Decision 11 of `taco.md`): the setup, the prover and
+//! the verifier of its queries refuse `Params::hidden`.
 
 use p3_symmetric::CryptographicHasher;
 
@@ -41,15 +40,8 @@ fn statement(message: String) -> TabpfnError {
     TabpfnError::Statement(message)
 }
 
-/// TACO's proofs are neither masked nor under hidden weights (Decision 11 of
-/// `taco.md`).
-fn plain<P: Pcs<F, EF>>(pcs: &P, params: &Params) -> Result<()> {
-    if pcs.masked() || pcs.name() == "whir-zk" {
-        return Err(statement(format!(
-            "TACO has no zero-knowledge, and {} hides or masks",
-            pcs.describe()
-        )));
-    }
+/// TACO's proofs are not under hidden weights (Decision 11 of `taco.md`).
+fn plain(params: &Params) -> Result<()> {
     if params.hidden.is_some() {
         return Err(statement("TACO has no hidden weights".into()));
     }
@@ -105,8 +97,8 @@ pub fn commit_checkpoint<P: Pcs<F, EF>>(
     params: &TacoParams,
     rate: &Defaults,
 ) -> Result<Checkpoint<P>> {
-    plain(pcs, &params.g)?;
-    plain(pcs, &params.f)?;
+    plain(&params.g)?;
+    plain(&params.f)?;
     let (tg, tf) = (part(&params.g, "g")?, part(&params.f, "f")?);
     if (&tg.checkpoint, &tg.checkpoint_sha256) != (&tf.checkpoint, &tf.checkpoint_sha256) {
         return Err(statement("the parts are of two checkpoints".into()));
@@ -387,7 +379,7 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    plain(pcs, f)?;
+    plain(f)?;
     part(f, "f")?;
     if com_sq.is_some() {
         prep::check_queries(f, run, &Stats::of_run(run)?)?;
@@ -415,7 +407,7 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    plain(pcs, f)?;
+    plain(f)?;
     checkpoint.check_com_wf(f, &trusted.com_w)?;
     match stats {
         Some(stats) => super::verify_raw_rows(pcs, f, trusted, stats, queries, settings, proof, t),

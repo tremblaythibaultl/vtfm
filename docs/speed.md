@@ -10,6 +10,9 @@ the same range checks and the same cut by blocks. They are four:
 3. the 12 block chunks of phase A proven by as many processes, and verified together;
 4. BLAKE2s-256 in place of Keccak-256, the one hash of the crate since.
 
+Section 5, written after the four, takes the prover's passes outside the sumchecks
+and the rates of WHIR's rounds; it does change one parameter of WHIR.
+
 The before is the crate at `4e48868`, re-measured here on the same nodes; no number
 below is compared with the older code of `m8.md`. A query is row 0 of
 PhishingWebsites at N = 1024 (F = 30) at 16 threads, a chunk is block 3 of its cut by
@@ -54,8 +57,10 @@ verified. "Prover" is the binary's prover time, without the setup; "peak" is GNU
 time's maximum resident set; "sys" is GNU time's system time, summed over the
 threads. The tables give the median and, in brackets, the range of the runs.
 
-`examples/fingerprint.txt` is made on one thread: its 16 lines on the laptop with
-`--features test-hooks`, and the first 10 on a node. It changed with item 4.
+`examples/fingerprint.txt` is made on one thread. For this note it had 16 lines, made
+on the laptop with `--features test-hooks`, the first 10 on a node too; the last 6,
+of the hiding WHIR and of the masked proofs, and the feature were removed with that
+code after commit `43091b9`. It changed with item 4.
 
 ## 1. The hash
 
@@ -359,6 +364,174 @@ which lose less than 2^-29 of a bit together, far above the 100 bits of a term. 
 personalisations make the leaf, the node and the plain hash three functions, so that
 neither a leaf nor a node is ever a message of another use. The grinding of LogUp
 draws its bits from the same transcript and keeps its bits too.
+
+## 5. The prover's passes and the rates of WHIR's rounds
+
+An audit of the prover's time by component (`ZKTFM_PROFILE`, `scripts/prof`) found
+four passes outside the sumchecks which ran on one thread or copied their input, and
+one parameter of WHIR. The before is the crate at `e57e53a`. The measurements are on
+one Rorqual node (EPYC 9654), the runs of a table alternated in one job, with the
+binding of Section 2: jobs 26343251 and 26344427, whose outputs are in `~/zktfm-audit`
+and `~/zktfm-audit2` on the cluster.
+
+*The passes* (`43091b9`). They change no message of a proof: the digests of
+`examples/fingerprint.txt` are reproduced.
+
+- The multiplicities of a lookup instance were counted in atomic counters shared by
+  all threads, which contend on the tables of 2 and 4 rows. They are now counted in
+  one histogram per task and merged (`logup::instance::multiplicities`);
+- the values of the boxes of a stack were computed one after the other, each on a
+  copy of its slice. They are computed in parallel on the stack (`pcs::whir`);
+- the weights of the sumcheck which batches the claims of a stack were filled claim
+  by claim. They are filled in parallel over disjoint runs of nested boxes
+  (`sumcheck::batch::weights`);
+- the first round of a layer of a fraction tree copied the layer into four tables of
+  its halves. It reads the layer in place (`sumcheck::rounds`), and the leaves of the
+  sites of a stack are written and evaluated in parallel.
+
+**Table 11: the passes, PhishingWebsites at N = 1024, the default settings. A query
+is the median of three runs, block 3 two runs. The proofs are the same bytes.**
+
+| Proof | Measure | `e57e53a` | `43091b9` |
+|---|---|---|---|
+| query, 16 threads | prover (s) | 4.13 (4.11 to 4.13) | 2.86 (2.84 to 2.89) |
+| block 3, 32 threads | prover (s) | 62.8, 63.6 | 48.9, 49.2 |
+| | multiplicities (s) | 9.74 | 3.36 |
+| | box values (s) | 3.75 | 0.43 |
+| | batching sumchecks (s) | 9.18 | 6.68 |
+| | range and lookup trees (s) | 22.9 | 15.0 |
+| | wall-clock (s) | 89 to 90 | 69 |
+
+*The rates.* `p3-whir` grows `log2` of the inverse rate by `folding − 1` per round,
+i.e. by 3 here, so that the domain of each round is half the one before, and the
+rounds of an opening together encode and hash about as much as the commitment did.
+`WhirParams::rate_step` sets the growth. At 2, the
+default since this section, the domain is divided by 4 per round, the later rounds
+take more queries each on smaller trees, and every error term keeps its 100 bits.
+`WhirParams::describe` states the step, so that the statements bind it and every
+digest under WHIR moves (`examples/fingerprint.txt`).
+
+**Table 12: the step of the rates, the same runs under `--limb-bits 22 --policy
+reduced` for block 3 (job 26344427). The bound is the union of the terms of one
+opening of a stack of 2^24 as `p3-whir` composes it (`security_at_sizes`).**
+
+| Step | Query, prover (s) | Query, proof (B) | Block 3, prover (s) | Block 3, WHIR openings (s) | Block 3, proof (MB) | Bound at 2^24 (bits) |
+|---|---|---|---|---|---|---|
+| 3 | 2.86 (2.84 to 2.89) | 2,084,846 | 38.3 | 6.24 | 15.65 | 97.58 |
+| 2 | 2.60 (2.58 to 2.61) | 2,023,374 | 36.1 | 3.75 | 14.78 | 97.59 |
+| 1 | 2.52 (2.49 to 2.54) | 2,010,838 | 34.5 | 3.08 | 14.57 | 97.67 |
+
+We observe that step 2 takes 9% off a query and 6% off a chunk, for proofs 3 to 6%
+smaller. The verifier of a query does not move, at 0.19 to 0.21 s. Step 1 gains
+about half as much again and is one field of `WhirParams` away; we keep step 2. The composed bound of an
+opening is unchanged at the largest stack, 2^24, and lower by at most 0.2 bits on
+smaller stacks (98.1 against 98.2 bits at 2^22, 98.2 against 98.4 at 2^20). The
+union bound of a whole proof (`security_budget`) is of 96.0 bits for a query, as
+before, of 91.6 to 92.0 bits for a block chunk against 91.9 to 92.3, and of 88.3 bits
+for the whole one-time phase against 88.5.
+
+The hiding WHIR and the masked proofs left the code between the two changes
+(`1ae1beb`): the project no longer needs zero-knowledge, and the randomness `p3-whir`
+adds to a hiding encoding does not fit the smaller domains of step 2 on the stacks of
+2^13 and 2^14, which step 3 allowed.
+
+## 6. The exponential of the softmax in one wide table
+
+`--policy <base>+wide<w>`, e.g. `reduced+wide26` (`CommitPolicy::wide_exp`), the
+default of the one-time phase since Section 7. Past N = 1024 the one-time phase is the softmax of the
+item attention, whose pairs grow as N² (59% of block 3 at N = 2048 under limbs of 22
+bits). A pair proves `e = T[min(h, 2^16)]` for `d = 2^7 h + ρ ≥ 0`. The graph of
+`tabpfn.md` commits `ρ`, the select `σ` of the pairs beyond the table and `e`, looks
+`(ι, e, σ)` up in the table of the exponentials, and range-checks `σ · (h − 2^16)`,
+in two limbs when the indices of the site pass the limb. A wide site instead looks
+`(h, e)` up in a table of the exponential over every index of the site, `T[j]` below
+`2^16` and 0 from there on. The lookup shows `h` in `[0, 2^b)` and `e` at once, so
+that the select, its product with the index and the range check leave: a pair commits
+`ρ` and `e` and makes two lookups, where it committed three to five values and made
+three or four. The relation is the same, and so are the logits and `com_KV`.
+
+The table of a site has the bits of its indices, 19 to 26 for the item attention of
+the checkpoint, and is public: the verifier evaluates its column, of 2^26 entries at
+most. A table larger than its lookups costs more than the select it replaces, so a
+site is wide when its pairs are at least a quarter of the rows of its table
+(`WideExp::holds`), which the sizes of the statement decide. A query has no such
+site up to N = 2048 and keeps its graph.
+
+**Table 13: a block chunk of PhishingWebsites under `--limb-bits 22` and `--policy
+reduced`, with and without `+wide26`, at 32 threads (jobs 26402446 and 26405917;
+block 8 has the widest indices, 26 bits). Prover (s) / peak (GB) / proof (MB).**
+
+| N | Block | The select | Wide |
+|---|---|---|---|
+| 1024 | 3 | 35.2 / 54.2 / 14.77 | 28.5 / 46.1 / 12.81 |
+| 1024 | 8 | 41.1 / 66.4 / 18.56 | 30.8 / 54.9 / 14.29 |
+| 2048 | 3 | 98.2 / 152.8 / 36.56 | 73.8 / 119.6 / 29.28 |
+| 2048 | 8 | 116.8 / 201.8 / 51.63 | 77.1 / 124.7 / 30.55 |
+
+**Table 14: the one-time phase at N = 2048 as 12 processes of 32 threads on 6 nodes,
+the layout of `scripts/prof/par.sbatch`: the crate at `e57e53a` under its defaults
+(job 25751764) and this branch under `--limb-bits 22 --policy reduced+wide26` (job
+26405918). Both are accepted by `verify-offline` and give the same `com_KV`.**
+
+| Measure | `e57e53a` | Wide, limbs of 22, reduced quotients |
+|---|---|---|
+| wall-clock (s) | 284.6 | 119.4 |
+| prover of a chunk (s) | 201 to 211 | 73.4 to 76.5 |
+| peak of a chunk (GB) | up to 224 | 119 to 125 |
+| proofs (MB) | 618.5 | 328.5 |
+| verifier (s) | 7.78 | 5.92 |
+
+We observe that the quadratic term of a chunk, fitted on N = 512 to 2048, falls from
+about 15.7 s to about 10.4 s per `(N / 1024)²` at 32 threads, after the 39 s or so of
+`e57e53a`. At N = 1024 the same settings prove the 12 chunks in 357 s of prover
+summed and 77 s of wall-clock time on two nodes (job 26405919): a chunk is then of
+32 s of prover in a process of 50 to 76 s, and the pass of phase A, the advice and
+the completion of each process are what remain.
+
+## 7. The defaults of each phase
+
+The binary now has one default per phase, which the library keeps as
+`Settings::query` and `Settings::one_time`; `Settings::default`, limbs of 20 bits and
+every quotient committed, is unchanged, and so are the proofs under it.
+
+- `prove-online`: limbs of 18 bits. A query has few lookups beside the rows of its
+  range tables, of which limbs of 20 bits commit 5.1 · 10⁶ multiplicities against
+  2.0 · 10⁶ at 18;
+- `prove-offline` and `verify-offline`: limbs of 22 bits, the quotients reduced
+  through and the wide tables of Section 6, i.e. `--limb-bits 22 --policy
+  reduced+wide26`.
+
+`--limb-bits` and `--policy` set them as before, and a verifier must be given the
+settings of the prover: a proof under other settings is rejected.
+
+**Table 15: a query against the limbs, row 0 of PhishingWebsites at 16 threads, the
+prover in seconds, two runs each (job 26398983).**
+
+| N | 16 bits | 18 bits | 20 bits |
+|---|---|---|---|
+| 128 | 1.58, 1.60 | 1.53, 1.52 | 1.90, 1.91 |
+| 1024 | 2.52, 2.53 | 2.47, 2.52 | 2.55, 2.56 |
+| 2048 | 3.14, 3.06 | 3.13, 3.14 | 3.32, 3.32 |
+
+**Table 16: block 3 against the limbs under reduced quotients at 32 threads, the
+prover in seconds, one run each (jobs 26398799 and 26402446); the two rows under wide
+tables are of their first version, one table of 2^22 rows.**
+
+| N | 18 bits | 20 bits | 22 bits | 24 bits |
+|---|---|---|---|---|
+| 256 | 8.49 | 8.46 | 7.99 | 8.30 |
+| 512 | 18.62 | 18.87 | 16.16 | 16.29 |
+| 1024, wide | | 30.24 | 28.57 | |
+| 2048, wide | | 77.37 | 73.67 | |
+
+We observe that limbs of 18 bits take a fifth off a query at N = 128 and 2 to 6% at
+N = 1024 and 2048. The gain per query is a fixed cost, the rows of the tables, and
+the price grows with N, more limbs per pair of the item attention: a line through
+N = 128 and 2048 gives 1.4 s + 0.84 ms · N at 18 bits against 1.8 s + 0.74 ms · N at
+20, which cross near N = 3900 (an extrapolation; the exports stop at N = 2048). For
+the queries of larger training sets `--limb-bits 20` or `22` is then the better
+choice. The one-time phase is the other way: limbs of 22 bits win from N = 256 on a
+node, while on the laptop at N = 128 a chunk is faster under limbs of 20.
 
 ## Items 1 to 3 together
 

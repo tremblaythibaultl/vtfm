@@ -12,7 +12,6 @@ pub mod graph;
 pub mod proof;
 pub mod toy;
 pub mod witness;
-pub mod zk;
 
 use thiserror::Error;
 
@@ -22,7 +21,7 @@ use crate::poly::PolyError;
 use crate::sumcheck::SumcheckError;
 
 pub use cost::{Cost, CostSheet};
-pub use graph::{Builder, CommitPolicy, Constraint, Edge, Graph, Id, Kind, Node, Term};
+pub use graph::{Builder, CommitPolicy, Constraint, Edge, Graph, Id, Kind, Node, Term, WideExp};
 pub use proof::{
     Committed, Known, Proof, ProofOf, ProofSize, Public, Statement, Step, Values, prove,
     prove_batch, prove_with, statement, verify, verify_batch,

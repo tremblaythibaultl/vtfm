@@ -85,7 +85,9 @@ that the opening grows by 16 bytes per box and the verifier by 9 µs per box.
 
 The parameters are those of `WhirParams::default()` in `src/pcs/whir.rs`, in one
 place: 100 bits per error term, unique decoding, a starting rate of 1/2, folding by
-2^4, 16 bits of grinding and stacks of at most 2^24 entries. The statement and the
+2^4, 16 bits of grinding and stacks of at most 2^24 entries. Since `speed.md`,
+Section 5, `log2` of the inverse rate grows by 2 per round rather than by the 3 of
+`p3-whir`, under which this note was measured. The statement and the
 label of `com_W` bind them, through `Pcs::describe`. Unique decoding is the regime of
 no conjecture and of a single codeword per commitment. We chose it over the Johnson
 bound, which needs no conjecture either, and over the capacity regime, which does, for
@@ -113,7 +115,10 @@ in bits, at 16 bits of grinding and a rate of 1/2. Each term is of 100 bits at l
 | 2^24 | 97.6 | 1 | needs 20 bits of grinding | |
 | 2^31 | 95.1 | 1 | needs more grinding | |
 
-The bound does not move with the number of claims, from 1 to 10^5.
+The bound does not move with the number of claims, from 1 to 10^5. Under the rates of
+`speed.md`, Section 5, the column of unique decoding reads 100.3, 99.4, 98.7, 98.1,
+97.6 and 95.7 bits, and the Johnson bound is configured at 2^24 too, at 95.7 bits and
+2^4.3 candidates.
 
 *Soundness of a proof.* For Fiat-Shamir the figure which matters is round by round:
 the probability that one challenge, given what precedes it, lets a false claim

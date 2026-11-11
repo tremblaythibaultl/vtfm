@@ -86,11 +86,9 @@ fn mutated_derived(graph: &Graph, given: &Witness, name: &str, bound: u64) -> Re
     run_with(&TrivialPcs, graph, &bad, &bad).map(|_| ())
 }
 
-/// Refused at `relation`, or, when the trivial commitment is masked (M11), at the
-/// end of the proof.
+/// Refused at `relation`.
 fn rejected_at(result: &Result<(), GkrError>, relation: &str) -> bool {
-    matches!(result, Err(GkrError::Rejected(m)) if m.starts_with(relation)
-        || Pcs::<F, EF>::masked(&TrivialPcs))
+    matches!(result, Err(GkrError::Rejected(m)) if m.starts_with(relation))
 }
 
 /// The small toy under the default policy, its output that of the model and of the
@@ -266,17 +264,14 @@ struct NoPaddingCheck;
 
 impl Pcs<F, EF> for NoPaddingCheck {
     type Commitment = Vec<Digest>;
-    type ProverData = Option<Vec<Vec<F>>>;
+    type ProverData = ();
     type Opening = Vec<Vec<F>>;
 
     fn name(&self) -> &'static str {
         "trivial without the padding"
     }
 
-    fn commit(
-        &self,
-        members: &[(&Tensor<F>, bool)],
-    ) -> zktfm::pcs::Result<(Vec<Digest>, Option<Vec<Vec<F>>>)> {
+    fn commit(&self, members: &[(&Tensor<F>, bool)]) -> zktfm::pcs::Result<(Vec<Digest>, ())> {
         Pcs::<F, EF>::commit(&TrivialPcs, members)
     }
 
@@ -286,7 +281,7 @@ impl Pcs<F, EF> for NoPaddingCheck {
 
     fn open<T: Transcript<F, EF>>(
         &self,
-        data: &Option<Vec<Vec<F>>>,
+        data: &(),
         members: &[Member],
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
@@ -352,8 +347,7 @@ fn padded_advice_is_rejected() {
     run_with(&NoPaddingCheck, &graph, &bad, &bad).unwrap();
     let result = run_with(&TrivialPcs, &graph, &bad, &bad);
     assert!(
-        matches!(&result, Err(GkrError::Pcs(e)) if e.to_string().contains("padded position"))
-            || (Pcs::<F, EF>::masked(&TrivialPcs) && matches!(&result, Err(GkrError::Rejected(_)))),
+        matches!(&result, Err(GkrError::Pcs(e)) if e.to_string().contains("padded position")),
         "{result:?}"
     );
     // WHIR commits the real positions only: the padded values are not committed, so
