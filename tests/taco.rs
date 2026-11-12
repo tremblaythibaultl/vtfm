@@ -621,7 +621,6 @@ fn synthetic(taco: bool) -> Params {
         gelu: vec![0; 1 << 20],
         layers,
         clamp_bits,
-        hidden: None,
         taco: taco.then(|| TacoPart {
             part: "f".into(),
             checkpoint: "synthetic".into(),
@@ -1323,77 +1322,5 @@ fn stats_weights_and_cache_are_bound() {
     assert!(
         matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: cache")),
         "{result:?}"
-    );
-}
-
-/// TACO has no hidden weights (Decision 11 of `taco.md`): the command line refuses
-/// `--hidden` for TACO before it loads anything, `prove-offline` and `verify-offline`
-/// of the one-time phase (T3) as well, and the setup and the prover of `tabpfn::taco`
-/// refuse hidden weights.
-#[test]
-fn hidden_is_refused() {
-    let refused = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_zktfm"))
-            .args(args)
-            .output()
-            .unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success() && err.contains("Decision 11"),
-            "{args:?}: {err}"
-        );
-    };
-    let run = ["--run", SMALL_CASE];
-    refused(&[&["prove-online", "--taco", "--hidden"], &run[..]].concat());
-    refused(
-        &[
-            &["prove-online", "--taco", "--pcs", "trivial", "--hidden"],
-            &run[..],
-        ]
-        .concat(),
-    );
-    refused(&[&["prove-online", "--taco", "--raw", "--hidden"], &run[..]].concat());
-    refused(&["commit-params", "--taco", "--hidden"]);
-    // The one-time phase (T3).
-    refused(&[&["prove-offline", "--taco", "--hidden"], &run[..]].concat());
-    let proofs = ["--proofs", "."];
-    refused(
-        &[
-            &["verify-offline", "--taco", "--hidden"],
-            &run[..],
-            &proofs[..],
-        ]
-        .concat(),
-    );
-
-    let Some(dir) = exports() else { return };
-    let params = TacoParams::load(&dir).unwrap();
-    let pcs = TrivialPcs;
-    let refusal = |r: Result<(), TabpfnError>| {
-        assert!(
-            matches!(&r, Err(TabpfnError::Statement(m)) if m.contains("TACO has no")),
-            "{r:?}"
-        );
-    };
-    let mut hidden = params.clone();
-    hidden.f = zktfm::tabpfn::hidden::declare(&params.f, 0);
-    refusal(commit_checkpoint(&pcs, &hidden, &params.defaults).map(|_| ()));
-    let run = TacoRun::load(&dir.join(format!("run_{SMALL_CASE}.safetensors"))).unwrap();
-    let view = query_run(&run, &check_inputs(&params, &run).unwrap()).unwrap();
-    let none = Commitments::<TrivialPcs>::placeholder([0; 32]);
-    let mut t = new_transcript(b"zktfm-query");
-    refusal(
-        taco::prove_queries(
-            &pcs,
-            &hidden.f,
-            &none,
-            &none,
-            None,
-            &view,
-            &[0],
-            &Settings::default(),
-            &mut t,
-        )
-        .map(|_| ()),
     );
 }

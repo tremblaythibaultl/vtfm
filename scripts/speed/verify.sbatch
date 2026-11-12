@@ -38,7 +38,6 @@ suite offline --test offline
 suite gkr --test gkr
 suite logup --test logup
 suite whir --lib pcs::whir
-suite hidden --test hidden
 suite ensemble --test ensemble
 
 echo "== fingerprint, $(date +%T)"

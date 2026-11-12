@@ -18,9 +18,6 @@
 //! `check_inputs` remakes every model input of a run from its raw rows: the statistics
 //! of each shard, refitted, its training features and targets, and the query rows
 //! under the statistics of `com_Sq`.
-//!
-//! TACO has no hidden weights (Decision 11 of `taco.md`): the setup, the prover and
-//! the verifier of its queries refuse `Params::hidden`.
 
 use p3_symmetric::CryptographicHasher;
 
@@ -38,14 +35,6 @@ use crate::sumcheck::Transcript;
 
 fn statement(message: String) -> TabpfnError {
     TabpfnError::Statement(message)
-}
-
-/// TACO's proofs are not under hidden weights (Decision 11 of `taco.md`).
-fn plain(params: &Params) -> Result<()> {
-    if params.hidden.is_some() {
-        return Err(statement("TACO has no hidden weights".into()));
-    }
-    Ok(())
 }
 
 /// The part `part` of a TACO checkpoint, from its parameter file.
@@ -97,8 +86,6 @@ pub fn commit_checkpoint<P: Pcs<F, EF>>(
     params: &TacoParams,
     rate: &Defaults,
 ) -> Result<Checkpoint<P>> {
-    plain(&params.g)?;
-    plain(&params.f)?;
     let (tg, tf) = (part(&params.g, "g")?, part(&params.f, "f")?);
     if (&tg.checkpoint, &tg.checkpoint_sha256) != (&tf.checkpoint, &tf.checkpoint_sha256) {
         return Err(statement("the parts are of two checkpoints".into()));
@@ -379,7 +366,6 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    plain(f)?;
     part(f, "f")?;
     if com_sq.is_some() {
         prep::check_queries(f, run, &Stats::of_run(run)?)?;
@@ -407,7 +393,6 @@ where
     P: Pcs<F, EF>,
     T: Transcript<F, EF>,
 {
-    plain(f)?;
     checkpoint.check_com_wf(f, &trusted.com_w)?;
     match stats {
         Some(stats) => super::verify_raw_rows(pcs, f, trusted, stats, queries, settings, proof, t),

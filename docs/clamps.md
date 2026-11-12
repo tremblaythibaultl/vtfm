@@ -49,17 +49,17 @@ It range-checks `v` to `b − 1` bits and looks up `(u, hi, lo)` in the public t
 The selectors are then determined by `x` and `y = clamp(x)`, with no choice left to
 the prover. `y` needs no range check, since it is within the range by construction.
 A linear layer applies this to the quotient of its rescale, the GELU inputs included,
-and an attention to the quotient of its division. The bounds of `hidden::bounds` now
-take the quotient as far as the clamp reaches, `b + CLIP_BITS − 2` bits, and apply to
-public weights too.
+and an attention to the quotient of its division. The bounds of `bounds::bounds` now
+take the quotient as far as the clamp reaches, `b + CLIP_BITS − 2` bits, and are
+checked for every graph.
 
 *Soundness.* The identity of a rescale holds over the integers provided both of its
 sides are below `2^63`. The quotient is pinned to `b + CLIP_BITS − 2` bits by the
 table and the range check, whatever the prover commits, so that the right side is of
-at most `b + CLIP_BITS − 1 + s` bits, which `hidden::bounds` checks below the field
-for every layer, under public weights as under hidden ones. The quotient of a division
-is of at most 26 bits, with attention clamps of at most 18, and its row sum of at
-most 29 for N ≤ 4096, so that `O = y · S + ρ` is below `2^56`.
+at most `b + CLIP_BITS − 1 + s` bits, which `bounds::bounds` checks below the field
+for every layer. The quotient of a division is of at most 26 bits, with attention
+clamps of at most 18, and its row sum of at most 29 for N ≤ 4096, so that
+`O = y · S + ρ` is below `2^56`.
 
 *Completeness.* The table must hold the honest `u` of every accepted input. A
 LayerNorm output is below `√E · 2^f + 1 < 2^16` whatever its input, an attention

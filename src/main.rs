@@ -140,14 +140,6 @@ enum Command {
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
-        /// Hidden weights (M10a): declare the width of every parameter, commit the
-        /// tables apart, and verify with the metadata and the tables alone.
-        #[arg(long)]
-        hidden: bool,
-        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
-        /// parameter of at most 24 bits at 24.
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
     },
     /// Prove and verify a query: test row `row` of a run against `com_W` and the
     /// cache of its training set (`com_KV`), and print the times, sizes and costs. A
@@ -197,14 +189,6 @@ enum Command {
         /// exports).
         #[arg(long)]
         raw: bool,
-        /// Hidden weights (M10a): declare the width of every parameter, commit the
-        /// tables apart, and verify with the metadata and the tables alone.
-        #[arg(long)]
-        hidden: bool,
-        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
-        /// parameter of at most 24 bits at 24.
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
         /// Under TACO (T3), the digest of `com_KV` which `verify-offline` returned:
         /// the queries are proven and verified against that cache, and refused if the
         /// run's cache commits to another.
@@ -281,17 +265,22 @@ enum Command {
         /// chunks of one cut may be proven by as many processes (`--chunk`).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Make the pass of phase A and the commitments, write the statement and the
+        /// values of the cache and of the boundaries to this directory, and stop: what
+        /// the processes of `--prepared` share.
+        #[arg(long, conflicts_with_all = ["prepared", "chunk", "out"])]
+        prepare: Option<PathBuf>,
+        /// Prove the chunks against the statement `--prepare` wrote to this directory,
+        /// without the pass of phase A: the process reads the cache and the boundaries
+        /// its chunks read, and commits to those again.
+        #[arg(long)]
+        prepared: Option<PathBuf>,
+        /// Do not verify each chunk after proving it; `verify-offline` then does.
+        #[arg(long)]
+        no_verify: bool,
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
-        /// Hidden weights (M10a): declare the width of every parameter, commit the
-        /// tables apart, and verify with the metadata and the tables alone.
-        #[arg(long)]
-        hidden: bool,
-        /// Under `--hidden`, the least declared width, e.g. 24 to declare every
-        /// parameter of at most 24 bits at 24.
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
     },
     /// Verify phase A from the chunk proofs `prove-offline --out` wrote, by one
     /// process or several: they must share one statement and cover the cut, each
@@ -322,10 +311,6 @@ enum Command {
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
-        #[arg(long)]
-        hidden: bool,
-        #[arg(long, default_value_t = 0)]
-        width_floor: u32,
     },
 }
 
@@ -385,23 +370,16 @@ fn main() -> anyhow::Result<()> {
             n_max,
             out,
             pcs,
-            hidden,
-            width_floor,
         } => {
             let dir = dir.unwrap_or_else(if taco {
                 zktfm::model::export::export_dir_taco
             } else {
                 zktfm::model::export::export_dir_v2
             });
-            let taco = taco || is_taco(&dir);
-            if taco {
-                plain_taco(hidden)?;
-            }
-            let hidden = hidden.then_some(width_floor);
-            if taco {
+            if taco || is_taco(&dir) {
                 with_pcs!(pcs, |p| commit_taco_params(p, dir, out, rate, n_max))
             } else {
-                with_pcs!(pcs, |p| commit_params(p, dir, out, hidden))
+                with_pcs!(pcs, |p| commit_params(p, dir, out))
             }
         }
         Command::ProveOnline {
@@ -417,8 +395,6 @@ fn main() -> anyhow::Result<()> {
             cache_openings,
             batch,
             raw,
-            hidden,
-            width_floor,
             trust_com_kv,
         } => {
             let settings = Settings {
@@ -433,9 +409,6 @@ fn main() -> anyhow::Result<()> {
             } else {
                 zktfm::model::export::export_dir_v2
             });
-            if taco || is_taco(&dir) {
-                plain_taco(hidden)?;
-            }
             with_pcs!(pcs, |p| prove_online(
                 p,
                 dir,
@@ -445,7 +418,6 @@ fn main() -> anyhow::Result<()> {
                 csv,
                 &cache_openings,
                 raw,
-                hidden.then_some(width_floor),
                 trust_com_kv.as_deref(),
             ))
         }
@@ -467,9 +439,10 @@ fn main() -> anyhow::Result<()> {
             csv,
             cost_csv,
             out,
+            prepare,
+            prepared,
+            no_verify,
             pcs,
-            hidden,
-            width_floor,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -483,9 +456,16 @@ fn main() -> anyhow::Result<()> {
                 zktfm::model::export::export_dir_v2
             });
             if taco || is_taco(&dir) {
-                plain_taco(hidden)?;
+                // The statement of TACO's one-time phase holds the preprocessing proof
+                // and the commitments of two networks, which `Offline::save` does not
+                // write.
+                anyhow::ensure!(
+                    prepare.is_none() && prepared.is_none(),
+                    "--prepare and --prepared are not implemented for TACO: \
+                     its one-time phase makes its statement in every process"
+                );
                 let cut_f = cut_f.as_deref().map(parse_cut).transpose()?;
-                return with_pcs!(pcs, |p| prove_offline_taco(
+                let result = with_pcs!(pcs, |p| prove_offline_taco(
                     p,
                     dir,
                     &run,
@@ -494,10 +474,13 @@ fn main() -> anyhow::Result<()> {
                     list,
                     &settings,
                     (csv, cost_csv, out.as_deref()),
+                    !no_verify,
                 ));
+                zktfm::profile::stage("drop: the statement, the run and the parameters");
+                return result;
             }
             anyhow::ensure!(cut_f.is_none(), "--cut-f is TACO's");
-            with_pcs!(pcs, |p| prove_offline(
+            let result = with_pcs!(pcs, |p| prove_offline(
                 p,
                 dir,
                 &run,
@@ -506,8 +489,10 @@ fn main() -> anyhow::Result<()> {
                 list,
                 &settings,
                 (csv, cost_csv, out.as_deref()),
-                hidden.then_some(width_floor),
-            ))
+                (prepare.as_deref(), prepared.as_deref(), !no_verify),
+            ));
+            zktfm::profile::stage("drop: the statement, the run and the parameters");
+            result
         }
         Command::VerifyOffline {
             dir,
@@ -518,8 +503,6 @@ fn main() -> anyhow::Result<()> {
             grouping,
             limb_bits,
             pcs,
-            hidden,
-            width_floor,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -532,34 +515,12 @@ fn main() -> anyhow::Result<()> {
                 zktfm::model::export::export_dir_v2
             });
             if taco || is_taco(&dir) {
-                plain_taco(hidden)?;
                 return with_pcs!(pcs, |p| verify_offline_taco(
                     p, dir, &run, &proofs, &settings
                 ));
             }
-            with_pcs!(pcs, |p| verify_offline(
-                p,
-                dir,
-                &run,
-                &proofs,
-                &settings,
-                hidden.then_some(width_floor),
-            ))
+            with_pcs!(pcs, |p| verify_offline(p, dir, &run, &proofs, &settings))
         }
-    }
-}
-
-/// The statement of a parameter file and what its verifier holds: under hidden
-/// weights of least width `floor` (M10a), the file with its declared widths, and the
-/// file without its weights.
-fn statement(params: Params, hidden: Option<u32>) -> (Params, Params) {
-    match hidden {
-        Some(floor) => {
-            let params = tabpfn::hidden::declare(&params, floor);
-            let verifier = tabpfn::hidden::without_weights(&params);
-            (params, verifier)
-        }
-        None => (params.clone(), params),
     }
 }
 
@@ -606,17 +567,9 @@ fn parse_grouping(grouping: &str) -> anyhow::Result<Grouping> {
     })
 }
 
-fn commit_params<P: Pcs<F, EF>>(
-    pcs: &P,
-    dir: PathBuf,
-    out: Option<PathBuf>,
-    hidden: Option<u32>,
-) -> anyhow::Result<()>
-where
-    P::Commitment: PartialEq,
-{
+fn commit_params<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, out: Option<PathBuf>) -> anyhow::Result<()> {
     let start = Instant::now();
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    let params = Params::load(&dir.join("params.safetensors"))?;
     let load = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let com_w = tabpfn::commit_params(pcs, &params)?;
@@ -635,41 +588,8 @@ where
     let start = Instant::now();
     let views = tabpfn::prove_views(pcs, &params, &com_w)?;
     let prove = start.elapsed().as_secs_f64();
-    let widths = match hidden {
-        Some(_) => {
-            let start = Instant::now();
-            let w = tabpfn::hidden::prove_widths(pcs, &params, &com_w)?;
-            println!(
-                "setup proof, every parameter within its declared width: prove {:.3} s, {} B; widest rescale 2^{}",
-                start.elapsed().as_secs_f64(),
-                w.size(pcs).total(),
-                tabpfn::hidden::bounds(&params)?
-                    .linear
-                    .values()
-                    .max()
-                    .copied()
-                    .unwrap_or(0)
-            );
-            Some(w)
-        }
-        None => None,
-    };
     let start = Instant::now();
-    match &widths {
-        Some(w) => {
-            tabpfn::ComW::verified_hidden(
-                pcs,
-                &verifier,
-                com_w.commitments(),
-                com_w.digest(),
-                &views,
-                w,
-            )?;
-        }
-        None => {
-            tabpfn::ComW::verified(pcs, &params, com_w.commitments(), com_w.digest(), &views)?;
-        }
-    }
+    tabpfn::ComW::verified(pcs, &params, com_w.commitments(), com_w.digest(), &views)?;
     let verify = start.elapsed().as_secs_f64();
     let bytes: usize = views
         .openings
@@ -685,7 +605,6 @@ where
             "config_name": params.config_name,
             "config_hash": params.config_hash,
             "pcs": pcs.name(),
-            "hidden": params.hidden,
             "digest": com_w.hex_digest(),
             "commitments": com_w.commitments(),
             "tensors": layouts.keys().collect::<Vec<_>>(),
@@ -707,7 +626,6 @@ fn prove_online<P: Pcs<F, EF>>(
     csv: Option<PathBuf>,
     cache_openings: &[usize],
     raw: bool,
-    hidden: Option<u32>,
     trust_com_kv: Option<&str>,
 ) -> anyhow::Result<()> {
     let taco = is_taco(&dir);
@@ -716,7 +634,7 @@ fn prove_online<P: Pcs<F, EF>>(
         "--trust-com-kv is TACO's (T3)"
     );
     let start = Instant::now();
-    let (params, verifier, run, checkpoint) = if taco {
+    let (params, run, checkpoint) = if taco {
         // TACO (T2): the predictor's file, and the run of the queries in the layout of
         // a v2 run, its every model input remade from its raw rows first.
         let tp = zktfm::model::TacoParams::load(&dir)?;
@@ -737,12 +655,12 @@ fn prove_online<P: Pcs<F, EF>>(
             rate.n_max,
             start.elapsed().as_secs_f64()
         );
-        (tp.f.clone(), tp.f.clone(), run, Some((tp, rate, q)))
+        (tp.f.clone(), run, Some((tp, rate, q)))
     } else {
-        let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+        let params = Params::load(&dir.join("params.safetensors"))?;
         let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
         run.check_against(&params)?;
-        (params, verifier, run, None)
+        (params, run, None)
     };
     let start = Instant::now();
     let (com_w, checkpoint) = match checkpoint {
@@ -827,7 +745,7 @@ fn prove_online<P: Pcs<F, EF>>(
         // TACO (T2): one entry point, which binds com_W to the checkpoint first.
         (_, Some((c, _))) => tabpfn::taco::verify_queries(
             pcs,
-            &verifier,
+            &params,
             c,
             &trusted,
             stats_trusted.as_ref(),
@@ -839,12 +757,12 @@ fn prove_online<P: Pcs<F, EF>>(
         (Some((com_s, schema)), None) => {
             let s = prep::TrustedStats::of(com_s, schema.clone());
             tabpfn::verify_raw_rows(
-                pcs, &verifier, &trusted, &s, &queries, settings, &proof, &mut tv,
+                pcs, &params, &trusted, &s, &queries, settings, &proof, &mut tv,
             )?
         }
-        (None, None) => tabpfn::verify_rows(
-            pcs, &verifier, &trusted, &queries, settings, &proof, &mut tv,
-        )?,
+        (None, None) => {
+            tabpfn::verify_rows(pcs, &params, &trusted, &queries, settings, &proof, &mut tv)?
+        }
     }
     let verifier = start.elapsed().as_secs_f64();
     let graph = tabpfn::graph_from(&params, queries[0].dims, raw, settings)?;
@@ -863,13 +781,8 @@ fn prove_online<P: Pcs<F, EF>>(
         format!("rows {row} to {} in one proof", row + batch - 1)
     };
     println!(
-        "query under {}{}: {name} {rows_name}{}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
+        "query under {}: {name} {rows_name}{}, N = {}, G = {}, C = {}, {pairs} attention pairs, logits {:?}, policy {}, {:?}, limbs of {}",
         pcs.name(),
-        if hidden.is_some() {
-            ", hidden weights"
-        } else {
-            ""
-        },
         if raw { " from its raw row" } else { "" },
         run.dims.N,
         run.dims.G,
@@ -926,16 +839,6 @@ fn prove_online<P: Pcs<F, EF>>(
     for &k in cache_openings {
         open_cache(pcs, &com_kv, &cache, k)?;
     }
-    Ok(())
-}
-
-/// TACO has no hidden weights (Decision 11 of `taco.md`): `--hidden` is refused
-/// before anything is loaded.
-fn plain_taco(hidden: bool) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !hidden,
-        "TACO has no hidden weights (taco.md, Decision 11): --hidden is refused"
-    );
     Ok(())
 }
 
@@ -1180,9 +1083,8 @@ fn verify_offline<P: Pcs<F, EF>>(
     name: &str,
     proofs: &Path,
     settings: &Settings,
-    hidden: Option<u32>,
 ) -> anyhow::Result<()> {
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    let params = Params::load(&dir.join("params.safetensors"))?;
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
     let dims = train_dims(&run);
@@ -1255,7 +1157,7 @@ fn verify_offline<P: Pcs<F, EF>>(
         chunks,
     };
     let start = Instant::now();
-    let digest = offline::verify(pcs, &verifier, &trusted, settings, Some(cut), &proof)?;
+    let digest = offline::verify(pcs, &params, &trusted, settings, Some(cut), &proof)?;
     let verify = start.elapsed().as_secs_f64();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     println!(
@@ -1284,11 +1186,14 @@ fn prove_offline<P: Pcs<F, EF>>(
     list: bool,
     settings: &Settings,
     (csv, cost_csv, out): (Option<PathBuf>, Option<PathBuf>, Option<&Path>),
-    hidden: Option<u32>,
+    (prepare, prepared, verify): (Option<&Path>, Option<&Path>, bool),
 ) -> anyhow::Result<()> {
-    let (params, verifier) = statement(Params::load(&dir.join("params.safetensors"))?, hidden);
+    zktfm::profile::stage("start");
+    let params = Params::load(&dir.join("params.safetensors"))?;
+    zktfm::profile::stage("load: the parameters");
     let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
     run.check_against(&params)?;
+    zktfm::profile::stage("load: the run");
     let dims = train_dims(&run);
     let chunks = offline_plan(&params, dims, cut);
     if list {
@@ -1316,21 +1221,45 @@ fn prove_offline<P: Pcs<F, EF>>(
     let com_x = offline::commit_inputs(pcs, &run)?;
     zktfm::profile!("setup com_x s={:.6}", x0.elapsed().as_secs_f64());
     let commit_wx = start.elapsed().as_secs_f64();
-    let mut off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
+    zktfm::profile::stage("com_W and com_X");
+    if let Some(dir) = prepare {
+        let off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
+        let start = Instant::now();
+        off.save(dir, &com_w, &com_x)?;
+        zktfm::profile::stage("the statement written");
+        println!(
+            "prepared {}: {name}, N = {}, cut by {}, com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s, written in {:.3} s",
+            dir.display(),
+            dims.n,
+            cut.name(),
+            off.pass.as_secs_f64(),
+            off.committed.len(),
+            off.commit.as_secs_f64(),
+            start.elapsed().as_secs_f64()
+        );
+        println!("statement digest {}", off.hex_statement());
+        println!("com_KV digest {}", off.com_kv.hex_digest());
+        return Ok(());
+    }
     let graphs: Vec<gkr::Graph> = selected
         .iter()
         .map(|&c| offline::chunk_graph(&params, dims, cut, c, settings))
         .collect::<Result<_, _>>()?;
-    off.keep_for(&graphs.iter().collect::<Vec<_>>());
+    let read: Vec<&gkr::Graph> = graphs.iter().collect();
+    zktfm::profile::stage("the graphs of the chunks");
+    let off = match prepared {
+        Some(dir) => Offline::load(pcs, &params, &com_w, &com_x, &run, cut, dir, &read)?,
+        None => {
+            let mut off = Offline::new(pcs, &params, &com_w, &com_x, &run, cut)?;
+            off.keep_for(&read);
+            off
+        }
+    };
     drop(graphs);
+    zktfm::profile::stage("the boundaries the chunks read kept");
     println!(
-        "phase A under {}{}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
+        "phase A under {}: {name}, N = {}, G = {}, C = {}, cut by {}, {} chunks, policy {}, {:?}, limbs of {}",
         pcs.name(),
-        if hidden.is_some() {
-            ", hidden weights"
-        } else {
-            ""
-        },
         dims.n,
         dims.g,
         dims.columns(),
@@ -1340,28 +1269,38 @@ fn prove_offline<P: Pcs<F, EF>>(
         settings.grouping,
         settings.limb_bits
     );
-    println!(
-        "setup: com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s; {}",
-        off.pass.as_secs_f64(),
-        off.boundaries.groups().len(),
-        off.commit.as_secs_f64(),
-        if off.cache_checked {
-            "the cache is the export's"
-        } else {
-            "the run has no exported cache"
-        }
-    );
+    let cache_checked = if off.cache_checked {
+        "the cache is the export's"
+    } else {
+        "the run has no exported cache"
+    };
+    match prepared {
+        Some(dir) => println!(
+            "prepared: com_W and com_X {commit_wx:.3} s, the statement of {} read, com_KV and {} of its {} boundaries committed again {:.3} s; {cache_checked}",
+            dir.display(),
+            off.boundaries.groups().len(),
+            off.committed.len(),
+            off.commit.as_secs_f64(),
+        ),
+        None => println!(
+            "setup: com_W and com_X {commit_wx:.3} s, the pass of phase A {:.3} s, com_KV and {} boundaries {:.3} s; {cache_checked}",
+            off.pass.as_secs_f64(),
+            off.committed.len(),
+            off.commit.as_secs_f64(),
+        ),
+    }
     println!("statement digest {}", off.hex_statement());
     println!("com_KV digest {}", off.com_kv.hex_digest());
     let trusted = TrustedTraining::of(&com_w, &com_x, dims);
     let statement = offline::Statement::new(
         pcs,
-        &verifier,
+        &params,
         &trusted,
         cut,
         off.com_kv.commitment(),
-        &off.boundaries.by_name(),
+        &off.committed,
     )?;
+    zktfm::profile::stage("the verifier's statement");
     if let Some(out) = out {
         std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     }
@@ -1372,8 +1311,11 @@ fn prove_offline<P: Pcs<F, EF>>(
         let (proof, report) =
             offline::prove_chunk(pcs, &params, &com_w, &com_x, &off, &run, chunk, settings)?;
         let start = Instant::now();
-        statement.verify_chunk(pcs, &verifier, settings, chunk, &proof)?;
+        if verify {
+            statement.verify_chunk(pcs, &params, settings, chunk, &proof)?;
+        }
         let verifier = start.elapsed().as_secs_f64();
+        zktfm::profile::stage("verify");
         if let Some(out) = out {
             let index = chunks
                 .iter()
@@ -1385,16 +1327,16 @@ fn prove_offline<P: Pcs<F, EF>>(
                 statement: off.hex_statement(),
                 cut,
                 com_kv: off.com_kv.commitment(),
-                boundaries: off.boundaries.by_name(),
+                boundaries: &off.committed,
                 chunk,
                 proof: &proof,
             };
-            let w = std::io::BufWriter::new(
-                std::fs::File::create(&path)
-                    .with_context(|| format!("writing {}", path.display()))?,
-            );
-            serde_json::to_writer(w, &file)?;
+            // In one write: the directory may be on a network file system, where
+            // each small write waits.
+            std::fs::write(&path, serde_json::to_vec(&file)?)
+                .with_context(|| format!("writing {}", path.display()))?;
             println!("wrote {}", path.display());
+            zktfm::profile::stage("the proof written");
         }
         let size = proof.size(pcs);
         let prover = report.prove.as_secs_f64();
@@ -1437,7 +1379,12 @@ fn prove_offline<P: Pcs<F, EF>>(
         total_bytes += size.total();
     }
     println!(
-        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; every chunk verified"
+        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; {}",
+        if verify {
+            "every chunk verified"
+        } else {
+            "no chunk verified here"
+        }
     );
     print_commitment_share(&sheet, total_prove);
     if let Some(mb) = peak_rss_mb() {
@@ -1455,6 +1402,7 @@ fn prove_offline<P: Pcs<F, EF>>(
             .with_context(|| format!("writing {}", path.display()))?;
         println!("wrote {}", path.display());
     }
+    zktfm::profile::stage("the reports");
     Ok(())
 }
 
@@ -2297,11 +2245,14 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
     list: bool,
     settings: &Settings,
     (csv, cost_csv, out): (Option<PathBuf>, Option<PathBuf>, Option<&Path>),
+    verify: bool,
 ) -> anyhow::Result<()> {
     use tabpfn::taco_offline::{self as one_time, Cuts, OneTime, OneTimeStatement};
+    zktfm::profile::stage("start");
     let start = Instant::now();
     let (tp, tr, checkpoint, com_r, trusted) = taco_one_time(pcs, &dir, name)?;
     let setup = start.elapsed().as_secs_f64();
+    zktfm::profile::stage("load: the checkpoint, com_R and the run");
     let cuts = Cuts {
         g: cut_g,
         f: cut_f.unwrap_or_else(|| one_time::predictor_cut(tr.dims.K_tot)),
@@ -2327,6 +2278,7 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
             .collect::<anyhow::Result<_>>()?
     };
     let one = OneTime::new(pcs, &tp, &checkpoint, &com_r, &tr, cuts, settings)?;
+    zktfm::profile::stage("the statement: the preprocessing, the passes and the commitments");
     println!(
         "TACO one-time phase under {}: {name}, N = {}, G = {}, C = {}, r = {}%, N_max = {}, one shard of K = {}, compressor cut by {}, predictor by {}, {} chunks, policy {}, {:?}, limbs of {}",
         pcs.name(),
@@ -2371,6 +2323,7 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
         statement.hex_digest() == one.hex_statement(),
         "the verifier's statement differs from the prover's"
     );
+    zktfm::profile::stage("the verifier's statement");
     if let Some(out) = out {
         std::fs::create_dir_all(out).with_context(|| format!("writing {}", out.display()))?;
     }
@@ -2380,8 +2333,11 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
     for c in selected {
         let (proof, report) = one.prove_chunk(pcs, &tp, &checkpoint, c, settings)?;
         let start = Instant::now();
-        statement.verify_chunk(pcs, &tp, settings, c, &proof)?;
+        if verify {
+            statement.verify_chunk(pcs, &tp, settings, c, &proof)?;
+        }
         let verifier = start.elapsed().as_secs_f64();
+        zktfm::profile::stage("verify");
         let index = chunks.iter().position(|&x| x == c).expect("a chunk");
         if let Some(out) = out {
             let path = out.join(format!("chunk-{index:02}.json"));
@@ -2392,12 +2348,11 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
                 chunk: c,
                 proof: &proof,
             };
-            let w = std::io::BufWriter::new(
-                std::fs::File::create(&path)
-                    .with_context(|| format!("writing {}", path.display()))?,
-            );
-            serde_json::to_writer(w, &file)?;
+            // In one write, as `prove-offline` of TabPFN v2 writes its chunks.
+            std::fs::write(&path, serde_json::to_vec(&file)?)
+                .with_context(|| format!("writing {}", path.display()))?;
             println!("wrote {}", path.display());
+            zktfm::profile::stage("the proof written");
         }
         let size = proof.size(pcs);
         let prover = report.prove.as_secs_f64();
@@ -2441,7 +2396,12 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
         total_bytes += size.total();
     }
     println!(
-        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; every chunk verified"
+        "total: prover {total_prove:.3} s, verifier {total_verify:.3} s, {total_pairs} pairs, proofs {total_bytes} B; {}",
+        if verify {
+            "every chunk verified"
+        } else {
+            "no chunk verified here"
+        }
     );
     print_commitment_share(&sheet, total_prove);
     if let Some(mb) = peak_rss_mb() {

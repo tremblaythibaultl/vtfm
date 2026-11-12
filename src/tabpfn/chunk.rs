@@ -362,8 +362,7 @@ impl<'a> ChunkGraph<'a> {
         terms.push(term_at(xt, F::ONE, &[("column", c - 1)]));
         terms.push(term_masked(ce, F::ONE, &["row"]));
         let lx = self.stream_layout(c)?;
-        let embed = self.a.b.linear("embed", &lx, terms, vec![], "stream")?;
-        self.a.embed_checked(embed)
+        Ok(self.a.b.linear("embed", &lx, terms, vec![], "stream")?)
     }
 
     /// The feature attention of block `i`, its residual and the first LayerNorm. In

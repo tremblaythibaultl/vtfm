@@ -378,6 +378,24 @@ fn small_case_end_to_end() {
     let (chunks, reports): (Vec<_>, Vec<_>) = proven.into_iter().unzip();
     let proof = one.proof_of(chunks);
     let proved = start.elapsed();
+    // A chunk is proven from the values of its completion, evaluated once: the proof
+    // is that of its complete witness, byte for byte, for the test rows and the
+    // predictor.
+    let blocks = s.params.g.arch.L;
+    for (c, p) in &proof.chunks[blocks..] {
+        let graph = one.graph(&s.params, *c, &settings).unwrap();
+        let given = one.witness(&s.params, *c, &graph, &settings).unwrap();
+        let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+        let (again, _) = one
+            .prove_witness(&pcs, &s.checkpoint, *c, &graph, &w)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_vec(p).unwrap(),
+            serde_json::to_vec(&again).unwrap(),
+            "{}",
+            c.label()
+        );
+    }
     eprintln!(
         "prep {:.2?}, passes {:.2?}, commitments {:.2?}",
         one.prep_report.prove, one.pass, one.commit

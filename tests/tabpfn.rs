@@ -15,10 +15,11 @@ use zktfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
 use zktfm::pcs::{TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
+use zktfm::tabpfn::bounds::{FIELD_BITS, bounds};
 use zktfm::tabpfn::setup::CLIP_BITS;
 use zktfm::tabpfn::{
-    self, Commitments, Query, Settings, TabpfnError, Trusted, cache_tensor, com_w_digest,
-    commit_cache, commit_params, row_witness,
+    self, Commitments, Query, QueryDims, QueryGraph, Settings, TabpfnError, Trusted, cache_tensor,
+    com_w_digest, commit_cache, commit_params, row_witness,
 };
 
 mod common;
@@ -42,7 +43,7 @@ fn load(run: &str) -> Option<(Params, Run)> {
         eprintln!("skipping: no v2 export of {run} in {}", dir.display());
         return None;
     }
-    let params = common::statement(Params::load(&params_path).unwrap());
+    let params = Params::load(&params_path).unwrap();
     let run = Run::load(&run_path).unwrap();
     run.check_against(&params).unwrap();
     Some((params, run))
@@ -76,16 +77,8 @@ fn run_query(
     let mut tp = new_transcript(b"zktfm-query");
     let (proof, _) = tabpfn::prove_witness(&pcs, &s.com_w, &s.com_kv, graph, witness, &mut tp)?;
     let mut tv = new_transcript(b"zktfm-query");
-    let trusted = common::trusted(&pcs, params, &s.com_w, &s.com_kv)?;
-    tabpfn::verify(
-        &pcs,
-        &common::verifier(params),
-        &trusted,
-        query,
-        settings,
-        &proof,
-        &mut tv,
-    )?;
+    let trusted = Trusted::of(&s.com_w, &s.com_kv)?;
+    tabpfn::verify(&pcs, params, &trusted, query, settings, &proof, &mut tv)?;
     assert_eq!(
         Transcript::<F, EF>::sample_ext(&mut tp),
         Transcript::<F, EF>::sample_ext(&mut tv)
@@ -108,17 +101,9 @@ fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Setti
         run.logits.data[row * n_out..(row + 1) * n_out]
     );
     let mut tv = new_transcript(b"zktfm-query");
-    let trusted = common::trusted(&pcs, params, &s.com_w, &s.com_kv).unwrap();
-    tabpfn::verify(
-        &pcs,
-        &common::verifier(params),
-        &trusted,
-        &query,
-        settings,
-        &proof,
-        &mut tv,
-    )
-    .unwrap_or_else(|e| panic!("{} row {row}: {e}", run.name));
+    let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
+    tabpfn::verify(&pcs, params, &trusted, &query, settings, &proof, &mut tv)
+        .unwrap_or_else(|e| panic!("{} row {row}: {e}", run.name));
     assert_eq!(
         Transcript::<F, EF>::sample_ext(&mut tp),
         Transcript::<F, EF>::sample_ext(&mut tv)
@@ -351,6 +336,50 @@ fn small_case_query_relations() {
         .mutated(name, first_real(&graph, name), F::ONE)
         .unwrap();
     assert!(complete(&graph, &bad, &mut CostSheet::default()).is_err());
+}
+
+/// The bounds of the exported checkpoint, from the widths of its parameters: every
+/// rescale is below the field, and the embedding's addition has no range check in the
+/// graph of a query. Wider column embeddings widen the bound of the stream after the
+/// addition; a weight too wide for the field is refused when the graph is built.
+#[test]
+fn bounds_from_the_widths_of_the_checkpoint() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let b = bounds(&params).unwrap();
+    let widest = b.linear.values().max().unwrap();
+    eprintln!("widest rescale 2^{widest}, embedding 2^{}", b.embed);
+    assert!(*widest < FIELD_BITS);
+    let dims = QueryDims {
+        n: run.dims.N,
+        g: run.dims.G,
+    };
+    let s = Settings::default();
+    let build = |p: &Params| QueryGraph::build(p, dims, s.policy.clone(), s.limb_bits, s.grouping);
+    let checked = build(&params)
+        .unwrap()
+        .sites
+        .iter()
+        .filter(|site| site.range && site.name.starts_with("embed:"))
+        .count();
+    assert_eq!(checked, 0);
+    let mut wide = params.clone();
+    wide.column_embeddings.data[0] = 1 << 22;
+    assert!(b.embed < 26);
+    assert_eq!(bounds(&wide).unwrap().embed, 26);
+    let mut too_wide = params.clone();
+    too_wide
+        .layers
+        .get_mut("block0.mlp.out")
+        .unwrap()
+        .weight
+        .data[0] = 1 << 38;
+    assert!(bounds(&too_wide).is_err());
+    assert!(matches!(
+        build(&too_wide),
+        Err(TabpfnError::Statement(m)) if m.contains("not below the field")
+    ));
 }
 
 /// The query of the small case: the graph's statement holds the exported logits,
@@ -830,10 +859,10 @@ fn statement_binding() {
         &pcs, &params, &s.com_w, &s.com_kv, &run, row, &settings, &mut tp,
     )
     .unwrap();
-    let trusted = common::trusted(&pcs, &params, &s.com_w, &s.com_kv).unwrap();
+    let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
     let verdict = |q: &Query, t: &Trusted<_>, p: &Params| {
         let mut tv = new_transcript(b"zktfm-query");
-        tabpfn::verify(&pcs, &common::verifier(p), t, q, &settings, &proof, &mut tv)
+        tabpfn::verify(&pcs, p, t, q, &settings, &proof, &mut tv)
     };
     verdict(&query, &trusted, &params).unwrap();
     let mut other = query.clone();
@@ -907,7 +936,7 @@ fn statement_binding() {
     );
     // A verifier which trusted the other checkpoint would accept: the digest is what
     // tells the two statements apart.
-    verdict(&common::trusted(&pcs, &changed, &com_w, &s.com_kv).unwrap()).unwrap();
+    verdict(&Trusted::of(&com_w, &s.com_kv).unwrap()).unwrap();
 }
 
 /// The queries of the small case and of a run at N = 128 under WHIR: the proof
@@ -926,7 +955,7 @@ fn queries_under_whir() {
         let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
         let com_w = commit_params(&pcs, &params).unwrap();
         let com_kv = commit_cache(&pcs, cache).unwrap();
-        let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
+        let trusted = Trusted::of(&com_w, &com_kv).unwrap();
         let prove_at = |row: usize| {
             tabpfn::prove(
                 &pcs,
@@ -946,7 +975,7 @@ fn queries_under_whir() {
         let verdict = |p: &zktfm::gkr::ProofOf<WhirPcs>, t: &Trusted<_>| {
             tabpfn::verify(
                 &pcs,
-                &common::verifier(&params),
+                &params,
                 t,
                 &query,
                 &settings,
@@ -985,7 +1014,7 @@ fn queries_under_whir() {
         shifted.cache_values[0].data[0] += 1;
         let cache = cache_tensor(&shifted.cache_keys, &shifted.cache_values, run.dims.C).unwrap();
         let other_kv = commit_cache(&pcs, cache).unwrap();
-        let wrong = common::trusted(&pcs, &params, &com_w, &other_kv).unwrap();
+        let wrong = Trusted::of(&com_w, &other_kv).unwrap();
         assert!(verdict(&proof, &wrong).is_err());
     }
 }
@@ -1038,10 +1067,10 @@ fn padded_lane_under_whir() {
         &mut new_transcript(b"zktfm-query"),
     )
     .unwrap();
-    let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
+    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
     let result = tabpfn::verify(
         &pcs,
-        &common::verifier(&params),
+        &params,
         &trusted,
         &query,
         &settings,
@@ -1068,7 +1097,7 @@ fn batched_queries() {
     let cache = cache_tensor(&run.cache_keys, &run.cache_values, run.dims.C).unwrap();
     let com_w = commit_params(&pcs, &params).unwrap();
     let com_kv = commit_cache(&pcs, cache).unwrap();
-    let trusted = common::trusted(&pcs, &params, &com_w, &com_kv).unwrap();
+    let trusted = Trusted::of(&com_w, &com_kv).unwrap();
     let (queries, proof, _) = tabpfn::prove_rows(
         &pcs,
         &params,
@@ -1084,7 +1113,7 @@ fn batched_queries() {
     let verdict = |qs: &[Query]| {
         tabpfn::verify_rows(
             &pcs,
-            &common::verifier(&params),
+            &params,
             &trusted,
             qs,
             &settings,

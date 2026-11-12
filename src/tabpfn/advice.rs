@@ -47,10 +47,16 @@ impl TraceSink for Capture {
         let index = *call;
         *call += 1;
         if self.keep.as_ref().is_none_or(|k| k(key, index)) {
-            self.seen
-                .entry(key.to_string())
-                .or_default()
-                .push(tensor.clone());
+            // A large tensor is copied by every thread.
+            let kept = if tensor.len() < 1 << 20 {
+                tensor.clone()
+            } else {
+                IntTensor::new(
+                    tensor.shape.clone(),
+                    tensor.data.par_iter().copied().collect(),
+                )
+            };
+            self.seen.entry(key.to_string()).or_default().push(kept);
         }
         Ok(())
     }
@@ -74,6 +80,13 @@ impl Capture {
             )));
         }
         Ok(all[0].clone())
+    }
+
+    /// The traced tensors of a key, in call order, which the capture gives up.
+    pub fn take(&mut self, key: &str) -> Result<Vec<IntTensor>> {
+        self.seen
+            .remove(key)
+            .ok_or_else(|| TabpfnError::Witness(format!("the model traced no {key}")))
     }
 
     pub fn all(&self, key: &str) -> Result<&[IntTensor]> {
@@ -175,11 +188,13 @@ impl<'a> Advice<'a> {
 
     /// The advice under the graph's layouts.
     pub fn witness(&self) -> Result<Witness> {
-        let mut w = Witness::default();
-        for (name, (axes, t)) in &self.out {
-            w.insert(name, Tensor::<F>::from_int(axes, t)?);
-        }
-        Ok(w)
+        // In parallel over the tensors: the padding of each is one thread's.
+        let named: Vec<(&String, &(Vec<&'static str>, IntTensor))> = self.out.iter().collect();
+        let values = named
+            .par_iter()
+            .map(|&(name, (axes, t))| Ok((name.clone(), Tensor::<F>::from_int(axes, t)?)))
+            .collect::<Result<_>>()?;
+        Ok(Witness { values })
     }
 
     /// The high part and the selectors of the proven clamp of `name`

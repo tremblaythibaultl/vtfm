@@ -25,8 +25,6 @@
 //! proof keeps the transcript of M9, and the statement binds its outputs. On
 //! acceptance the verifier returns the digest of `com_KV`, which a verifier of
 //! queries trusts, and `com_S_0`, from which T4 derives `com_Sq`.
-//!
-//! TACO has no hidden weights (Decision 11): the prover and the verifier refuse them.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -354,14 +352,6 @@ fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32], c: TacoChunk) -> Pro
     t
 }
 
-/// TACO's proofs are not under hidden weights (Decision 11).
-fn plain(params: &TacoParams) -> Result<()> {
-    if params.g.hidden.is_some() || params.f.hidden.is_some() {
-        return Err(statement("TACO has no hidden weights"));
-    }
-    Ok(())
-}
-
 /// The commitments a chunk may read, of the prover (`Known`) or of the verifier
 /// (`Committed`).
 struct Candidates<'a, T> {
@@ -474,7 +464,6 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         cuts: Cuts,
         settings: &Settings,
     ) -> Result<Self> {
-        plain(params)?;
         let (g, f) = (&params.g, &params.f);
         let start = Instant::now();
         let view = shard_run(run, 0)?;
@@ -493,6 +482,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             )));
         }
         let (prep_proof, prep, prep_report) = prep::prove(pcs, g, com_r, &view, settings)?;
+        crate::profile::stage("the preprocessing proof");
         let pass_start = Instant::now();
         let train = (shard.train_features.clone(), shard.train_targets.clone());
         let test = test_rows(g, shard, &prep.stats)?;
@@ -520,6 +510,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             cache: same(&pass_f.cache, &run.cache_keys, &run.cache_values),
         };
         let pass = pass_start.elapsed();
+        crate::profile::stage("the passes of the compressor, its test rows and the predictor");
         let start_commit = Instant::now();
         let c = dims.columns();
         let cache_g_tensor = cache_tensor(&pass_g.cache.keys, &pass_g.cache.values, c)?;
@@ -544,6 +535,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             com_kv: &com_kv.digest,
         });
         let commit = start_commit.elapsed();
+        crate::profile::stage("the caches, Z and the boundaries committed");
         let _ = start;
         Ok(Self {
             sizes,
@@ -687,6 +679,31 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         graph: &Graph,
         witness: &Witness,
     ) -> Result<(ProofOf<P>, CostSheet)> {
+        self.prove_from(pcs, checkpoint, c, graph, Values::Of(witness))
+    }
+
+    /// The proof of a chunk from the values of every node of its graph, which
+    /// `gkr::complete_values` gives: the proof of `prove_witness` on the committed
+    /// tensors among them, which are not evaluated again.
+    pub fn prove_evaluated(
+        &self,
+        pcs: &P,
+        checkpoint: &super::taco::Checkpoint<P>,
+        c: TacoChunk,
+        graph: &Graph,
+        values: &[Tensor<F>],
+    ) -> Result<(ProofOf<P>, CostSheet)> {
+        self.prove_from(pcs, checkpoint, c, graph, Values::Nodes(values))
+    }
+
+    fn prove_from(
+        &self,
+        pcs: &P,
+        checkpoint: &super::taco::Checkpoint<P>,
+        c: TacoChunk,
+        graph: &Graph,
+        from: Values<'_>,
+    ) -> Result<(ProofOf<P>, CostSheet)> {
         let mut t = transcript(pcs, &self.statement, c);
         let known = read_by(
             c.net,
@@ -709,9 +726,12 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             .copied()
             .filter(|n| graph.id(n).is_some())
             .collect();
-        Ok(gkr::prove_with(
-            graph, pcs, witness, &known, &values, &mut t,
-        )?)
+        Ok(match from {
+            Values::Of(witness) => gkr::prove_with(graph, pcs, witness, &known, &values, &mut t)?,
+            Values::Nodes(nodes) => {
+                gkr::prove_evaluated(graph, pcs, nodes, &known, &values, &mut t)?
+            }
+        })
     }
 
     /// The proof of one chunk and what it took.
@@ -726,17 +746,23 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         let start = Instant::now();
         let graph = self.graph(params, c, settings)?;
         let graph_time = start.elapsed();
+        crate::profile::stage("the graph of the chunk");
         let start = Instant::now();
         let given = self.witness(params, c, &graph, settings)?;
         let advice = start.elapsed();
+        // The values of every node, from one evaluation, which the prover reads
+        // (`offline::prove_chunk`).
         let start = Instant::now();
         let mut sheet = CostSheet::default();
-        let witness = gkr::complete(&graph, &given, &mut sheet)?;
-        drop(given);
+        let values = gkr::complete_values(&graph, given, &mut sheet)?;
         let complete = start.elapsed();
+        crate::profile::stage("complete");
         let start = Instant::now();
-        let (proof, prover_sheet) = self.prove_witness(pcs, checkpoint, c, &graph, &witness)?;
+        let (proof, prover_sheet) = self.prove_evaluated(pcs, checkpoint, c, &graph, &values)?;
         let prove = start.elapsed();
+        crate::profile::stage("prove");
+        drop(values);
+        crate::profile::stage("drop: the values");
         sheet.merge(&prover_sheet);
         let committed_entries = graph
             .nodes
@@ -776,6 +802,12 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             chunks,
         }
     }
+}
+
+/// What a chunk is proven from: its complete witness, or the values of every node.
+enum Values<'a> {
+    Of(&'a Witness),
+    Nodes(&'a [Tensor<F>]),
 }
 
 /// The proof of the one-time phase of one shard: the preprocessing proof, which holds
@@ -924,7 +956,6 @@ impl<'t, C: Clone + Serialize + PartialEq> OneTimeStatement<'t, C> {
         settings: &Settings,
         proof: &OneTimeProof<C, P::Opening>,
     ) -> Result<Self> {
-        plain(params)?;
         let (g, f) = (&params.g, &params.f);
         let cp = &trusted.checkpoint;
         cp.check_com_wf(f, &trusted.com_wf)?;
