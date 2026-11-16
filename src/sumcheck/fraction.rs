@@ -18,9 +18,37 @@ use super::rounds::{DEGREE, FractionProver, insert_at};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript, log2};
 use crate::poly::{eq_eval, eq_table};
 
+/// Leaves read through a function rather than held: `at(i)` is the pair
+/// `(p_i, q_i)`. A tree built `above` its leaves holds its layers from the first up,
+/// and the reduction reads the leaves through `at` until its last sumcheck folds
+/// them, so that the leaves are never held in the extension.
+pub trait Leaves<EF>: Sync {
+    fn len(&self) -> usize;
+    fn at(&self, i: usize) -> (EF, EF);
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Leaves held as tables.
+pub struct Held<'a, EF>(pub &'a [EF], pub &'a [EF]);
+
+impl<EF: Field> Leaves<EF> for Held<'_, EF> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn at(&self, i: usize) -> (EF, EF) {
+        (self.0[i], self.1[i])
+    }
+}
+
 /// The layers of a fraction tree, from the leaves (layer 0, `n` variables) to the
 /// root (layer `n`, one pair). Each layer sums out the first variable of the one below.
+/// A tree built `above` its leaves holds its layers from `base = 1`.
 pub struct FractionTree<EF> {
+    base: usize,
     p: Vec<Vec<EF>>,
     q: Vec<Vec<EF>>,
 }
@@ -30,11 +58,43 @@ impl<EF: Field> FractionTree<EF> {
         assert_eq!(p.len(), q.len());
         let n = log2(p.len());
         let mut tree = Self {
+            base: 0,
             p: vec![p],
             q: vec![q],
         };
-        for j in 0..n {
-            let (p, q) = (&tree.p[j], &tree.q[j]);
+        tree.grow(n);
+        tree
+    }
+
+    /// The tree without its leaves: its first layer is made from `at` directly.
+    pub fn above(leaves: &(impl Leaves<EF> + ?Sized)) -> Self {
+        let n = log2(leaves.len());
+        if n == 0 {
+            let (p, q) = leaves.at(0);
+            return Self::new(vec![p], vec![q]);
+        }
+        let half = leaves.len() / 2;
+        let (p, q): (Vec<EF>, Vec<EF>) = (0..half)
+            .into_par_iter()
+            .with_min_len(1 << 12)
+            .map(|i| {
+                let ((p0, q0), (p1, q1)) = (leaves.at(i), leaves.at(i + half));
+                (p0 * q1 + p1 * q0, q0 * q1)
+            })
+            .unzip();
+        let mut tree = Self {
+            base: 1,
+            p: vec![p],
+            q: vec![q],
+        };
+        tree.grow(n - 1);
+        tree
+    }
+
+    /// The `n` layers above the last one held.
+    fn grow(&mut self, n: usize) {
+        for _ in 0..n {
+            let (p, q) = (self.p.last().unwrap(), self.q.last().unwrap());
             let half = p.len() / 2;
             let (p0, p1) = p.split_at(half);
             let (q0, q1) = q.split_at(half);
@@ -43,25 +103,36 @@ impl<EF: Field> FractionTree<EF> {
                 .map(|i| p0[i] * q1[i] + p1[i] * q0[i])
                 .collect();
             let next_q: Vec<EF> = (0..half).into_par_iter().map(|i| q0[i] * q1[i]).collect();
-            tree.p.push(next_p);
-            tree.q.push(next_q);
+            self.p.push(next_p);
+            self.q.push(next_q);
         }
-        tree
     }
 
     /// Number of layers above the leaves.
     pub fn depth(&self) -> usize {
-        self.p.len() - 1
+        self.base + self.p.len() - 1
     }
 
     /// The root pair `(p, q)` with `p / q = Σ_i p_i / q_i`.
     pub fn root(&self) -> (EF, EF) {
-        let n = self.depth();
-        (self.p[n][0], self.q[n][0])
+        (
+            *self.p.last().unwrap().first().unwrap(),
+            *self.q.last().unwrap().first().unwrap(),
+        )
     }
 
-    pub fn layer(&self, j: usize) -> (&[EF], &[EF]) {
-        (&self.p[j], &self.q[j])
+    /// Layer `j`, or `None` for the leaves of a tree built above them or a layer
+    /// already dropped.
+    pub fn layer(&self, j: usize) -> Option<(&[EF], &[EF])> {
+        let k = j.checked_sub(self.base)?;
+        Some((self.p.get(k)?, self.q.get(k)?))
+    }
+
+    /// Drops layer `j` and those above it.
+    fn truncate(&mut self, j: usize) {
+        let k = j.saturating_sub(self.base);
+        self.p.truncate(k);
+        self.q.truncate(k);
     }
 }
 
@@ -156,10 +227,12 @@ impl<F, EF> FractionProof<F, EF> {
     }
 }
 
-/// Claims on layer `j` reduced to claims on layer `j − 1`.
+/// Claims on layer `j` reduced to claims on layer `j − 1`, held by `tree` or, for
+/// the leaves of a tree built above them, read through `leaves`.
 pub fn prove_layer<F, EF, T>(
     shape: &FractionShape,
     tree: &FractionTree<EF>,
+    leaves: Option<&dyn Leaves<EF>>,
     j: usize,
     claims: &[Claim<EF>; 2],
     t: &mut T,
@@ -173,9 +246,17 @@ where
     t.observe_claim(&claims[0]);
     t.observe_claim(&claims[1]);
     let lambda = t.sample_ext();
-    let (p, q) = tree.layer(j - 1);
     let r = &claims[0].point;
-    let mut prover = FractionProver::new(eq_table(r), p, q, lambda);
+    let mut prover = match (tree.layer(j - 1), leaves) {
+        (Some((p, q)), _) => FractionProver::new(eq_table(r), p, q, lambda),
+        (None, Some(leaves)) if j == 1 => FractionProver::lazy(eq_table(r), leaves, lambda),
+        _ => {
+            return Err(SumcheckError::Shape(format!(
+                "layer {} of the tree is not held",
+                j - 1
+            )));
+        }
+    };
     let claimed = claims[0].value + lambda * claims[1].value;
     let (sumcheck, rho) = prover.prove::<F, T>(t, shape.depth - j, DEGREE, 0, claimed);
     let (_, values) = prover.finish();
@@ -257,6 +338,45 @@ where
     EF: ExtensionField<F>,
     T: Transcript<F, EF>,
 {
+    check_depth(shape, tree)?;
+    let mut claims = root.clone();
+    let mut layers = Vec::with_capacity(shape.depth);
+    for j in (1..=shape.depth).rev() {
+        let (proof, below) = prove_layer(shape, tree, None, j, &claims, t)?;
+        layers.push(proof);
+        claims = below;
+    }
+    Ok((FractionProof { layers }, claims))
+}
+
+/// As `prove`, the layers dropped as the reduction passes them and the leaves of a
+/// tree built `above` them read through `leaves`: the same proof, at the memory of
+/// the layers from the first up.
+pub fn prove_lean<F, EF, T>(
+    shape: &FractionShape,
+    mut tree: FractionTree<EF>,
+    leaves: &dyn Leaves<EF>,
+    root: &[Claim<EF>; 2],
+    t: &mut T,
+) -> Reduced<FractionProof<F, EF>, [Claim<EF>; 2]>
+where
+    F: TranscriptField,
+    EF: ExtensionField<F>,
+    T: Transcript<F, EF>,
+{
+    check_depth(shape, &tree)?;
+    let mut claims = root.clone();
+    let mut layers = Vec::with_capacity(shape.depth);
+    for j in (1..=shape.depth).rev() {
+        let (proof, below) = prove_layer(shape, &tree, Some(leaves), j, &claims, t)?;
+        tree.truncate(j - 1);
+        layers.push(proof);
+        claims = below;
+    }
+    Ok((FractionProof { layers }, claims))
+}
+
+fn check_depth<EF: Field>(shape: &FractionShape, tree: &FractionTree<EF>) -> Result<()> {
     if tree.depth() != shape.depth {
         return Err(SumcheckError::Shape(format!(
             "a tree of depth {} for a shape of depth {}",
@@ -264,14 +384,7 @@ where
             shape.depth
         )));
     }
-    let mut claims = root.clone();
-    let mut layers = Vec::with_capacity(shape.depth);
-    for j in (1..=shape.depth).rev() {
-        let (proof, below) = prove_layer(shape, tree, j, &claims, t)?;
-        layers.push(proof);
-        claims = below;
-    }
-    Ok((FractionProof { layers }, claims))
+    Ok(())
 }
 
 pub fn verify<F, EF, T>(
@@ -312,8 +425,8 @@ mod tests {
     impl FractionTree<EF> {
         /// The leaves mutated, for the soundness tests: the layers are recomputed.
         fn with_leaf(&self, index: usize, p: EF, q: EF) -> Self {
-            let mut leaves_p = self.p[0].clone();
-            let mut leaves_q = self.q[0].clone();
+            let (lp, lq) = self.layer(0).unwrap();
+            let (mut leaves_p, mut leaves_q) = (lp.to_vec(), lq.to_vec());
             leaves_p[index] = p;
             leaves_q[index] = q;
             Self::new(leaves_p, leaves_q)
@@ -383,6 +496,33 @@ mod tests {
             verify(&shape, &misnamed, &proof, &mut tv),
             Err(SumcheckError::Claim(_))
         ));
+    }
+
+    /// A tree built above its leaves has the root of the full tree, and its lean
+    /// reduction is the same proof, at every depth from none to five.
+    #[test]
+    fn lean_is_the_same_proof() {
+        let mut rng = SmallRng::seed_from_u64(7);
+        for n in 0..=5 {
+            let p: Vec<EF> = (0..1 << n).map(|_| ext(&mut rng)).collect();
+            let q: Vec<EF> = (0..1 << n).map(|_| ext(&mut rng)).collect();
+            let full = FractionTree::new(p.clone(), q.clone());
+            let leaves = Held(&p, &q);
+            let lean = FractionTree::above(&leaves);
+            assert_eq!(lean.depth(), n);
+            assert_eq!(lean.root(), full.root());
+            let shape = FractionShape::new(n, "p", "q");
+            let root = shape.root_claims(full.root().0, full.root().1);
+            let mut ta = new_transcript(b"fr");
+            let a = prove::<F, EF, _>(&shape, &full, &root, &mut ta).unwrap();
+            let mut tb = new_transcript(b"fr");
+            let b = prove_lean::<F, EF, _>(&shape, lean, &leaves, &root, &mut tb).unwrap();
+            assert_eq!(
+                serde_json::to_string(&a.0).unwrap(),
+                serde_json::to_string(&b.0).unwrap()
+            );
+            assert_eq!(a.1, b.1);
+        }
     }
 
     /// A tree of one layer, and a tree of none.

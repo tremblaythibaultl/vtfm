@@ -238,7 +238,8 @@ with proofs of 343 MB, and queries of 1.6 s. The cut by columns at N = 4096 is n
 default where memory per chunk binds; we did not run it at N = 8192. Its remaining
 excess over the cut by blocks is one WHIR proof per chunk, 201 against 14, and the
 proof of the leaves of each boundary commitment. The fraction trees of the lookups are
-the peak of a block chunk, about 64 bytes per leaf (`memory.md`, Section 4).
+now made above their leaves, which lowers the peak of a block chunk at N = 4096 from
+74 to 63 GB with the same proofs (`memory.md`, Section 5).
 
 ## Reproducing
 

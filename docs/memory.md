@@ -4,8 +4,8 @@ This note audits the memory of the prover of a chunk of the one-time phase, whic
 earlier runs spread over 6 nodes of 192 cores for their memory alone (`speed.md`,
 Table 18: 125 GB per process at N = 2048, 12 processes). Section 1 measures where the
 memory of a block chunk goes, Section 2 gives the change it led to, Section 3 the
-layouts of the phase it allows, and Section 4 the values of the nodes held narrow and
-what remains. Every proof below is the
+layouts of the phase it allows, Section 4 the values of the nodes held narrow and
+what remains, and Section 5 the fraction trees of the lookups made above their leaves. Every proof below is the
 same bytes as before the change: the fingerprint of `examples/fingerprint.txt` is
 reproduced, the chunk files of Section 2 have the SHA-256 of the baseline's at every
 setting and thread count, and `verify-offline` accepts the phases of Section 3 under
@@ -260,6 +260,38 @@ of the pairs is held at 8 bytes per entry during the advice, and the tables of a
 sumcheck in the extension, 16 bytes per entry, e.g. the batch of a tensor of a pair.
 Since the peak is now about half, the next lever is the fraction tree.
 
+## 5. The fraction trees above their leaves
+
+A stack of a LogUp instance was a fraction tree whose leaves, the mask of each site
+over `α − s`, were held in the extension, 32 bytes per leaf, under layers of as many
+again. The tree is now made above its leaves (`sumcheck::fraction`, `Leaves`): a leaf
+is read from the columns of its site when it is needed, the first layer is made from
+them directly, and each layer is dropped once the reduction has passed it. The last
+sumcheck of the reduction reads the leaves through the columns until its first fold,
+after which it holds the four halves at half the size, as every other layer does. As
+such, a stack holds about 32 bytes per leaf at its largest, its first layer and those
+above, rather than about 88 bytes during its last sumcheck, the leaves, the layers, the
+equality table and the first fold together (estimates). The table's tree is unchanged,
+its leaves being the multiplicities. The proofs are the same bytes: the fingerprint is
+reproduced, a test proves the lean reduction equal to the held one at depths 0 to 5,
+and the chunk files below have the SHA-256 of the baseline's.
+
+**Table 8: TACO's block chunks 3 and 4 of PhishingWebsites at N = 4096 under the
+defaults, against a prepared statement, one per socket of a node at 32 threads, before
+(7104003, job 26961287) and after (job 26961288), one run each.**
+
+| Chunk | Peak before | Peak after | Prover before | Prover after | Lookups and ranges, before and after |
+|---|---|---|---|---|---|
+| 3 | 74.3 GB | 62.7 GB | 165.0 s | 161.4 s | 55.0 s, 48.9 s |
+| 4 | 73.8 GB | 63.1 GB | 167.2 s | 158.4 s | |
+
+We observe that the peak of a block chunk falls by 15%, 11 GB, and that the lookups
+and ranges are 11% faster, their leaves being read once from narrow columns rather
+than written and read again in the extension. The rest of the prover is within the
+spread of a run. The gain is below the estimate of Section 4, since at N = 4096 the
+largest stack is of 2^28 leaves and the completed witness and the openings now share
+the peak with it.
+
 ## Reproducing
 
     # On the login node, from ~/zktfm-mem (this tree), the dependencies fetched:
@@ -281,3 +313,7 @@ Since the peak is now about half, the next lever is the fraction tree.
     ZKTFM_PROFILE=1 /usr/bin/time -l zktfm prove-offline --taco --run PhishingWebsites_s0_N128_r1_m4096 --cut block
     ZKTFM_PROFILE=1 /usr/bin/time -l zktfm prove-offline --dir exports/v2 --run PhishingWebsites_s0_N512 --cut block --chunk 3
     ZKTFM_EXPORT_DIR_V2=... ZKTFM_WIDTHS=PhishingWebsites_s0_N512 cargo run --release --example memory -- 512 15 block 3
+    # Table 8: from a tree of the parent commit and one of this commit, B its build:
+    sbatch --nodes=1 --ntasks-per-node=2 --ntasks-per-socket=1 --cpus-per-task=32 --time=00:15:00 \
+      --export=ALL,RUN=PhishingWebsites_s0_N4096_r1_m4096,MAP="3 4",PREPARE=1,VERIFY=0,BIN=$HOME/<tree>/bin/zktfm-$B \
+      scripts/scale/phase.sbatch

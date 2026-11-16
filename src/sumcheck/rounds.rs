@@ -9,6 +9,7 @@ use p3_field::{Algebra, ExtensionField, Field};
 use p3_sumcheck::generic_degree::RoundProver;
 use rayon::prelude::*;
 
+use super::fraction::Leaves;
 use super::log2;
 
 /// Per-variable degree of these round polynomials.
@@ -206,13 +207,21 @@ impl<F: Field, EF: ExtensionField<F>> RoundProver<EF> for TripleProver<F, EF> {
 enum Halves<'a, EF> {
     Layer([&'a [EF]; 4]),
     Folded([Vec<EF>; 4]),
+    /// The leaves read through a function, `2^h` per half, until the first fold.
+    Lazy(&'a dyn Leaves<EF>, usize),
 }
 
-impl<EF> Halves<'_, EF> {
-    fn slices(&self) -> [&[EF]; 4] {
+impl<EF: Copy> Halves<'_, EF> {
+    /// `[p0, p1, q0, q1]` at `i`.
+    #[inline]
+    fn get(&self, i: usize) -> [EF; 4] {
         match self {
-            Halves::Layer(h) => *h,
-            Halves::Folded(h) => [&h[0], &h[1], &h[2], &h[3]],
+            Halves::Layer([p0, p1, q0, q1]) => [p0[i], p1[i], q0[i], q1[i]],
+            Halves::Folded([p0, p1, q0, q1]) => [p0[i], p1[i], q0[i], q1[i]],
+            Halves::Lazy(leaves, h) => {
+                let ((p0, q0), (p1, q1)) = (leaves.at(i), leaves.at(i + h));
+                [p0, p1, q0, q1]
+            }
         }
     }
 }
@@ -246,11 +255,22 @@ impl<'a, EF: Field> FractionProver<'a, EF> {
         self.n
     }
 
+    /// The layer of `leaves`, read through them until the first fold.
+    pub fn lazy(eq: Vec<EF>, leaves: &'a dyn Leaves<EF>, lambda: EF) -> Self {
+        let n = log2(leaves.len()) - 1;
+        assert_eq!(eq.len(), 1 << n);
+        Self {
+            n,
+            eq,
+            halves: Halves::Lazy(leaves, 1 << n),
+            lambda,
+        }
+    }
+
     /// After every round: `eq(r, ρ)` and the four values at `ρ`.
     pub fn finish(self) -> (EF, [EF; 4]) {
         assert_eq!(self.n, 0);
-        let [p0, p1, q0, q1] = self.halves.slices();
-        (self.eq[0], [p0[0], p1[0], q0[0], q1[0]])
+        (self.eq[0], self.halves.get(0))
     }
 }
 
@@ -267,14 +287,42 @@ impl<EF: Field> RoundProver<EF> for FractionProver<'_, EF> {
                     fold_first_var_in_place(t, r);
                 }
             }
+            Halves::Lazy(..) => {
+                let half = 1 << (self.n - 1);
+                let mut out: [Vec<EF>; 4] = std::array::from_fn(|_| vec![EF::ZERO; half]);
+                let [a, b, c, d] = &mut out;
+                let halves = &self.halves;
+                a.par_iter_mut()
+                    .zip(b.par_iter_mut())
+                    .zip(c.par_iter_mut().zip(d.par_iter_mut()))
+                    .enumerate()
+                    .with_min_len(MIN_LEN)
+                    .for_each(|(i, ((a, b), (c, d)))| {
+                        let (lo, hi) = (halves.get(i), halves.get(i + half));
+                        let f = |k: usize| r * (hi[k] - lo[k]) + lo[k];
+                        (*a, *b, *c, *d) = (f(0), f(1), f(2), f(3));
+                    });
+                self.halves = Halves::Folded(out);
+            }
         }
         self.n -= 1;
     }
 
     fn round_poly(&self) -> Vec<EF> {
+        // One match out of the loop: each kind of halves has its own loop.
+        match &self.halves {
+            Halves::Layer([p0, p1, q0, q1]) => self.round_with(|i| [p0[i], p1[i], q0[i], q1[i]]),
+            Halves::Folded([p0, p1, q0, q1]) => self.round_with(|i| [p0[i], p1[i], q0[i], q1[i]]),
+            Halves::Lazy(..) => self.round_with(|i| self.halves.get(i)),
+        }
+    }
+}
+
+impl<EF: Field> FractionProver<'_, EF> {
+    fn round_with(&self, get: impl Fn(usize) -> [EF; 4] + Sync) -> Vec<EF> {
         let half = self.eq.len() / 2;
         let l = self.lambda;
-        let (eq, [p0, p1, q0, q1]) = (&self.eq, self.halves.slices());
+        let eq = &self.eq;
         let h = (0..half)
             .into_par_iter()
             .with_min_len(MIN_LEN)
@@ -282,10 +330,11 @@ impl<EF: Field> RoundProver<EF> for FractionProver<'_, EF> {
                 || [EF::ZERO; 3],
                 |acc, i| {
                     let e = line(eq[i], eq[i + half]);
-                    let p0 = line(p0[i], p0[i + half]);
-                    let p1 = line(p1[i], p1[i + half]);
-                    let q0 = line(q0[i], q0[i + half]);
-                    let q1 = line(q1[i], q1[i + half]);
+                    let (lo, hi) = (get(i), get(i + half));
+                    let p0 = line(lo[0], hi[0]);
+                    let p1 = line(lo[1], hi[1]);
+                    let q0 = line(lo[2], hi[2]);
+                    let q1 = line(lo[3], hi[3]);
                     let mut v = [EF::ZERO; 3];
                     for k in 0..3 {
                         v[k] = e[k] * (p0[k] * q1[k] + p1[k] * q0[k] + l * q0[k] * q1[k]);
@@ -338,10 +387,12 @@ mod tests {
         /// The sum over the hypercube, what an honest claim equals.
         fn sum(&self) -> EF {
             let l = self.lambda;
-            let [p0, p1, q0, q1] = self.halves.slices();
             (0..self.eq.len())
                 .into_par_iter()
-                .map(|i| self.eq[i] * (p0[i] * q1[i] + p1[i] * q0[i] + l * q0[i] * q1[i]))
+                .map(|i| {
+                    let [p0, p1, q0, q1] = self.halves.get(i);
+                    self.eq[i] * (p0 * q1 + p1 * q0 + l * q0 * q1)
+                })
                 .sum()
         }
     }

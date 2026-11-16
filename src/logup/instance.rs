@@ -501,31 +501,95 @@ fn coefficients<F: Field, EF: ExtensionField<F>>(scales: &[F], beta: EF) -> Vec<
         .collect()
 }
 
-/// The leaves of a site, the mask over `α − s`, written to its slices of a stack.
-fn fill_site_leaves<F: Field, EF: ExtensionField<F>>(
-    shape: &LookupShape<F>,
-    columns: &[&impl Evals<F>],
+/// A site of a stack: its slice, the coefficients of its tuple, its columns and
+/// its mask.
+struct SiteLeaves<'a, V, EF> {
+    start: usize,
+    len: usize,
+    coeffs: Vec<EF>,
+    columns: &'a [&'a V],
+    real: Box<dyn Fn(usize) -> bool + Send + Sync>,
+}
+
+/// The leaves of a stack, read from the columns of its sites: on the slice of a
+/// site, its mask over `α − s`, and `0 / 1` where no site lies. They are never held
+/// in the extension (`fraction::Leaves`).
+struct StackLeaves<'a, F, V, EF> {
+    len: usize,
     alpha: EF,
-    beta: EF,
-    p: &mut [EF],
-    q: &mut [EF],
-) {
-    let scales: Vec<F> = shape.columns.iter().map(|&(_, c)| c).collect();
-    let coeffs = coefficients(&scales, beta);
-    let real = shape.layout.real_fn();
-    assert_eq!(p.len(), shape.layout.len());
-    assert_eq!(q.len(), shape.layout.len());
-    p.par_iter_mut()
-        .enumerate()
-        .with_min_len(1 << 12)
-        .for_each(|(x, o)| *o = EF::from_bool(real(x)));
-    q.par_iter_mut()
-        .enumerate()
-        .with_min_len(1 << 12)
-        .for_each(|(x, o)| {
-            let s: EF = columns.iter().zip(&coeffs).map(|(t, &c)| c * t.at(x)).sum();
-            *o = alpha - s;
-        });
+    sites: Vec<SiteLeaves<'a, V, EF>>,
+    field: std::marker::PhantomData<fn() -> F>,
+}
+
+impl<'a, F: Field, V, EF: Field> StackLeaves<'a, F, V, EF> {
+    fn new(
+        shape: &InstanceShape<F>,
+        stack: &Stack,
+        columns: &'a [Vec<&'a V>],
+        alpha: EF,
+        beta: EF,
+    ) -> Self
+    where
+        EF: ExtensionField<F>,
+        V: Evals<F>,
+    {
+        let sites = stack
+            .sites
+            .iter()
+            .map(|m| {
+                let site = &shape.lookups[m.site];
+                let scales: Vec<F> = site.columns.iter().map(|&(_, c)| c).collect();
+                assert_eq!(site.layout.len(), 1 << m.vars);
+                SiteLeaves {
+                    start: m.selector << m.vars,
+                    len: 1 << m.vars,
+                    coeffs: coefficients(&scales, beta),
+                    columns: &columns[m.site],
+                    real: Box::new(site.layout.real_fn()),
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            sites
+                .windows(2)
+                .all(|w| w[0].start + w[0].len <= w[1].start)
+        );
+        Self {
+            len: 1 << stack.vars,
+            alpha,
+            sites,
+            field: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<V, F, EF> fraction::Leaves<EF> for StackLeaves<'_, F, V, EF>
+where
+    F: Field,
+    EF: ExtensionField<F>,
+    V: Evals<F>,
+{
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    fn at(&self, x: usize) -> (EF, EF) {
+        let k = self.sites.partition_point(|m| m.start <= x);
+        match k.checked_sub(1).map(|k| &self.sites[k]) {
+            Some(m) if x < m.start + m.len => {
+                let x = x - m.start;
+                let s: EF = m
+                    .columns
+                    .iter()
+                    .zip(&m.coeffs)
+                    .map(|(t, &c)| c * t.at(x))
+                    .sum();
+                (EF::from_bool((m.real)(x)), self.alpha - s)
+            }
+            _ => (EF::ZERO, EF::ONE),
+        }
+    }
 }
 
 /// The leaves of the table: the multiplicities over `α − t`.
@@ -669,34 +733,25 @@ where
     let mut values = vec![Vec::new(); shape.lookups.len() + 1];
     let mut lookups = vec![Vec::new(); shape.lookups.len()];
     for (k, stack) in stacks.iter().enumerate() {
-        let mut p = vec![EF::ZERO; 1 << stack.vars];
-        let mut q = vec![EF::ONE; 1 << stack.vars];
-        // The sites of a stack are disjoint slices in increasing order: each fills
-        // its own, side by side.
-        {
-            let (mut rest_p, mut rest_q, mut at) = (&mut p[..], &mut q[..], 0usize);
-            let mut slices = Vec::with_capacity(stack.sites.len());
-            for m in &stack.sites {
-                let (start, len) = (m.selector << m.vars, 1usize << m.vars);
-                let (_, tail) = rest_p.split_at_mut(start - at);
-                let (sp, tail_p) = tail.split_at_mut(len);
-                let (_, tail) = rest_q.split_at_mut(start - at);
-                let (sq, tail_q) = tail.split_at_mut(len);
-                slices.push((m.site, sp, sq));
-                (rest_p, rest_q, at) = (tail_p, tail_q, start + len);
-            }
-            slices.into_par_iter().for_each(|(site, sp, sq)| {
-                fill_site_leaves(&shape.lookups[site], &columns[site], alpha, beta, sp, sq)
-            });
-        }
+        let leaves = StackLeaves::new(shape, stack, columns, alpha, beta);
+        // The tests' forging prover changes the leaves, which it then holds.
         #[cfg(test)]
-        tamper(k, alpha, &mut p, &mut q);
-        let tree = FractionTree::new(p, q);
+        let held = {
+            use fraction::Leaves as _;
+            let (mut p, mut q): (Vec<EF>, Vec<EF>) = (0..leaves.len())
+                .into_par_iter()
+                .map(|x| leaves.at(x))
+                .unzip();
+            tamper(k, alpha, &mut p, &mut q);
+            (p, q)
+        };
+        #[cfg(test)]
+        let leaves = fraction::Held(&held.0, &held.1);
+        let tree = FractionTree::above(&leaves);
         let (p, q) = tree.root();
         t.observe_exts(&[p, q]);
         let fs = shape.stack_shape(k, stack);
-        let (proof, leaves) = fraction::prove(&fs, &tree, &fs.root_claims(p, q), t)?;
-        drop(tree);
+        let (proof, leaves) = fraction::prove_lean(&fs, tree, &leaves, &fs.root_claims(p, q), t)?;
         // The columns of the sites at their points, side by side; sent in order.
         let at_leaves: Vec<(Vec<EF>, Vec<EF>)> = stack
             .sites
