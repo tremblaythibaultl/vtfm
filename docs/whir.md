@@ -53,10 +53,13 @@ variables. Within a stack the tables are placed the largest first, so that every
 is an aligned slice, i.e. the stack at a point whose leading coordinates are the
 table's selector. Both sides derive the stacks from the members alone. Each stack is
 one WHIR commitment, a Merkle root under BLAKE2s-256 over its Reed-Solomon encoding, and
-the commitment of a group is the list of the roots of its stacks.
+the commitment of a group is the list of the roots of its stacks. Since the section
+"Trees of stacks" below, the stacks of a group of more than one share Merkle trees, and
+the commitment is the list of the roots of its trees.
 
 *Openings.* A claim on a box is a claim on its stack at a point with Boolean leading
-coordinates. The claims on a stack are batched into one by the `batch` driver of M2,
+coordinates. This paragraph describes the opening of a tree of one stack; the section
+"Trees of stacks" gives that of several. The claims on a stack are batched into one by the `batch` driver of M2,
 which fills only the slice of each such claim (M5), and WHIR opens the stack at the
 batched point, one claim per WHIR proof. The opening of a group is therefore, per
 stack with a claim, the values of the boxes, the batch and one WHIR proof. A first
@@ -80,6 +83,123 @@ table, under unique decoding, release build (`cargo test --release --lib pcs::wh
 The times of one run vary by up to a factor of two on this machine: the same opening
 of one table under the Johnson bound took 0.16 s and 0.41 s in two runs. We observe
 that the opening grows by 16 bytes per box and the verifier by 9 µs per box.
+
+## Trees of stacks
+
+A stack is opened by a WHIR proof of about 320 KB at 2^24 entries, and a group of many
+stacks paid one such proof per stack with a claim. The advice of a block chunk at
+N = 4096 is about 260 stacks, i.e. 85 MB of openings against 1.9 MB of sumcheck
+messages (`scale.md`, Section 2), and the number of stacks grows as N². This section
+describes how the stacks of a group now share Merkle trees and one WHIR proof per tree,
+argues its soundness and gives its cost. The code is `src/pcs/whir/tree.rs`, driven by
+`src/pcs/whir.rs`.
+
+*The commitment.* The stacks of a group of more than one take the size of the largest,
+zero beyond their boxes, so that a stack of 2^23 next to stacks of 2^24 does not cost
+a tree of its own. Consecutive stacks of one size form a tree, at most
+`WhirParams::tree` of them, 2^16 by default, which no commitment reaches. Each stack is
+encoded as WHIR encodes a stack alone: the stack transposed into rows of 2^4 entries,
+each column encoded at the rate 1/2, so that a stack of 2^24 has 2^21 rows of 16
+elements. The leaf of the tree at row j is the chain over the stacks of their rows
+there, `d_k = H(d_{k−1} || row_k)` from `d_0 = 0`, under BLAKE2s-256 with its own
+personalisation, `chain`. As such, the prover encodes and hashes the stacks one at a
+time and keeps 32 bytes per row, and the tree over the 2^21 leaves is built once all
+the stacks are hashed. A tree of one stack is WHIR's own commitment, as before, and
+`tree = 1` gives the protocol of one tree per stack.
+
+*The opening.* The opening of a tree with a claim works as follows:
+
+1. Each stack with a claim is opened as before: the values of its boxes are sent and
+   the claims on it are batched into one, `f_i(r_i) = v_i`;
+2. The prover sends the `v_i`, the verifier draws `μ_i`, and a sumcheck of degree two
+   over the `n` variables of the stacks proves `Σ_i μ_i v_i = Σ_x Σ_i μ_i eq(r_i, x) f_i(x)`.
+   It ends at a point `ρ` with the values `u_i = f_i(ρ)`, which the verifier checks
+   against the last sum, `Σ_i μ_i eq(r_i, ρ) u_i`. A tree with one stack with a claim
+   skips it, `ρ = r_1`;
+3. The prover sends the `u_i`, the verifier draws one coefficient `γ_i` per stack with
+   a claim, and WHIR proves `g(ρ) = Σ_i γ_i u_i` for `g = Σ_i γ_i f_i`. Its first oracle
+   is the combination of the stacks' codewords: at every row it queries, the proof
+   sends the row of every stack of the tree, the verifier recomputes the leaf from them
+   and checks it against the root, and folds `Σ_i γ_i row_i` as WHIR folds a row. Every
+   later round is WHIR's own, on the folds of `g`.
+
+The rounds of WHIR are those of `p3-whir`, replayed by our code on its transcript
+driver, so that its parameters, its query counts and its grinding are unchanged; the
+committed row of the shape, which its domain separator binds, is the width of the
+tree's rows. The prover makes the sumcheck of step 2 from two tables of 2^12 entries per
+stack, the stack with its last 12 variables at its `r_i`, made while the batch holds the
+stack, and the stack with its first 12 at `ρ`, which reads the stack once more.
+
+*Soundness.* We keep the parameters of WHIR and unique decoding. The opening adds three
+error terms, for `|EF| = p^2 ≥ 2^127.99` and a domain of `2^(n+1)` rows:
+
+1. The coefficients `μ_i` and the `n` rounds of degree two of step 2 err with
+   probability at most `(2n + 1) / p^2`, i.e. 2^-122.4 at n = 24;
+2. The combination: if the stacks' words have no correlated agreement at the distance
+   WHIR's unique decoding uses, below `(1 − ρ)/2` for the rate ρ, then `g` is close to
+   the code for at most a fraction `2^(n+1) / p^2` of the `γ`, by the proximity gap of
+   Reed-Solomon codes for affine spaces in the unique decoding regime [BCIKS20,
+   Theorem 1.6]: 2^-103 at n = 24, with independent coefficients, against `k` times
+   this for the powers of one `γ`;
+3. Otherwise each stack decodes to one codeword `f̂_i`, and if some `f̂_i(ρ) ≠ u_i`, then
+   `Σ_i γ_i f̂_i(ρ) = Σ_i γ_i u_i` with probability `1 / p^2`, since the `γ_i` are drawn
+   after the `u_i`.
+
+When none of these happens, `g` is close to the code and its decoding is false at `ρ`,
+which WHIR refuses but for its own error, 97.6 bits at 2^24. The union of one opening
+is then 97.6 bits, as before. The leaves bind the rows by the collision resistance of
+BLAKE2s-256, as the leaves of a stack did, the chain having as many links as the tree
+has stacks, which the verifier derives from the members. The tests of `pcs::whir`
+check that a changed row of one stack, a changed value at `ρ`, a changed message of
+step 2, a stack's opening dropped, the roots of two trees swapped, trees of another
+width and a prover whose stacks are not the committed ones are refused
+(`trees_open_and_reject`), and that the opening of `commit_lean` is that of `commit`,
+byte for byte, with the codewords kept or made again (`lean_is_the_same_proof`).
+
+*Cost.* A stack of a tree costs its rows at the queries of the first oracle, 203
+queries of 16 elements, i.e. 25,984 bytes, its batch and its value at `ρ`. The rest of
+WHIR's proof, its later rounds and the Merkle paths, is paid once per tree. Table 1b
+measures it on the development machine.
+
+**Table 1b: k stacks of 2^n, one claim on each, committed by `commit_lean` with the
+roots alone, in trees of one stack and in one tree (`cargo test --release --lib
+pcs::whir -- --ignored trees_cost`), one run each.**
+
+| Stacks | Trees of one: commit, open, verify | Bytes | One tree: commit, open, verify | Bytes |
+|---|---|---|---|---|
+| 2 of 2^20 | 0.035 s, 0.14 s, 2.5 ms | 419,610 | 0.033 s, 0.11 s, 1.4 ms | 233,810 |
+| 4 of 2^20 | 0.056 s, 0.33 s, 4.5 ms | 830,028 | 0.051 s, 0.15 s, 1.4 ms | 289,442 |
+| 8 of 2^20 | 0.12 s, 0.55 s, 9.1 ms | 1,661,520 | 0.10 s, 0.26 s, 1.8 ms | 393,954 |
+| 16 of 2^20 | 0.24 s, 1.01 s, 17.9 ms | 3,320,088 | 0.21 s, 0.46 s, 2.3 ms | 608,866 |
+| 2 of 2^22 | 0.13 s, 0.48 s, 2.7 ms | 479,130 | 0.12 s, 0.32 s, 1.5 ms | 266,066 |
+| 4 of 2^22 | 0.24 s, 0.85 s, 5.2 ms | 958,412 | 0.22 s, 0.54 s, 1.7 ms | 318,978 |
+
+We observe that a stack adds 26.9 KB to a tree at 2^20 and 26.5 KB at 2^22, against
+207 KB and 240 KB for a proof of its own, and that the tree is faster to commit, to
+open and to verify: it hashes no Merkle tree per stack and runs WHIR once. As such, the
+advice of a block chunk at N = 4096, 4.5 · 10⁹ committed entries in about 260 stacks of
+2^24, would be opened by about 260 · 27 KB + 0.3 MB ≈ 7.3 MB rather than 85 MB, a factor
+of 11.6 (estimate), and at N = 8192, 1.6 · 10¹⁰ entries in about 950 stacks, by about
+26 MB rather than about 280 MB, a factor of 10.8 (estimate). The one-time phase would
+then be of about 0.1 GB at N = 4096 and 0.35 GB at N = 8192 rather than 987 MB and
+3.25 GB (estimate, every chunk scaled as its block chunk). The rows of the stacks are
+then 93% of the opening, and they are the floor of this design: a query must read 16
+elements of every stack to fold their combination.
+
+On TACO's one-time phase of `cmc_s0_N128_r1_m4096` cut by blocks, a block chunk commits
+3.0 · 10⁷ entries in two stacks, which were two trees, one of 2^24 and one of 2^23 or
+2^24, and are now one tree of two stacks of 2^24. Its openings fall from 1.56 MB to
+1.30 MB, the advice being one of several commitments the chunk opens, and the proofs of the
+phase from 34.5 MB to 31.4 MB. The commitments take 6.8 s against 5.5 s, the second
+stack of each block chunk being encoded at 2^24 rather than 2^23, the openings 14.2 s
+against 14.5 s, and the prover of the phase 39.4 s in both; the verifier takes 0.98 s
+against 1.08 s and the peak RSS 3.3 GB against 4.2 GB. On TabPFN v2's one-time phase of `PhishingWebsites_s0_N128` cut by blocks, a block
+chunk commits 5.5 to 6.3 · 10⁷ entries in three or four stacks, now one tree. Its
+openings fall from 1.97 to 2.18 MB to 1.39 to 1.44 MB, the proofs of the phase from
+30.1 MB to 23.2 MB, the prover takes 56.7 s against 55.0 s, the verifier 0.67 s
+against 0.70 s, and the peak RSS 5.2 GB against 4.9 GB, the codewords of the padded
+stacks being kept below 2^26 entries. The gain at N = 128 is small since the advice is
+a small part of a chunk's openings there; it grows with the number of stacks.
 
 ## Parameters and security
 
@@ -135,7 +255,9 @@ through. Every round of the protocols of a proof reaches 100 bits at least:
    instance alone, `ceil(log2(N + M)) − 26`, i.e. none for an instance of at most 2^26 leaves, binds them in
    the transcript and checks the witness, so that each instance reaches 100 bits; the
    tuple compression by β errs with probability below w / p^2 for w columns;
-3. Each error term of WHIR is of 100 bits at least, by `p3-whir`'s configuration.
+3. Each error term of WHIR is of 100 bits at least, by `p3-whir`'s configuration. A
+   tree of several stacks adds the terms of the section "Trees of stacks", below
+   2^-103 together.
 
 The union bound over a whole proof is lower, since a proof has many rounds and
 several openings, and we report it without composing it more finely. The openings
@@ -145,6 +267,11 @@ sumchecks add below 2^-100. A block chunk at N = 1024 opens about 84 stacks
 88 bits. The views proof of `com_W` below opens 16 commitments once. These are union
 bounds over every opening a prover runs, which a statement of a fixed security would
 budget, e.g. by raising the bits per term of WHIR at M8; they do not bound one round.
+Since the trees of stacks, an opening is one per tree rather than one per stack.
+On PhishingWebsites at N = 1024 a block chunk opens 6 trees, i.e. 95.3 bits, and the
+one-time phase cut by blocks 72, i.e. 91.8 bits, with the combinations of the trees
+counted (`tests/tabpfn.rs`, `security_budget`); a query is unchanged, 3 trees and
+96.0 bits.
 
 *The transcript.* WHIR runs on the transcript of the proof, the hash chain over
 BLAKE2s-256 of `sumcheck.md`, which the `Transcript` trait now asks to sample uniform

@@ -994,10 +994,10 @@ fn queries_under_whir() {
         // The first opening is that of com_W, the parameters: a value of a box is
         // refused by the sum, a grinding witness of its WHIR proof by WHIR alone.
         let mut bad = proof.clone();
-        bad.openings[0].0[0].values[0] += EF::ONE;
+        bad.openings[0].0[0].stacks[0].values[0] += EF::ONE;
         assert!(verdict(&bad, &trusted).is_err());
         let mut bad = proof.clone();
-        bad.openings[0].0[0].whir.whir.final_pow_witness += F::ONE;
+        bad.openings[0].0[0].proof.whir_mut().final_pow_witness += F::ONE;
         assert!(matches!(
             verdict(&bad, &trusted),
             Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("WHIR")
@@ -1131,7 +1131,8 @@ fn batched_queries() {
 
 /// The union bound of whole proofs (M8, `docs/m8.md`): for a query alone and in
 /// batches, each block chunk and the whole one-time phase at N = 1024, the error of
-/// every WHIR opening, one per stack with a claim, as `p3-whir` composes it, and of
+/// every WHIR opening, one per tree of stacks, as `p3-whir` composes it, with the
+/// combination of the stacks of a tree of several, `2^(nv + 1) / p^2`, and of
 /// every LogUp instance at its challenge α, `2 · leaves / p^2` divided by its grinding,
 /// at 100 and 110 bits per WHIR term and per LogUp instance. Graphs and layouts only,
 /// no proof; it prints the bits.
@@ -1168,15 +1169,20 @@ fn security_budget() {
         }
         let mut stacks = Vec::new();
         for g in groups.iter().chain([&advice]) {
-            stacks.extend(pcs[0].stack_vars(g).unwrap());
+            stacks.extend(pcs[0].tree_vars(g).unwrap());
         }
         let mut out = [[0f64; 2]; 2];
         for (w, pcs) in pcs.iter().enumerate() {
-            for &nv in &stacks {
+            for &(nv, k) in &stacks {
                 let bits = *whir_bits[w]
                     .entry(nv)
                     .or_insert_with(|| pcs.security(nv, 1).unwrap().0);
-                out[w][0] += (-bits).exp2();
+                let combination = if k > 1 {
+                    ((nv + 1) as f64 - p2).exp2()
+                } else {
+                    0.0
+                };
+                out[w][0] += (-bits).exp2() + combination;
             }
         }
         let mut pows = [Vec::new(), Vec::new()];
@@ -1197,7 +1203,7 @@ fn security_budget() {
     let report = |name: &str, s: usize, i: usize, e: [[f64; 2]; 2], pows: &[Vec<usize>; 2]| {
         let total = |w: usize, l: usize| bits(e[w][0] + e[l][1] + rounds);
         eprintln!(
-            "{name}: {s} stacks, {i} instances; WHIR alone {:.1} / {:.1} bits, LogUp alone {:.1} / {:.1}; \
+            "{name}: {s} trees, {i} instances; WHIR alone {:.1} / {:.1} bits, LogUp alone {:.1} / {:.1}; \
              union at (100, 100) {:.1}, (110, 100) {:.1}, (110, 110) {:.1}; \
              grinding bits at 100: max {}, sum {}; at 110: max {}, sum {}",
             bits(e[0][0]),

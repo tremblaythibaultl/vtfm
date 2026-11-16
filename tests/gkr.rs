@@ -385,10 +385,10 @@ fn small_toy_under_whir() {
     verdict(&proof, b"toy").unwrap();
     let last = proof.openings.len() - 1;
     let mut bad = proof.clone();
-    bad.openings[last].0[0].values[0] += EF::ONE;
+    bad.openings[last].0[0].stacks[0].values[0] += EF::ONE;
     assert!(verdict(&bad, b"toy").is_err());
     let mut bad = proof.clone();
-    bad.openings[last].0[0].whir.whir.final_pow_witness += F::ONE;
+    bad.openings[last].0[0].proof.whir_mut().final_pow_witness += F::ONE;
     assert!(rejected_by_pcs(&verdict(&bad, b"toy"), "WHIR"));
     // The advice's opening of the proof of another statement, here another label,
     // which is valid there: replayed here, its values are those of other points.

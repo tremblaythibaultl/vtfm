@@ -93,6 +93,26 @@ against 7.8 million. The peak of block 3 is now the lookups, 45 GB, at the end o
 completed witness, 40 GB, plus the transient of the wide table. TACO proves the same
 bytes under both settings (cmc at N = 128, 14 chunks).
 
+*Trees of stacks.* Since `whir.md`, section "Trees of stacks", the stacks of a group
+share Merkle trees and a tree is opened by one WHIR proof, which changes what the
+commitment keeps and what the opening makes again. The commitment encodes the stacks
+one at a time and keeps, per tree, a chain of 32 bytes per row of the codewords, 64 MB
+for stacks of 2^24, then the tree over these leaves, 128 MB. Above 2^26 entries it
+keeps the roots alone, as before; below, the codewords and the tree. The opening reads
+each stack with a claim for its batch, as before, then three times more, one stack at a
+time: for the second half of the sumcheck which moves the claims to one point (a table
+of 2^12 entries per stack), for the combination `g` of the stacks, which it holds in
+the extension, 256 MB, and for the codeword of every stack of the tree, from which it
+keeps the rows at the queries, 26 KB per stack, and remakes the leaves and checks the
+root. As such, no stage holds more than one stack, its codeword and its table of the
+batch, plus `g`, WHIR's weights on it, 256 MB, and the leaves and their tree, 192 MB:
+about 1.1 GB per tree whatever its number of stacks (estimate), against about 0.9 GB
+for the second commitment of one stack before (estimate). The peak of a block chunk at
+N = 8192, 443 GiB, is that of its witness and its lookups (Section 1), so that we expect
+it to move by less than 1 GB (estimate). On TACO's one-time phase at N = 128, the peak
+RSS fell from 4.2 GB to 3.3 GB. The opening no longer hashes a Merkle tree per stack nor
+runs WHIR per stack, and it is faster at 2^20 and 2^22 (`whir.md`, Table 1b).
+
 ## 3. The layouts of the phase
 
 A node of 768 GB now holds 18 block chunks at N = 2048, where it held 6 before, and

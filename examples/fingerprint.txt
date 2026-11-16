@@ -1,14 +1,14 @@
-# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9; the 9 lines under WHIR move with the rates of its rounds, 2^-2 more per round where p3-whir halves the domain (docs/speed.md, Section 5), and the trivial query stands; the 3 lines of the defaults of the binary and of the wide tables added with them (docs/speed.md, Sections 6 and 7)
-views: 1a28b67af68e8d2d8a8cb7760cc02827b145b1a939bd6030247007520111f049
-query: 6085d6b7405447bdc245099225e2a44818a1ad55aee67b43a00a5648da87e7dd
-batch of 2: 9da7c4f87c1ad836bdb8636b6599ccfe2a6a662e482d70f026c667fdde06ed78
-block 3: 405ebd93e193bb4fa3fde6aa8f823d5b4984e1ff835c1cafaeeff78359bb3041
-prep: 892eec0483f6144aceb829009c02cdd487ad20cda56870312eee42da67c580a0
-raw query: f40961ae0014d3b49b1106783b976d855dc92c3d934685bef3fec6d59c9c035b
-block 3, reduced quotients: cbb9970b60e15173b9034233809ce3a365fbf12b605a06888e47e4700a5e7c98
-query, limbs of 16: 9c509c50bbdef597d9f2657b34dfe21ec01e5575232b85246a37ce679aa26bc6
-query, the defaults of prove-online: 3079abf03d0ee60b5ea2279a7b5f3fa82c091ee8853dbd26297f18b2501e78b4
-block 3, the defaults of prove-offline: afd95bc6ae21cf80fae31d40752423166050c20c9916f1d4a016b7bbfea5a319
-block 3, wide tables at every site: b0c0d4756586628761dc5e5a7f1341151044bd43a314b2f40fd975b7863d465c
-column 3 0: 499dc08055682d7fb15e77d6494c1e6d0c6ce9c4b8ecb786c5d222eca4195f83
+# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9; the 9 lines under WHIR move with the rates of its rounds, 2^-2 more per round where p3-whir halves the domain (docs/speed.md, Section 5), and the trivial query stands; the 3 lines of the defaults of the binary and of the wide tables added with them (docs/speed.md, Sections 6 and 7); the 12 lines under WHIR move with the trees of stacks, whose width the label of WHIR binds (docs/whir.md, "Trees of stacks"), and the trivial query stands
+views: f0efdc89a75399772ba8940057fd5951a0d2b6b6b1083598d8b05fdb21e5516b
+query: 5c300538c70bb84d8ab05c4bbbff90d88cd5ce57aa9705abd09d32c6777dad66
+batch of 2: a9f0b2ae1f652ca0c4ea05283d02b97c93b15ee6caf696023ff429aa70dd358e
+block 3: 5983f4c88f1a3fdd848010ce051c7d56c6831fc1503a63072a433e6a03f7edcb
+prep: fef02c2ac490c63d2f2818f133fc5239b24bc6da85ad5900f677696d50345936
+raw query: 6abb4eb4611942e492aa35eb674f1dc8ef19e5e8492fc1604f91af5d67873359
+block 3, reduced quotients: be8b2d1fb491147808fc8bbad545c78304510bf68d6d8b615d031383d3c1e4ef
+query, limbs of 16: e4472067e445a3329a0fd582263b0f03d536b08b6b983aa5b7484cf9dd0786af
+query, the defaults of prove-online: e74d45e16d49284f0083c0b3d5f98de1ddd885d30a285b3974095dfeb67b300e
+block 3, the defaults of prove-offline: dc2ce638938c940f50001523a193fcbc85da65c05f1c4b85f85d60899feea978
+block 3, wide tables at every site: 28bb6def8888d791e595f018cdca5be2c087429b674a93b2f9ecafe561ba2c9f
+column 3 0: 387b135e00204df93178b9fb5389da129a7f403e1fcf00d4fdd0dd45a3b61ee3
 trivial query: fb4f60cd52e06264b999a39de44b23c3f3784f2378ce6410a5030fd8b11e4049

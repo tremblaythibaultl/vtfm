@@ -1067,13 +1067,16 @@ fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
     assert_eq!(digest, off.com_kv.digest());
     let last = proof.chunks.len() - 1;
     let mut bad = proof.clone();
-    bad.chunks[last].1.openings[0].0[0].values[0] += EF::ONE;
+    bad.chunks[last].1.openings[0].0[0].stacks[0].values[0] += EF::ONE;
     assert!(matches!(
         verdict(&bad),
         Err(TabpfnError::Gkr(GkrError::Pcs(_)))
     ));
     let mut bad = proof.clone();
-    bad.chunks[0].1.openings[0].0[0].whir.whir.final_pow_witness += F::ONE;
+    bad.chunks[0].1.openings[0].0[0]
+        .proof
+        .whir_mut()
+        .final_pow_witness += F::ONE;
     assert!(matches!(
         verdict(&bad),
         Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("WHIR")

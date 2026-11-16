@@ -11,7 +11,11 @@
 //! loses less than 2^-31 of a bit per word. A leaf and a node are told apart by the
 //! personalisation of their parameters, `leaf` and `node`, so that the two never share
 //! a function and a leaf of 16 elements is two blocks of BLAKE2s; every other use of
-//! the hash (`ByteHash`) is the plain BLAKE2s-256.
+//! the hash (`ByteHash`) is the plain BLAKE2s-256. The leaf of a tree of several
+//! stacks (`pcs::whir`) is a chain over the stacks of the rows at one position, under
+//! a third personalisation, `chain`: `d_i = H(d_{i-1} || row_i)` from `d_0 = 0`, so
+//! that the stacks are hashed one at a time and only the 32 bytes of `d` are kept per
+//! position.
 
 use std::sync::LazyLock;
 
@@ -33,6 +37,7 @@ fn params(personal: &[u8]) -> Params {
 
 static LEAF: LazyLock<Params> = LazyLock::new(|| params(b"leaf"));
 static NODE: LazyLock<Params> = LazyLock::new(|| params(b"node"));
+static CHAIN: LazyLock<Params> = LazyLock::new(|| params(b"chain"));
 
 /// The digests of `messages`, of equal lengths, back to back, under `params`, through
 /// the lanes of `blake2s_simd`.
@@ -153,6 +158,44 @@ impl<T: PackedValue<Value = F>> CryptographicHasher<T, [T; 4]> for LeafHash {
     }
 }
 
+/// One link of the chain of a tree's leaf: `H(digest || row)` under `chain`.
+pub fn chain_one(digest: &[F; 4], row: &[F]) -> [F; 4] {
+    let mut state = CHAIN.to_state();
+    for &x in digest.iter().chain(row) {
+        state.update(&bytes_of(x));
+    }
+    to_field(state.finalize().as_array())
+}
+
+/// The links of the chains of every position at once: `digests[j]` becomes
+/// `H(digests[j] || rows[j])`, for `rows` of `width` elements back to back, through the
+/// lanes of `blake2s_simd` and the threads of rayon.
+pub fn chain_rows(digests: &mut [[F; 4]], rows: &[F], width: usize) {
+    use rayon::prelude::*;
+    assert_eq!(rows.len(), digests.len() * width);
+    let len = 8 * (4 + width);
+    digests
+        .par_chunks_mut(MAX_LANES)
+        .zip(rows.par_chunks(MAX_LANES * width))
+        .for_each(|(ds, rs)| {
+            let mut messages = vec![0u8; len * ds.len()];
+            for ((m, d), r) in messages
+                .chunks_exact_mut(len)
+                .zip(ds.iter())
+                .zip(rs.chunks(width))
+            {
+                for (j, &x) in d.iter().chain(r).enumerate() {
+                    m[8 * j..8 + 8 * j].copy_from_slice(&bytes_of(x));
+                }
+            }
+            let mut out = [[0u8; 32]; MAX_LANES];
+            many(&CHAIN, &messages, &mut out[..ds.len()]);
+            for (d, o) in ds.iter_mut().zip(&out) {
+                *d = to_field(o);
+            }
+        });
+}
+
 /// The compression of two Merkle digests into their parent's, of one pair or of one
 /// pair per lane of a packed `T`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -217,6 +260,28 @@ mod tests {
         assert_ne!(leaf, NodeHash.compress(pair));
         let bytes: Vec<u8> = values.iter().flat_map(|&x| bytes_of(x)).collect();
         assert_ne!(leaf, to_field(&ByteHash.hash_slice(&bytes)));
+    }
+
+    /// The chain of many positions agrees with the chain of one, and differs from the
+    /// leaf of the same row.
+    #[test]
+    fn chain_rows_matches_one() {
+        let width = 16;
+        let n = 37;
+        let rows: Vec<F> = (0..n * width)
+            .map(|j| F::from_u64(j as u64 * 7 + 3))
+            .collect();
+        let mut digests = vec![[F::ZERO; 4]; n];
+        chain_rows(&mut digests, &rows, width);
+        chain_rows(&mut digests, &rows, width);
+        for (j, d) in digests.iter().enumerate() {
+            let row = &rows[j * width..(j + 1) * width];
+            assert_eq!(*d, chain_one(&chain_one(&[F::ZERO; 4], row), row));
+        }
+        assert_ne!(
+            chain_one(&[F::ZERO; 4], &rows[..width]),
+            LeafHash.hash_slice(&rows[..width])
+        );
     }
 
     /// The plain hash is BLAKE2s-256, by a vector of RFC 7693, in one piece or many.

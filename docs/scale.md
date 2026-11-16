@@ -3,8 +3,8 @@
 This note measures the one-time phase and the queries of TACO at N = 4096 and
 N = 8192, one shard each (`N_max` = N, r = 1%), on PhishingWebsites, seed 0 of the
 split of the earlier TACO study. Section 1 gives the changes the measurement needed,
-Section 2 the one-time phase, Section 3 the queries and Section 4 what follows from
-them. Every phase below is accepted by `verify-offline --taco`. The runs are on
+Section 2 the one-time phase, Section 3 the queries, Section 4 the stacks of a
+commitment opened together and Section 5 what follows. Every phase below is accepted by `verify-offline --taco`. The runs are on
 Rorqual CPU nodes (2 × AMD EPYC 9654, 768 GB) with the binary of the working tree of
 2026-11-16 (`scripts/scale/`, the outputs in `~/zktfm-mem/runs/` on Rorqual).
 
@@ -91,14 +91,42 @@ We observe that a query at N = 8192 costs 7% more than at N = 4096, its context 
 rows against 41, and that the raw row adds less than 1%. At 32 threads every query is 4 to
 9% slower. A batch of 8 costs 0.94 s per query and 1.03 MB per query.
 
-## 4. What follows
+## 4. The stacks opened together
 
-TACO now proves a shard of 8192 rows, at a one-time phase of 14.4 minutes on 12 nodes
-and queries of 1.6 s. Two costs of the one-time phase stand out. Its proofs are of
-3.25 GB, 98% of them openings, which batching the stacks of a commitment would cut by
-a large factor; and its block chunks are bound by memory, 443 GiB each, which the
-narrow values of `memory.md`, Section 4 would bring to about half (estimate). The cut by columns
-bounds the memory but not the proof size, which it increases.
+The stacks of a commitment now share Merkle trees, and each tree is opened by one
+proof of WHIR (`whir.md`, "Trees of stacks"), where each stack had its own. A stack
+then adds about 27 KB to its tree's opening, against about 320 KB as a proof of its
+own. The same layouts as Table 1, with the statement prepared, measure it (jobs
+26920736 and 26920739, the binary of the working tree after 3c636a0).
+
+**Table 3: the one-time phase with the stacks opened by trees, against Table 1 under
+`--prepare`.**
+
+| N | Latency | Block chunk: prover, peak, proof | Proofs (binary) | JSON | `verify-offline` |
+|---|---|---|---|---|---|
+| 4096, one proof per stack | 292 s | 174 to 226 s, 130 GiB, 86 MB | 987 MB | 3.05 GB | 10.5 s to read, 1.2 s |
+| 4096, trees | 256 s | 167 to 190 s, 129 GiB, 10.7 MB | 138 MB | 0.43 GB | 0.7 s to read, 1.0 s |
+| 8192, one proof per stack | 864 s | 673 to 690 s, 443 GiB, 286 MB | 3.25 GB | 9.97 GB | 35 s to read, 3.4 s |
+| 8192, trees | 873 s | 654 to 697 s, 442 GiB, 28.7 MB | 343 MB | 0.96 GB | 3.2 s to read, 1.2 s |
+
+We observe that the proofs of the one-time phase are 7.2 times smaller at N = 4096
+and 9.5 times smaller at N = 8192, and those of a block chunk 8.1 and 10.0 times, for
+the same prover time and peak memory. The phase at N = 4096 is 12% faster, the
+difference lying in the openings; at N = 8192 its latency is within the spread of
+its chunks. The verifier reads the proofs 11 to 15 times faster and accepts them faster. The
+`com_KV` it returns is that of Table 1, at both sizes. The queries are unchanged, their
+openings being of one tree already: at N = 8192 a query is of 1.60 s, 0.18 s to verify
+and 1.86 MB, and a batch of 8 of 7.49 s and 7.71 MB against 8.27 MB (jobs 26920737 and
+26920740).
+
+## 5. What follows
+
+TACO now proves a shard of 8192 rows, at a one-time phase of 14.6 minutes on 12 nodes
+with proofs of 343 MB, and queries of 1.6 s. The stacks' rows are now about 93% of an
+opening, since every query of WHIR reads 16 entries of every stack, which bounds what
+trees alone can save. The block chunks remain bound by memory, 442 GiB each, which the
+narrow values of `memory.md`, Section 4 would bring to about half (estimate). The cut
+by columns bounds the memory but not the proof size, which it increases.
 
 ## Reproducing
 
