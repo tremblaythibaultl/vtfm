@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rounds::{DEGREE, Pair, TripleProver, fix_var_bit, insert_at};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Layout, Tensor, eq_eval, eq_table};
+use crate::poly::{Evals, Layout, Tensor, eq_eval, eq_table};
 
 /// A claim on the sum over `axis` of a tensor of layout `layout`, reduced to a
 /// claim on the summand `name` at `(r, ½, …, ½)`.
@@ -63,12 +63,12 @@ pub struct ProductTree<A> {
 }
 
 impl<A: Field> ProductTree<A> {
-    pub fn new(leaves: &Tensor<A>, axis: &str) -> Result<Self> {
+    pub fn new(leaves: &impl Evals<A>, axis: &str) -> Result<Self> {
         let i = leaves.layout().index_of(axis)?;
         let vars = leaves.layout().vars(i);
         let split = vars.start;
         let n = leaves.num_variables();
-        let mut layers = vec![leaves.evals().to_vec()];
+        let mut layers = vec![leaves.to_vec()];
         for j in 0..vars.len() {
             let p = &layers[j];
             let p0 = fix_var_bit(p, n - j, split, 0);

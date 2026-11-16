@@ -3,9 +3,10 @@
 //! belong to; and the stages of a process, each with the time since the process
 //! started and since the stage before (`stage`), with the parts of a stage summed by
 //! name (`Parts`). On Linux every stage also gives the resident memory of the process
-//! and its peak so far, and `ZKTFM_PROFILE_RSS=<ms>` samples the resident memory every
-//! `<ms>` milliseconds on a thread of its own (`profile rss t=<s> gb=<GB>`). They change
-//! no proof and print nothing when the variable is unset.
+//! and its peak so far, on macOS its physical footprint and its peak, and
+//! `ZKTFM_PROFILE_RSS=<ms>` samples the resident memory every `<ms>` milliseconds on a
+//! thread of its own (`profile rss t=<s> gb=<GB>`). They change no proof and print
+//! nothing when the variable is unset.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -64,7 +65,8 @@ pub fn stage(name: &str) {
 }
 
 /// The resident memory of the process and its peak, in bytes, from
-/// `/proc/self/status` (Linux only).
+/// `/proc/self/status` on Linux.
+#[cfg(not(target_os = "macos"))]
 pub fn memory() -> Option<(u64, u64)> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let field = |key: &str| -> Option<u64> {
@@ -73,6 +75,28 @@ pub fn memory() -> Option<(u64, u64)> {
         Some(kb * 1024)
     };
     Some((field("VmRSS:")?, field("VmHWM:")?))
+}
+
+/// The physical footprint of the process and its peak, in bytes, on macOS, whose
+/// compressor keeps part of the memory out of the resident set: the footprint counts
+/// it, as `/usr/bin/time -l` does in its peak memory footprint.
+#[cfg(target_os = "macos")]
+pub fn memory() -> Option<(u64, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: the call writes one `rusage_info_v4` of the flavour into `info`.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            info.as_mut_ptr().cast(),
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded and filled the structure.
+    let info = unsafe { info.assume_init() };
+    Some((info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint))
 }
 
 /// The sampler of `ZKTFM_PROFILE_RSS`, started once at the first stage.

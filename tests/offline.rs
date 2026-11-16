@@ -13,7 +13,7 @@ use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete};
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{NullSink, Ops, Params, Run, phase_a_block};
 use zktfm::pcs::{Digest, TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, F, Tensor};
+use zktfm::poly::{EF, Evals, F, Tensor};
 use zktfm::sumcheck::new_transcript;
 use zktfm::tabpfn::chunk::{Chunk, Cut, boundary_layouts, com_x_layouts, plan, stream_name};
 use zktfm::tabpfn::chunk_advice::{chunk_witness, train_dims};
@@ -644,7 +644,7 @@ fn mutations_are_rejected() {
         let mask = limb.layout.mask_table::<F>();
         let index = (0..mask.len())
             .find(|&x| {
-                !mask[x].is_zero() && honest.values[&limb.name].evals()[x].as_canonical_u64() < top
+                !mask[x].is_zero() && honest.values[&limb.name].at(x).as_canonical_u64() < top
             })
             .unwrap();
         let bad = forge(&graph, &honest.mutated(&limb.name, index, F::ONE).unwrap());
@@ -690,7 +690,7 @@ fn vanishing_product_binds_the_maximum() {
     let rows = graph.node(&max).unwrap().layout.clone();
     let pairs = graph.node(&rem).unwrap().layout.clone();
     let real = pairs.real_sizes();
-    let rho = given.values[&rem].evals();
+    let rho = given.values[&rem].to_vec();
     let (c, i) = (0..real[0])
         .flat_map(|c| (0..real[1]).map(move |i| (c, i)))
         .find(|&(c, i)| {
@@ -854,13 +854,20 @@ fn statement_binding() {
     let (graph, given) = s.chunk(&off, Chunk::Block(0));
     let mut bad = given.clone();
     let at = first_real(&graph, "in.features");
-    bad.values.get_mut("in.features").unwrap().evals_mut()[at] += F::from_u64(1 << 20);
+    let t = bad.values.get_mut("in.features").unwrap();
+    t.set(at, t.at(at) + F::from_u64(1 << 20));
     let com_x = Commitments::of(
         &pcs,
         "com_X",
         &[
-            ("in.features".to_string(), bad.values["in.features"].clone()),
-            ("in.targets".to_string(), bad.values["in.targets"].clone()),
+            (
+                "in.features".to_string(),
+                bad.values["in.features"].to_tensor(),
+            ),
+            (
+                "in.targets".to_string(),
+                bad.values["in.targets"].to_tensor(),
+            ),
         ]
         .into(),
     )
@@ -990,8 +997,14 @@ fn inputs_and_cache_are_bound() {
             &pcs,
             "com_X",
             &[
-                ("in.features".to_string(), bad.values["in.features"].clone()),
-                ("in.targets".to_string(), bad.values["in.targets"].clone()),
+                (
+                    "in.features".to_string(),
+                    bad.values["in.features"].to_tensor(),
+                ),
+                (
+                    "in.targets".to_string(),
+                    bad.values["in.targets"].to_tensor(),
+                ),
             ]
             .into(),
         )
@@ -1008,14 +1021,15 @@ fn inputs_and_cache_are_bound() {
     };
     let mut bad = given.clone();
     let at = first_real(&graph, "in.targets");
-    bad.values.get_mut("in.targets").unwrap().evals_mut()[at] += F::from_u64(1 << 17);
+    let t = bad.values.get_mut("in.targets").unwrap();
+    t.set(at, t.at(at) + F::from_u64(1 << 17));
     let result = under_com_x(&bad);
     assert!(rejected_at(&result, "lookup srange"), "{result:?}");
     // A padded row of the features.
     let mut bad = given.clone();
     let layout = graph.node("in.features").unwrap().layout.clone();
     let at = layout.flat_index(&[s.run.dims.N, 0, 0]);
-    bad.values.get_mut("in.features").unwrap().evals_mut()[at] = F::ONE;
+    bad.values.get_mut("in.features").unwrap().set(at, F::ONE);
     let result = under_com_x(&bad);
     assert!(
         matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: in.features")),

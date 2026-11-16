@@ -44,7 +44,7 @@ use crate::gkr::{
 };
 use crate::model::{Params, Run};
 use crate::pcs::{Member, Pcs};
-use crate::poly::{EF, F, Layout, Tensor};
+use crate::poly::{EF, F, Layout, Tensor, Values};
 use crate::sumcheck::{ProofTranscript, Transcript};
 
 /// The public inputs of a chunk, which the verifier holds.
@@ -587,7 +587,7 @@ fn chunk_complete<P: Pcs<F, EF>>(
     chunk: Chunk,
     settings: &Settings,
     sheet: &mut CostSheet,
-) -> Result<(Vec<Tensor<F>>, Duration, Duration)> {
+) -> Result<(Vec<Values>, Duration, Duration)> {
     let start = Instant::now();
     let given = chunk_witness(
         graph,
@@ -616,7 +616,7 @@ pub fn prove_witness<P: Pcs<F, EF>>(
     chunk: Chunk,
     witness: &Witness,
 ) -> Result<(ProofOf<P>, CostSheet)> {
-    prove_from(pcs, com_w, com_x, off, graph, chunk, Values::Of(witness))
+    prove_from(pcs, com_w, com_x, off, graph, chunk, Proven::Of(witness))
 }
 
 /// The proof of a chunk from the values of every node of its graph, which
@@ -629,15 +629,15 @@ pub fn prove_evaluated<P: Pcs<F, EF>>(
     off: &Offline<P>,
     graph: &Graph,
     chunk: Chunk,
-    values: &[Tensor<F>],
+    values: &[Values],
 ) -> Result<(ProofOf<P>, CostSheet)> {
-    prove_from(pcs, com_w, com_x, off, graph, chunk, Values::Nodes(values))
+    prove_from(pcs, com_w, com_x, off, graph, chunk, Proven::Nodes(values))
 }
 
 /// What a chunk is proven from: its complete witness, or the values of every node.
-enum Values<'a> {
+enum Proven<'a> {
     Of(&'a Witness),
-    Nodes(&'a [Tensor<F>]),
+    Nodes(&'a [Values]),
 }
 
 fn prove_from<P: Pcs<F, EF>>(
@@ -647,7 +647,7 @@ fn prove_from<P: Pcs<F, EF>>(
     off: &Offline<P>,
     graph: &Graph,
     chunk: Chunk,
-    from: Values<'_>,
+    from: Proven<'_>,
 ) -> Result<(ProofOf<P>, CostSheet)> {
     let mut t = transcript(pcs, &off.statement, chunk);
     // The commitments in the verifier's order: those of com_W the chunk reads,
@@ -670,8 +670,8 @@ fn prove_from<P: Pcs<F, EF>>(
         .filter(|n| graph.id(n).is_some())
         .collect();
     Ok(match from {
-        Values::Of(witness) => gkr::prove_with(graph, pcs, witness, &known, &values, &mut t)?,
-        Values::Nodes(nodes) => gkr::prove_evaluated(graph, pcs, nodes, &known, &values, &mut t)?,
+        Proven::Of(witness) => gkr::prove_with(graph, pcs, witness, &known, &values, &mut t)?,
+        Proven::Nodes(nodes) => gkr::prove_evaluated(graph, pcs, nodes, &known, &values, &mut t)?,
     })
 }
 

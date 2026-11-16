@@ -36,7 +36,7 @@ use super::witness::{Witness, evaluate};
 use super::{GkrError, Result};
 use crate::logup::instance::{self as lookup, InstanceProof};
 use crate::pcs::{Member, Opened, Pcs};
-use crate::poly::{Axis, EF, F, Layout, Tensor, eq_eval};
+use crate::poly::{Axis, EF, Evals, F, Layout, Tensor, Values, eq_eval};
 use crate::sumcheck::batch::{self, BatchProof};
 use crate::sumcheck::hadamard::{self, HadamardProof, HadamardShape};
 use crate::sumcheck::matmul::{self, MatmulProof, MatmulShape, Operand};
@@ -134,8 +134,8 @@ pub struct Known<P: Pcs<F, EF>> {
 
 impl<P: Pcs<F, EF>> Known<P> {
     /// One commitment to named tensors, each zero off its real positions.
-    pub fn commit(pcs: &P, tensors: &[(&str, &Tensor<F>)]) -> crate::pcs::Result<Self> {
-        let members: Vec<(&Tensor<F>, bool)> = tensors.iter().map(|&(_, t)| (t, true)).collect();
+    pub fn commit<V: Evals<F>>(pcs: &P, tensors: &[(&str, &V)]) -> crate::pcs::Result<Self> {
+        let members: Vec<(&V, bool)> = tensors.iter().map(|&(_, t)| (t, true)).collect();
         let (commitment, data) = pcs.commit(&members)?;
         Ok(Self {
             committed: Committed {
@@ -160,10 +160,10 @@ pub struct Public<C> {
 }
 
 /// Named tensors: the public values or the outputs of a statement.
-pub type Values = BTreeMap<String, Tensor<F>>;
+pub type Named = BTreeMap<String, Tensor<F>>;
 
 /// The public values and the outputs of one witness of a proof.
-pub type Statement<'a> = (&'a Values, &'a Values);
+pub type Statement<'a> = (&'a Named, &'a Named);
 
 /// The sizes of a proof, in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,11 +313,10 @@ fn instance_groups(graph: &Graph, a: Id, a_op: &Operand) -> Option<Vec<(usize, u
 }
 
 /// A tensor whose leading axis is cut to `[start, start + 2^k)`.
-fn slice_leading(t: &Tensor<F>, start: usize, k: usize) -> Result<Tensor<F>> {
+fn slice_leading(t: &Values, start: usize, k: usize) -> Result<Values> {
     let layout = group_layout(t.layout(), k);
     let stride = t.layout().len() >> t.layout().axes()[0].log;
-    let evals = t.evals()[start * stride..(start + (1 << k)) * stride].to_vec();
-    Ok(Tensor::new(layout, evals)?)
+    Ok(t.slice(start * stride, layout)?)
 }
 
 fn group_layout(layout: &Layout, k: usize) -> Layout {
@@ -548,7 +547,7 @@ pub fn statement<P: Pcs<F, EF>>(
     let ids = fresh_members(graph, &[] as &[&Committed<()>], &[]);
     let mut groups = Vec::new();
     if !ids.is_empty() {
-        let tensors: Vec<(&str, &Tensor<F>)> = ids
+        let tensors: Vec<(&str, &Values)> = ids
             .iter()
             .map(|&i| (graph.nodes[i].name.as_str(), &values[i]))
             .collect();
@@ -557,7 +556,7 @@ pub fn statement<P: Pcs<F, EF>>(
     let outputs = graph
         .outputs
         .iter()
-        .map(|&o| (graph.nodes[o].name.clone(), values[o].clone()))
+        .map(|&o| (graph.nodes[o].name.clone(), values[o].to_tensor()))
         .collect();
     Ok(Public {
         groups,
@@ -636,7 +635,7 @@ where
 /// witness's share of the multiplicities of each lookup instance to the second's.
 #[derive(Clone, Copy)]
 struct Forge<'a> {
-    bound: Option<&'a [Values]>,
+    bound: Option<&'a [Named]>,
     shift: EF,
 }
 
@@ -661,7 +660,7 @@ where
 {
     let mut sheet = graph.counts.clone();
     let start = Instant::now();
-    let values_of: Vec<Vec<Tensor<F>>> = witnesses
+    let values_of: Vec<Vec<Values>> = witnesses
         .iter()
         .map(|w| evaluate(graph, &w.values, false, &mut sheet))
         .collect::<Result<_>>()?;
@@ -671,7 +670,7 @@ where
         "evaluate",
         &Cost::time(start.elapsed().as_secs_f64()),
     );
-    let values_of: Vec<&[Tensor<F>]> = values_of.iter().map(Vec::as_slice).collect();
+    let values_of: Vec<&[Values]> = values_of.iter().map(Vec::as_slice).collect();
     let proof = prove_values(graph, pcs, &values_of, known, values, forge, t, &mut sheet)?;
     Ok((proof, sheet))
 }
@@ -683,7 +682,7 @@ where
 pub fn prove_evaluated<P, T>(
     graph: &Graph,
     pcs: &P,
-    node_values: &[Tensor<F>],
+    node_values: &[Values],
     known: &[&Known<P>],
     values: &[&str],
     t: &mut T,
@@ -721,7 +720,7 @@ where
 fn prove_values<P, T>(
     graph: &Graph,
     pcs: &P,
-    values_of: &[&[Tensor<F>]],
+    values_of: &[&[Values]],
     known: &[&Known<P>],
     values: &[&str],
     forge: Forge<'_>,
@@ -752,7 +751,7 @@ where
         None
     } else {
         let s = Instant::now();
-        let tensors: Vec<(&str, &Tensor<F>)> = fresh
+        let tensors: Vec<(&str, &Values)> = fresh
             .iter()
             .map(|&i| (graph.nodes[i].name.as_str(), &values_of[0][i]))
             .collect();
@@ -783,14 +782,14 @@ where
                     let id = graph
                         .id(name)
                         .ok_or_else(|| GkrError::Graph(format!("no public value {name}")))?;
-                    Ok((name.to_string(), vs[id].clone()))
+                    Ok((name.to_string(), vs[id].to_tensor()))
                 })
                 .collect::<Result<_>>()?,
         };
         let outputs: BTreeMap<String, Tensor<F>> = graph
             .outputs
             .iter()
-            .map(|&o| (graph.nodes[o].name.clone(), vs[o].clone()))
+            .map(|&o| (graph.nodes[o].name.clone(), vs[o].to_tensor()))
             .collect();
         statements.push((public_values, outputs));
     }
@@ -814,7 +813,7 @@ where
         None
     } else {
         let s = Instant::now();
-        let tensors: Vec<(&Tensor<F>, bool)> = values_of
+        let tensors: Vec<(&Values, bool)> = values_of
             .iter()
             .flat_map(|vs| {
                 advice
@@ -865,9 +864,9 @@ where
     // 5. The openings: one per commitment which a kept claim reaches, the public
     // values being the verifier's; the advice of witness `q` is the `q`-th run of
     // the members of the advice.
-    type OnGroup<'v> = Vec<(usize, &'v Tensor<F>, Claim<EF>)>;
+    type OnGroup<'v> = Vec<(usize, &'v Values, Claim<EF>)>;
     let mut on_group: Vec<OnGroup<'_>> = vec![Vec::new(); groups.len()];
-    let mut on_advice: Vec<(usize, &Tensor<F>, Claim<EF>)> = Vec::new();
+    let mut on_advice: Vec<(usize, &Values, Claim<EF>)> = Vec::new();
     let mut opened_ids: Vec<Vec<Id>> = vec![Vec::new(); groups.len()];
     let mut advice_ids: Vec<Id> = Vec::new();
     for (q, part) in kept.into_iter().enumerate() {
@@ -899,7 +898,7 @@ where
             .map(|(j, tensor, c)| Opened {
                 member: *j,
                 claim: c,
-                tensor,
+                tensor: *tensor,
             })
             .collect();
         proof
@@ -928,10 +927,10 @@ where
             .map(|(j, tensor, c)| Opened {
                 member: *j,
                 claim: c,
-                tensor,
+                tensor: *tensor,
             })
             .collect();
-        let tensors: Vec<&Tensor<F>> = values_of
+        let tensors: Vec<&Values> = values_of
             .iter()
             .flat_map(|vs| advice.iter().map(move |&i| &vs[i]))
             .collect();
@@ -979,7 +978,7 @@ fn advice_members(graph: &Graph, advice: &[Id], k: usize) -> Vec<Member> {
 /// adds up. The claims go to each witness's manager.
 fn prove_lookups<T>(
     graph: &Graph,
-    values_of: &[&[Tensor<F>]],
+    values_of: &[&[Values]],
     claims: &mut [Claims<'_>],
     shift: EF,
     steps: &mut Vec<Step>,
@@ -994,7 +993,7 @@ where
         let s = Instant::now();
         let members = graph.logup.members(i);
         let joint = inst.repeated(k);
-        let columns: Vec<Vec<&Tensor<F>>> = values_of
+        let columns: Vec<Vec<&Values>> = values_of
             .iter()
             .flat_map(|values| {
                 members
@@ -1006,10 +1005,10 @@ where
         let mult = graph
             .id(&inst.multiplicity_name())
             .ok_or_else(|| GkrError::Graph(format!("no node {}", inst.multiplicity_name())))?;
-        let mut sum = values_of[0][mult].evals().to_vec();
+        let mut sum = values_of[0][mult].to_vec();
         for values in &values_of[1..] {
-            for (a, &b) in sum.iter_mut().zip(values[mult].evals()) {
-                *a += b;
+            for (x, a) in sum.iter_mut().enumerate() {
+                *a += values[mult].at(x);
             }
         }
         let (p, out) = lookup::prove::<F, EF, T>(&joint, table, &columns, &sum, t)?;
@@ -1076,7 +1075,7 @@ where
 /// proof, whose steps it appends; returns the claims kept for the openings.
 fn prove_part<T>(
     graph: &Graph,
-    values: &[Tensor<F>],
+    values: &[Values],
     mut claims: Claims<'_>,
     steps: &mut Vec<Step>,
     timer: &mut Timer<'_>,
@@ -1099,7 +1098,7 @@ where
                 ..
             } => {
                 let shape = zero_shape(graph, layout, terms)?;
-                let tensors: Vec<&Tensor<F>> = terms.iter().map(|&(i, _)| &values[i]).collect();
+                let tensors: Vec<&Values> = terms.iter().map(|&(i, _)| &values[i]).collect();
                 let (p, out) = zerocheck::prove::<F, EF, T>(&shape, &tensors, t)?;
                 claims.extend(out)?;
                 steps.push(Step::ZeroCheck(p));
@@ -1996,15 +1995,19 @@ mod tests {
     fn batched_witnesses_under<P: Pcs<F, EF>>(pcs: &P) {
         let (graph, ws) = batch_case(3);
         let known = Known::commit(pcs, &[("w", &ws[0].values["w"])]).unwrap();
-        let statements: Vec<(Values, Values)> = ws
+        let statements: Vec<(Named, Named)> = ws
             .iter()
             .map(|w| {
                 let values = evaluate(&graph, &w.values, false, &mut CostSheet::default()).unwrap();
                 let x = graph.id("x").unwrap();
                 let y = graph.outputs[0];
                 (
-                    [("x".to_string(), values[x].clone())].into_iter().collect(),
-                    [("y".to_string(), values[y].clone())].into_iter().collect(),
+                    [("x".to_string(), values[x].to_tensor())]
+                        .into_iter()
+                        .collect(),
+                    [("y".to_string(), values[y].to_tensor())]
+                        .into_iter()
+                        .collect(),
                 )
             })
             .collect();
@@ -2085,7 +2088,7 @@ mod tests {
         // and remainder to match: every relation holds, but not the opening of w.
         let mut given = ws[2].clone();
         let lw = graph.nodes[graph.id("w").unwrap()].layout.clone();
-        let mut wv = ws[2].values["w"].clone();
+        let mut wv = ws[2].values["w"].to_tensor();
         wv.evals_mut()[0] += F::ONE;
         given.insert("w", Tensor::new(lw, wv.evals().to_vec()).unwrap());
         given.values.remove("q");
@@ -2102,8 +2105,8 @@ mod tests {
             for o in 0..4 {
                 let a: i64 = (0..6)
                     .map(|j| {
-                        crate::poly::unembed(x.evals()[t * 8 + j]).unwrap()
-                            * crate::poly::unembed(wvals.evals()[o * 8 + j]).unwrap()
+                        crate::poly::unembed(x.at(t * 8 + j)).unwrap()
+                            * crate::poly::unembed(wvals.at(o * 8 + j)).unwrap()
                     })
                     .sum();
                 q.push(a >> 6);
@@ -2121,7 +2124,9 @@ mod tests {
         let mut forged = statements.clone();
         let y = graph.outputs[0];
         let values = evaluate(&graph, &other.values, false, &mut CostSheet::default()).unwrap();
-        forged[2].1 = [("y".to_string(), values[y].clone())].into_iter().collect();
+        forged[2].1 = [("y".to_string(), values[y].to_tensor())]
+            .into_iter()
+            .collect();
         let proof = prove_of(&[&ws[0], &ws[1], &other]);
         let st: Vec<_> = forged.iter().map(|(v, o)| (v, o)).collect();
         let r = verify_batch(
@@ -2490,7 +2495,7 @@ mod tests {
         values.groups.clear();
         values.values = [("a", &w.values["a"]), ("c", &w.values["c"])]
             .into_iter()
-            .map(|(n, t)| (n.to_string(), t.clone()))
+            .map(|(n, t)| (n.to_string(), t.to_tensor()))
             .collect();
         let (by_value, _) = prove_with(
             &graph,
@@ -2525,7 +2530,7 @@ mod tests {
         public.groups.clear();
         public.values = names
             .iter()
-            .map(|&n| (n.to_string(), w.values[n].clone()))
+            .map(|&n| (n.to_string(), w.values[n].to_tensor()))
             .collect();
         let mut given = Witness::default();
         given.insert("a", Tensor::from_i64("n", &[1, 2, 4, 4, 5]).unwrap());

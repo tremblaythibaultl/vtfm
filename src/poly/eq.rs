@@ -72,13 +72,32 @@ where
     A: Field,
     EF: Field + Algebra<A>,
 {
+    restrict_vars_by(evals, |v| v, n, vars, point)
+}
+
+/// `restrict_vars` on entries of any type, each lifted to the field by `lift` where
+/// the fold reads it, e.g. narrow integers: the first pass reads them, the passes
+/// after it the extension.
+pub fn restrict_vars_by<S, A, EF>(
+    evals: &[S],
+    lift: impl Fn(S) -> A + Sync + Copy,
+    n: usize,
+    vars: Range<usize>,
+    point: &[EF],
+) -> Vec<EF>
+where
+    S: Copy + Sync,
+    A: Field,
+    EF: Field + Algebra<A>,
+{
     assert_eq!(evals.len(), 1 << n, "a table of {n} variables");
     assert_eq!(point.len(), vars.len());
     assert!(vars.end <= n);
     let ell = vars.len();
     if ell > PASS_VARS {
-        let first = restrict_vars(
+        let first = restrict_vars_by(
             evals,
+            lift,
             n,
             vars.start..vars.start + PASS_VARS,
             &point[..PASS_VARS],
@@ -106,7 +125,7 @@ where
             for (x, &e) in eq.iter().enumerate() {
                 let src = (h << (ell + lo_bits)) | (x << lo_bits) | l0;
                 for (o, &v) in chunk.iter_mut().zip(&evals[src..src + len]) {
-                    *o += e * v;
+                    *o += e * lift(v);
                 }
             }
         });

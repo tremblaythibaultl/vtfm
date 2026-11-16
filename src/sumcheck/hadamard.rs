@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use super::rounds::{DEGREE, Pair, TripleProver};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Layout, Tensor, eq_eval, eq_table};
+use rayon::prelude::*;
+
+use crate::poly::{Evals, Layout, eq_eval, eq_table};
 
 /// The layouts of the product and of its second factor, and the three names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,8 +94,8 @@ impl<F, EF> HadamardProof<F, EF> {
 
 pub fn prove<F, EF, T>(
     shape: &HadamardShape,
-    a: &Tensor<F>,
-    b: &Tensor<F>,
+    a: &impl Evals<F>,
+    b: &impl Evals<F>,
     claim: &Claim<EF>,
     t: &mut T,
 ) -> Reduced<HadamardProof<F, EF>, [Claim<EF>; 2]>
@@ -115,8 +117,17 @@ where
         )));
     }
     t.observe_claim(claim);
-    let b = b.broadcast(&shape.layout)?;
-    let pair = Pair::Base(a.evals().to_vec(), b.into_evals());
+    let b = if b.layout() == &shape.layout {
+        b.to_vec()
+    } else {
+        let proj = shape.layout.projection(b.layout())?;
+        (0..shape.layout.len())
+            .into_par_iter()
+            .with_min_len(1 << 12)
+            .map(|x| b.at(proj.apply(x)))
+            .collect()
+    };
+    let pair = Pair::Base(a.to_vec(), b);
     let mut prover = TripleProver::<F, EF>::new(eq_table(&claim.point), pair);
     let (sumcheck, rho) = prover.prove::<F, T>(t, shape.rounds(), DEGREE, 0, claim.value);
     let (_, a_tab, b_tab) = prover.finish();
@@ -167,6 +178,7 @@ mod tests {
 
     use super::*;
     use crate::model::IntTensor;
+    use crate::poly::Tensor;
     use crate::poly::{EF, F};
     use crate::sumcheck::new_transcript;
 

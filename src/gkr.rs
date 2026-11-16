@@ -23,7 +23,7 @@ use crate::sumcheck::SumcheckError;
 pub use cost::{Cost, CostSheet};
 pub use graph::{Builder, CommitPolicy, Constraint, Edge, Graph, Id, Kind, Node, Term, WideExp};
 pub use proof::{
-    Committed, Known, Proof, ProofOf, ProofSize, Public, Statement, Step, Values, prove,
+    Committed, Known, Named, Proof, ProofOf, ProofSize, Public, Statement, Step, prove,
     prove_batch, prove_evaluated, prove_with, statement, verify, verify_batch,
 };
 pub use witness::{Witness, complete, complete_values, evaluate};

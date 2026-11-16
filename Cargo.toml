@@ -39,6 +39,10 @@ rand = { version = "0.10", default-features = false }
 # The global allocator of the binary (`speed.md`): fewer page faults than glibc's.
 mimalloc = { version = "0.1", optional = true, default-features = false }
 
+# The resident memory of `ZKTFM_PROFILE` on macOS (`profile::memory`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["mimalloc"]
 # The binary under mimalloc, the default; `--no-default-features` keeps the system's.

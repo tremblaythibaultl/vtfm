@@ -22,7 +22,7 @@ use zktfm::model::{
     Cache, IntTensor, NullSink, Ops, Params, Run, TacoParams, TacoRun, check_taco_run, phase_b,
 };
 use zktfm::pcs::{Pcs, TrivialPcs};
-use zktfm::poly::{EF, F, unembed};
+use zktfm::poly::{EF, Evals, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::prep::{self, Stats, TrustedStats};
 use zktfm::tabpfn::taco::{
@@ -845,6 +845,7 @@ fn forged_query(graph: &Graph, query: &Query, witness: &Witness) -> Query {
     let values = evaluate(graph, &witness.values, false, &mut CostSheet::default()).unwrap();
     let out = &values[graph.outputs[0]];
     let logits: Vec<i64> = out
+        .to_tensor()
         .values()
         .into_iter()
         .map(|v| unembed(v).unwrap())
@@ -1008,7 +1009,7 @@ fn mutations_are_rejected() {
             }
         };
         let at = first_real(&graph, "head.in");
-        let q = unembed(given.values["head.in"].evals()[at]).unwrap();
+        let q = unembed(given.values["head.in"].at(at)).unwrap();
         let bound = f.tables.gelu.bound.unwrap();
         let gelu = |x: i64| f.gelu[(x + bound) as usize];
         assert_eq!(
@@ -1022,7 +1023,7 @@ fn mutations_are_rejected() {
         // The select of a pair beyond the table set to 0: the index is then past the
         // table, which the lookup of the exponential rejects.
         let name = "block0.item.test.beyond";
-        let sigma = given.values[name].evals();
+        let sigma = given.values[name].to_vec();
         let mask = graph.node(name).unwrap().layout.mask_table::<F>();
         if let Some(beyond) = (0..sigma.len()).find(|&x| !mask[x].is_zero() && sigma[x] == F::ONE) {
             mutate(name, beyond, F::NEG_ONE, "lookup exp");
@@ -1055,7 +1056,7 @@ fn mutations_are_rejected() {
         let mask = limb.layout.mask_table::<F>();
         let index = (0..mask.len())
             .find(|&x| {
-                !mask[x].is_zero() && forged.values[&limb.name].evals()[x].as_canonical_u64() < top
+                !mask[x].is_zero() && forged.values[&limb.name].at(x).as_canonical_u64() < top
             })
             .unwrap();
         let bad = forge(&graph, &forged.mutated(&limb.name, index, F::ONE).unwrap());
@@ -1090,7 +1091,7 @@ fn mutations_are_rejected() {
     let clipped = (0..t.run.dims.M).find_map(|row| {
         let (given, _) = row_witness(&graph, f, &t.view, row, &settings.policy).unwrap();
         let at = CLIP.iter().find_map(|n| {
-            let at = given.values[*n].evals().iter().position(|v| v.is_one())?;
+            let at = given.values[*n].to_vec().iter().position(|v| v.is_one())?;
             Some((*n, at))
         })?;
         Some((row, given, at))
@@ -1101,7 +1102,7 @@ fn mutations_are_rejected() {
     verdict(&t, &s, &graph, &query, &honest).unwrap();
     let unset = CLIP.into_iter().find(|n| *n != set).unwrap();
     let off = first_real(&graph, unset);
-    assert!(given.values[unset].evals()[off].is_zero());
+    assert!(given.values[unset].at(off).is_zero());
     for (name, at, delta) in [(set, at, F::NEG_ONE), (unset, off, F::ONE)] {
         let bad = forge(&graph, &given.mutated(name, at, delta).unwrap());
         let q = forged_query(&graph, &query, &bad);

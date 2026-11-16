@@ -4,7 +4,8 @@ This note measures the one-time phase and the queries of TACO at N = 4096 and
 N = 8192, one shard each (`N_max` = N, r = 1%), on PhishingWebsites, seed 0 of the
 split of the earlier TACO study. Section 1 gives the changes the measurement needed,
 Section 2 the one-time phase, Section 3 the queries, Section 4 the stacks of a
-commitment opened together and Section 5 what follows. Every phase below is accepted by `verify-offline --taco`. The runs are on
+commitment opened together, Section 5 the values of the nodes held narrow, Section 6
+the cut by columns and Section 7 what follows. Every phase below is accepted by `verify-offline --taco`. The runs are on
 Rorqual CPU nodes (2 × AMD EPYC 9654, 768 GB) with the binary of the working tree of
 2026-11-16 (`scripts/scale/`, the outputs in `~/zktfm-mem/runs/` on Rorqual).
 
@@ -119,14 +120,65 @@ openings being of one tree already: at N = 8192 a query is of 1.60 s, 0.18 s to 
 and 1.86 MB, and a batch of 8 of 7.49 s and 7.71 MB against 8.27 MB (jobs 26920737 and
 26920740).
 
-## 5. What follows
+## 5. The values of the nodes, narrow
 
-TACO now proves a shard of 8192 rows, at a one-time phase of 14.6 minutes on 12 nodes
-with proofs of 343 MB, and queries of 1.6 s. The stacks' rows are now about 93% of an
-opening, since every query of WHIR reads 16 entries of every stack, which bounds what
-trees alone can save. The block chunks remain bound by memory, 442 GiB each, which the
-narrow values of `memory.md`, Section 4 would bring to about half (estimate). The cut
-by columns bounds the memory but not the proof size, which it increases.
+The values of a node are now held at the narrowest of 1, 2 or 4 bytes per entry that
+holds all of them, rather than 8 (`memory.md`, Section 4). The proofs are the same
+bytes: the chunk files of both phases below have the SHA-256 of those of Section 4
+(jobs 26928809 and 26929301, the binary of the working tree after 3c99837).
+
+**Table 4: the cut by blocks with narrow values, against Section 4.**
+
+| N | Layout | Latency | Node-minutes | Block chunk: prover, peak | Proofs |
+|---|---|---|---|---|---|
+| 4096, 8 B per entry | 4 nodes, 3 block chunks each | 256 s | 17.1 | 167 to 190 s, 129 GiB | 138 MB |
+| 4096, narrow | the same | 289 s | 19.3 | 166 to 228 s, 72 GiB | 138 MB |
+| 8192, 8 B per entry | 12 nodes, 1 block chunk each | 873 s | 174.6 | 654 to 697 s, 442 GiB | 343 MB |
+| 8192, narrow | 6 nodes, 2 block chunks each, one per socket | 724 s | 72.4 | 524 to 582 s, 249 GiB | 343 MB |
+
+We observe that a block chunk peaks at 44% less memory, 72 GiB against 129 at N =
+4096 and 249 GiB against 442 at N = 8192, as `memory.md` estimated. At N = 8192 a
+node then holds two block chunks, so that the phase runs on 6 nodes rather than 12,
+in 724 s rather than 873 s, for 41% of the node time. Its block chunks are also 18%
+faster, plausibly since the prover reads less memory and each chunk's memory now
+sits on its own socket rather than over the whole node. At N = 4096 the layout is the same and the
+latency within the spread of earlier runs: the chunks of the task whose cores span
+the two sockets are the slowest in every run, 216 to 228 s here.
+
+## 6. The cut by columns, with trees
+
+Under the cut by columns, a block is proven in pieces, the part before its item
+attention, the item attention of each column and the part after, so that a process
+holds far less than a block chunk. At N = 4096 its 201 chunks ran as 24 processes of
+32 threads on 4 nodes, each proving 6 to 9 chunks in turn against the prepared
+statement, with the trees of Section 4 and values of 8 bytes (job 26928745).
+
+**Table 5: the cut by columns against the cut by blocks at N = 4096, both with
+trees.**
+
+| Cut | Latency | Node-minutes | Largest peak | Proofs, binary / JSON | Prover, summed |
+|---|---|---|---|---|---|
+| blocks | 256 s | 17.1 | 129 GiB | 138 MB / 0.43 GB | about 2,200 s |
+| columns | 190 s | 12.7 | 31 GiB | 518 MB / 2.07 GB | 2,968 s |
+
+We observe that the cut by columns takes 26% less time and node time and a quarter of
+the memory, but proofs 3.75 times larger. A block costs 45.2 MB of proof under it,
+against 10.7 MB under the cut by blocks. More precisely, every boundary between two
+chunks is a commitment of its own, opened by its own proof of WHIR, and a block opens
+about 136 of them: 52 in the part before its item attention, 4 in each of its 16
+column chunks and 20 in the part after. The trees batch the stacks of one commitment,
+not the commitments of a chunk, so that these openings are about 300 MB of the 518
+(estimate, fitted from the sizes of the openings). The verifier accepts the phase and
+returns the `com_KV` of the cut by blocks. We did not run N = 8192 under this cut.
+
+## 7. What follows
+
+TACO now proves a shard of 8192 rows, at a one-time phase of 12 minutes on 6 nodes
+with proofs of 343 MB, and queries of 1.6 s. Two levers remain. Opening together the
+commitments a chunk reads would bring the cut by columns to about twice the proofs
+of the cut by blocks (estimate), with chunks of 31 GiB that fill the cores of a node.
+And the fraction trees of the lookups are now the peak of a block chunk, about 64
+bytes per leaf (`memory.md`, Section 4).
 
 ## Reproducing
 

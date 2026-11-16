@@ -55,7 +55,7 @@ use p3_whir::{
 
 use super::{Member, Opened, Pcs, PcsError, Result};
 use crate::hash::{LeafHash, NodeHash};
-use crate::poly::{EF, F, Layout, Tensor, log2_ceil, restrict_vars};
+use crate::poly::{EF, Evals, F, Layout, Tensor, log2_ceil, restrict_vars};
 use crate::sumcheck::batch::BatchProof;
 use crate::sumcheck::{Claim, ProofTranscript, Transcript};
 use rayon::prelude::*;
@@ -249,7 +249,7 @@ impl WhirPcs {
     /// tree over its leaves unless `Keep::Root`.
     fn commit_parts(
         &self,
-        members: &[(&Tensor<F>, bool)],
+        members: &[(&impl Evals<F>, bool)],
         keep_stack: bool,
         keep: Keep,
     ) -> Result<(WhirCommitment, Arc<WhirData>)> {
@@ -257,7 +257,7 @@ impl WhirPcs {
             .iter()
             .map(|(t, z)| Member::new(t.layout().clone(), *z))
             .collect();
-        let tensors: Vec<&Tensor<F>> = members.iter().map(|(t, _)| *t).collect();
+        let tensors: Vec<_> = members.iter().map(|(t, _)| *t).collect();
         let plan = Plan::new(&ms, &self.params)?;
         let mut roots = Vec::with_capacity(plan.trees.len());
         let mut trees = Vec::with_capacity(plan.trees.len());
@@ -329,7 +329,7 @@ impl WhirPcs {
         &self,
         data: &WhirData,
         members: &[Member],
-        tensors: Option<&[&Tensor<F>]>,
+        tensors: Option<&[&impl Evals<F>]>,
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
     ) -> Result<WhirOpening> {
@@ -738,10 +738,10 @@ fn split_sides(sides: &[(usize, usize)], extra: usize) -> Vec<Vec<(usize, usize)
 }
 
 /// The values of a box, its free variables most significant first.
-fn box_values(layout: &Layout, b: &SubBox, values: &[F]) -> Vec<F> {
+fn box_values(layout: &Layout, b: &SubBox, values: &impl Evals<F>) -> Vec<F> {
     let n = b.sides.len();
     if n == 0 {
-        return vec![values[0]];
+        return vec![values.at(0)];
     }
     let logs: Vec<usize> = layout.axes().iter().map(|a| a.log).collect();
     let mut strides = vec![1usize; n];
@@ -761,7 +761,9 @@ fn box_values(layout: &Layout, b: &SubBox, values: &[F]) -> Vec<F> {
             start += (b.sides[i].0 + (rest & ((1 << k) - 1))) * strides[i];
             rest >>= k;
         }
-        out.extend_from_slice(&values[start..start + run]);
+        let at = out.len();
+        out.resize(at + run, F::ZERO);
+        values.copy_to(start, &mut out[at..]);
     }
     out
 }
@@ -874,13 +876,13 @@ impl Plan {
     }
 
     /// The stack of a part, every box at its slice.
-    fn stack(&self, part: usize, tensors: &[&Tensor<F>]) -> Vec<F> {
+    fn stack(&self, part: usize, tensors: &[&impl Evals<F>]) -> Vec<F> {
         let (slots, nv) = &self.parts[part];
         let mut out = vec![F::ZERO; 1 << nv];
         for &t in slots {
             let s = &self.slots[t];
             let tensor = tensors[s.member];
-            let values = box_values(tensor.layout(), &s.b, tensor.evals());
+            let values = box_values(tensor.layout(), &s.b, tensor);
             out[s.selector << s.arity..(s.selector + 1) << s.arity].copy_from_slice(&values);
         }
         out
@@ -1044,7 +1046,10 @@ impl Pcs<F, EF> for WhirPcs {
         self.params.describe()
     }
 
-    fn commit(&self, members: &[(&Tensor<F>, bool)]) -> Result<(WhirCommitment, Arc<WhirData>)> {
+    fn commit(
+        &self,
+        members: &[(&impl Evals<F>, bool)],
+    ) -> Result<(WhirCommitment, Arc<WhirData>)> {
         self.commit_parts(members, true, Keep::All)
     }
 
@@ -1054,9 +1059,9 @@ impl Pcs<F, EF> for WhirPcs {
     /// Merkle tree.
     fn commit_lean(
         &self,
-        members: &[(&Tensor<F>, bool)],
+        members: &[(&impl Evals<F>, bool)],
     ) -> Result<(WhirCommitment, Arc<WhirData>)> {
-        let entries: usize = members.iter().map(|(t, _)| t.evals().len()).sum();
+        let entries: usize = members.iter().map(|(t, _)| t.layout().len()).sum();
         let recommit = entries >= self.recommit_min;
         let keep = if recommit { Keep::Root } else { Keep::Tree };
         let (roots, data) = self.commit_parts(members, false, keep)?;
@@ -1087,14 +1092,14 @@ impl Pcs<F, EF> for WhirPcs {
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
     ) -> Result<WhirOpening> {
-        self.open_parts(data, members, None, claims, t)
+        self.open_parts(data, members, None::<&[&Tensor<F>]>, claims, t)
     }
 
     fn open_members<T: Transcript<F, EF>>(
         &self,
         data: &Arc<WhirData>,
         members: &[Member],
-        tensors: &[&Tensor<F>],
+        tensors: &[&impl Evals<F>],
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
     ) -> Result<WhirOpening> {
@@ -1756,7 +1761,7 @@ mod tests {
             let sum: EF = bs
                 .iter()
                 .map(|b| {
-                    let values = box_values(t.layout(), b, t.evals());
+                    let values = box_values(t.layout(), b, &t);
                     let local: Vec<EF> = b.free.iter().map(|&v| p[v]).collect();
                     let tb =
                         Tensor::new(Layout::new(&[("x", values.len())]).unwrap(), values).unwrap();

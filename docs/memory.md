@@ -4,7 +4,8 @@ This note audits the memory of the prover of a chunk of the one-time phase, whic
 earlier runs spread over 6 nodes of 192 cores for their memory alone (`speed.md`,
 Table 18: 125 GB per process at N = 2048, 12 processes). Section 1 measures where the
 memory of a block chunk goes, Section 2 gives the change it led to, Section 3 the
-layouts of the phase it allows and Section 4 what remains. Every proof below is the
+layouts of the phase it allows, and Section 4 the values of the nodes held narrow and
+what remains. Every proof below is the
 same bytes as before the change: the fingerprint of `examples/fingerprint.txt` is
 reproduced, the chunk files of Section 2 have the SHA-256 of the baseline's at every
 setting and thread count, and `verify-offline` accepts the phases of Section 3 under
@@ -152,7 +153,7 @@ of its longest chunk, 70 s alone on 32 cores, 80 s with five others on its node 
 about 110 s on 16 cores, plus 10 to 12 s of preparation. As such, more nodes than 2
 buy little, and the layout to use is the one of the nodes at hand.
 
-## 4. What remains
+## 4. The values of the nodes, narrow
 
 **Table 5: the values of the nodes of a chunk from its graph, in GB, at 8 bytes per
 entry, and the entries the chunk commits, in GB at 8 bytes (example `memory`).**
@@ -164,17 +165,100 @@ entry, and the entries the chunk commits, in GB at 8 bytes (example `memory`).**
 | 4096 | 105.8 | 36.1 | 15.8 | 6.7 | 12.1 | 4.6 |
 | 8192 | 366.0 | 123.7 | 31.6 | 26.2 | 24.0 | 9.0 |
 
-At N = 8192, TACO's `N_max`, a block chunk held about 366 + 5.6 · 124 ≈ 1060 GB before
-the change (estimate, from the 45 bytes per committed entry of Section 1), more than a
-node. It now holds about 400 GB (estimate), one per node, and a chunk of the cut by
-columns at most about 40 GB (estimate). The values of the nodes are now most of the
-peak, and the next lever is their width: 8 bytes per entry, where the narrowest of 1,
-2, 4 or 8 bytes would take 37% of the bytes on block 3 at N = 512 (the example
-`memory` with `ZKTFM_WIDTHS`). Of the six tensors of a pair, `ρ` fits a byte and the
-five others 4 bytes, 44% of the bytes, and these tensors grow as N². As such, the
-366 GB of block 3 at N = 8192 would be about 135 to 165 GB (estimate). Narrow values would have to be kept from the pass of phase A to the
-openings, since the advice of the chunk already peaks at 35 GB at N = 2048 (Table 1),
-and widened where a step reads them. We leave it for later.
+After Section 2, the values of the nodes are most of the peak of a block chunk. At
+N = 8192 its stages peak at 341 GB for the advice, 384 GB for the completed witness
+and 477 GB in the lookups, and 309 GB of the 366 GB of Table 5 are the six tensors of
+a pair of each of the 6 heads: the scores, `d`, `h`, the leaves of the product of the
+maximum, `ρ` and `e`, of 8.6 GB each. Every value was a field element of 8 bytes, from
+the pass of the advice to the openings. Most fit far fewer bits. On block 3 at
+N = 512, `ρ` fits a byte, the five other tensors of a pair 4 bytes, and the narrowest
+of 1, 2, 4 or 8 bytes per node takes 37% of the bytes (the example `memory` with
+`ZKTFM_WIDTHS`).
+
+*The values.* The values of a node are now a `poly::Values`: its layout and its
+entries as signed integers of 1, 2 or 4 bytes, or as field elements when one entry
+does not fit 4 bytes. The width is that of the entries themselves, measured when they
+are made, so that no entry is truncated: a node made by an edge is made into 4-byte
+integers chunk by chunk and narrowed, or made again as field elements when an entry
+does not fit; the output of a matrix product is made once in the field and narrowed;
+the advice is narrowed from the integers of the model. A step reads an entry through
+`poly::Evals`, which lifts it to the field where it is read, i.e. in the sumcheck
+tables, the leaves of LogUp, the stacks of WHIR and the restriction of an evaluation,
+whose first pass reads the entries and the passes after it the extension. The field
+elements are those of before, and so are the proofs. The witness, the advice of
+`chunk_advice` and every step from `complete_values` to the openings hold the values
+narrow. The advice is narrowed when it is put, so that its integers of 8 bytes are
+dropped as it is made rather than converted at the end beside a copy of themselves.
+The attention of a block gathers its heads one at a time rather than all at once,
+the model's scores and exponentials are dropped once read, and the select of the
+pairs beyond the table is made only without a wide table. Finally, the leaves of a
+lookup and the multiplicities no longer make the mask of a site as a table of field
+elements, 8.6 GB per site at N = 8192, but test each position.
+
+**Table 6: the prover on the development machine (Apple M3, 8 cores, 16 GB), before
+and after the change, the median of three runs of each, interleaved. The peak is
+the peak physical footprint of the process (macOS counts the compressed memory there,
+which its resident set does not), with the statement and the passes of the run; the
+prover is the sum of the chunks' provers.**
+
+| Run | Chunks | Peak before (GB) | Peak after (GB) | Prover before (s) | Prover after (s) |
+|---|---|---|---|---|---|
+| TACO, cmc at N = 128 | 14 | 5.94 | 5.45 | 37.2 | 38.5 |
+| TACO, PhishingWebsites at N = 128 | 14 | 7.00 | 6.23 | 64.0 | 62.4 |
+| v2, PhishingWebsites at N = 512, block 3 | 1 | 8.80 | 5.68 | 19.3 | 16.5 |
+
+**Table 7: block 3 of PhishingWebsites at N = 512 (`--dir exports/v2 --chunk 3`), the
+physical footprint at the end of each stage and its peak so far, in GB, the first run
+of Table 6.**
+
+| Stage | Before, end | Before, peak | After, end | After, peak |
+|---|---|---|---|---|
+| the statement: com_W, com_X, the pass, com_KV and the boundaries | 3.75 | 3.75 | 3.62 | 3.62 |
+| advice: the model on the chunk | 3.89 | 3.89 | 3.93 | 3.93 |
+| advice: derived from the trace | 5.07 | 5.07 | 3.90 | 4.03 |
+| advice: as tensors | 6.39 | 6.39 | 3.90 | 4.03 |
+| complete | 7.89 | 7.89 | 4.68 | 4.68 |
+| prover: the advice committed | 8.05 | 8.29 | 4.90 | 5.10 |
+| prover: the lookups | 8.41 | 8.49 | 5.41 | 5.41 |
+| prover: the zero-checks and the products | 7.83 | 8.49 | 4.88 | 5.41 |
+| prover: the sweep | 7.67 | 8.49 | 4.63 | 5.41 |
+| prover: the openings | 8.65 | 8.86 | 5.36 | 5.68 |
+
+We observe that the chunk of block 3 at N = 512 holds 2.06 GB above its statement
+where it held 5.11 GB, 40%, and that its prover is 14% faster, since it reads 2.7
+times fewer bytes. Its values are of 1.81 GB rather than 4.87 GB (the example `memory`),
+the completed witness of 1.06 GB above the statement rather than 4.14 GB, and the
+advice no longer doubles when it becomes tensors. The phases of TACO at N = 128 move
+less, 8% and 11% of their peak, which their statement of about 4 GB sets, and their
+provers are within the spread of their runs, 36.9 to 44.4 s and 56.4 to 65.3 s. The
+prover of every chunk is the same bytes as before: the fingerprint of
+`examples/fingerprint.txt` is reproduced, the 14 chunk files of TACO's one-time phase
+of cmc at N = 128 are byte for byte those of the parent commit, and the tests pass.
+
+*At scale.* The widths of the six tensors of a pair are bounded by the graph rather
+than by N: the scores by the clamp of their site, `d` and the leaves by twice it, `h`
+by it over `2^s`, `e` by `2^16` and `ρ` by `2^s`. As such, they hold 21 bytes per pair
+and head where they held 48, at every N. The other nodes of block 3 hold 35% of their
+bytes at N = 512, and we take the same share at N = 4096 and 8192. The values of
+block 3 would then be 43.8 GB at N = 4096 rather than 105.8 GB, and 155.2 GB at
+N = 8192 rather than 366.0 GB, 41% and 42% of the bytes (estimates). The peak of a
+block chunk at N = 8192 is that of its lookups, the completed witness and the fraction
+tree of a stack of the exponential, of 2^30 leaves. It would fall by the 211 GB of the
+values and the 8.6 GB of the mask, from 477 GB to about 257 GB (239 GiB), and at
+N = 4096 from 140 GB to about 75 GB (70 GiB), 54% of the peak (estimates). The advice
+would peak at about 190 GB at N = 8192 (estimate): the model's scores and exponentials
+of the block, 103 GB at 8 bytes, one head of them gathered, 17 GB, and the advice
+narrow, about 30 GB. A node of 768 GB would then hold two block chunks at N = 8192
+rather than one, and at N = 4096 its cores rather than its memory would bound how
+many it holds (estimates).
+
+*What remains.* The lookups are now the peak by a fraction tree of 64 bytes per leaf:
+the numerators and denominators of the leaves in the extension, 34 GB for a stack of
+2^30 leaves, and its layers, as many again. Its numerators are the mask, 0 or 1, and
+its first layer could be made from the columns without the leaves. The model's trace
+of the pairs is held at 8 bytes per entry during the advice, and the tables of a
+sumcheck in the extension, 16 bytes per entry, e.g. the batch of a tensor of a pair.
+Since the peak is now about half, the next lever is the fraction tree.
 
 ## Reproducing
 
@@ -191,3 +275,9 @@ and widened where a step reads them. We leave it for later.
     sbatch --nodes=1 --ntasks-per-node=12 --cpus-per-task=16 --time=00:12:00 --export=$E scripts/setup/phase.sbatch
     python3 scripts/mem/timeline.py runs/mem-*/*.err
     ZKTFM_EXPORT_DIR_V2=... cargo run --release --example memory -- 8192 15 block 3
+    # Tables 6 and 7, on a Mac, against a tree of the parent commit with this
+    # commit's src/profile.rs (the footprint of ZKTFM_PROFILE on macOS):
+    ZKTFM_PROFILE=1 /usr/bin/time -l zktfm prove-offline --taco --run cmc_s0_N128_r1_m4096 --cut block
+    ZKTFM_PROFILE=1 /usr/bin/time -l zktfm prove-offline --taco --run PhishingWebsites_s0_N128_r1_m4096 --cut block
+    ZKTFM_PROFILE=1 /usr/bin/time -l zktfm prove-offline --dir exports/v2 --run PhishingWebsites_s0_N512 --cut block --chunk 3
+    ZKTFM_EXPORT_DIR_V2=... ZKTFM_WIDTHS=PhishingWebsites_s0_N512 cargo run --release --example memory -- 512 15 block 3

@@ -13,7 +13,7 @@ use zktfm::logup::Grouping;
 use zktfm::model::export::export_dir_v2;
 use zktfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
 use zktfm::pcs::{TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, F, unembed};
+use zktfm::poly::{EF, Evals, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::bounds::{FIELD_BITS, bounds};
 use zktfm::tabpfn::setup::CLIP_BITS;
@@ -207,12 +207,12 @@ fn clipping_row_relations() {
     let set = [name, lo]
         .into_iter()
         .find_map(|n| {
-            let at = given.values[n].evals().iter().position(|v| v.is_one())?;
+            let at = given.values[n].to_vec().iter().position(|v| v.is_one())?;
             Some((n, at))
         })
         .expect("a selector of block0.feature.out is set");
     let at = first_real(&graph, unset);
-    assert!(given.values[unset].evals()[at].is_zero());
+    assert!(given.values[unset].at(at).is_zero());
     for (n, at, delta) in [(set.0, set.1, F::NEG_ONE), (unset, at, F::ONE)] {
         let bad = given.mutated(n, at, delta).unwrap();
         let rejected = complete(&graph, &bad, &mut CostSheet::default())
@@ -467,6 +467,7 @@ fn forged_query(graph: &Graph, query: &Query, witness: &Witness) -> Query {
     let values = evaluate(graph, &witness.values, false, &mut CostSheet::default()).unwrap();
     let out = &values[graph.outputs[0]];
     let logits: Vec<i64> = out
+        .to_tensor()
         .values()
         .into_iter()
         .map(|v| unembed(v).unwrap())
@@ -574,7 +575,7 @@ fn mutations_are_rejected() {
     // The select of a pair beyond the table set to 0: the index is then past the
     // table, which the lookup of the exponential rejects.
     let name = "block0.item.test.beyond";
-    let sigma = given.values[name].evals();
+    let sigma = given.values[name].to_vec();
     let mask = graph.node(name).unwrap().layout.mask_table::<F>();
     let beyond = (0..sigma.len())
         .find(|&x| !mask[x].is_zero() && sigma[x] == F::ONE)
@@ -601,9 +602,7 @@ fn mutations_are_rejected() {
     let top = (1u64 << check.width(k)) - 1;
     let mask = limb.layout.mask_table::<F>();
     let index = (0..mask.len())
-        .find(|&x| {
-            !mask[x].is_zero() && forged.values[&limb.name].evals()[x].as_canonical_u64() < top
-        })
+        .find(|&x| !mask[x].is_zero() && forged.values[&limb.name].at(x).as_canonical_u64() < top)
         .unwrap();
     let bad = forge(&graph, &forged.mutated(&limb.name, index, F::ONE).unwrap());
     let result = run_query(&params, &s, &graph, &settings, &query, &bad);
@@ -684,7 +683,7 @@ fn wide_exponential_mutations_are_rejected() {
     // A pair beyond the table given the exponential of index 0, and a pair within it
     // given 0.
     let name = "block0.item.test.e";
-    let e = given.values[name].evals();
+    let e = given.values[name].to_vec();
     let mask = graph.node(name).unwrap().layout.mask_table::<F>();
     let real = |x: &usize| !mask[*x].is_zero();
     let top = F::from_u64(params.exp_body[0] as u64);
@@ -813,7 +812,7 @@ fn vanishing_product_binds_the_maximum() {
     let pairs = graph.node(rem).unwrap().layout.clone();
     let keys = query.dims.columns();
     let real = rows.real_sizes();
-    let rho = given.values[rem].evals();
+    let rho = given.values[rem].to_vec();
     let (h, i) = (0..real[0])
         .flat_map(|h| (0..real[1]).map(move |i| (h, i)))
         .find(|&(h, i)| {

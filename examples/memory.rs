@@ -6,7 +6,9 @@
 //!
 //! With `ZKTFM_WIDTHS=<run>`, e.g. `PhishingWebsites_s0_N256`, the chunk's witness of
 //! that run is completed and every node's values are measured: the bytes they would
-//! take at the narrowest of 1, 2, 4 or 8 bytes per entry holding every value, signed.
+//! take at the narrowest of 1, 2, 4 or 8 bytes per entry holding every value, signed,
+//! and the bytes the prover holds them in (`poly::Values`), whose widths are signed
+//! ranges: `[−128, 127]` is one byte there, two here.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +17,7 @@ use zktfm::model::Params;
 use zktfm::model::export::Run;
 use zktfm::model::export::export_dir_v2;
 use zktfm::pcs::TrivialPcs;
-use zktfm::poly::unembed;
+use zktfm::poly::{Evals, unembed};
 use zktfm::tabpfn::chunk::{Chunk, Cut};
 use zktfm::tabpfn::chunk_advice::chunk_witness;
 use zktfm::tabpfn::commit_params;
@@ -127,11 +129,12 @@ fn widths(params: &Params, name: &str, cut: Cut, chunk: Chunk, settings: &Settin
     let values = zktfm::gkr::complete_values(&graph, given, &mut CostSheet::default()).unwrap();
     let mut by_width: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
     let mut by_kind: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let (mut full, mut narrow) = (0usize, 0usize);
+    let (mut full, mut narrow, mut held) = (0usize, 0usize, 0usize);
     for (node, v) in graph.nodes.iter().zip(&values) {
+        held += v.bytes();
         let mut max = 0u64;
         let mut wide = false;
-        for &x in v.evals() {
+        for x in v.to_vec() {
             match unembed(x) {
                 Ok(z) => max = max.max(z.unsigned_abs()),
                 Err(_) => wide = true,
@@ -146,7 +149,7 @@ fn widths(params: &Params, name: &str, cut: Cut, chunk: Chunk, settings: &Settin
         } else {
             1
         };
-        let len = v.evals().len();
+        let len = v.len();
         full += 8 * len;
         narrow += w * len;
         let e = by_width.entry(w).or_default();
@@ -181,6 +184,11 @@ fn widths(params: &Params, name: &str, cut: Cut, chunk: Chunk, settings: &Settin
         full as f64 / 1e9,
         narrow as f64 / 1e9,
         full as f64 / narrow as f64
+    );
+    println!(
+        "{name}: values held in {:.3} GB ({:.2}x)",
+        held as f64 / 1e9,
+        full as f64 / held as f64
     );
     for (w, (count, len)) in &by_width {
         println!(

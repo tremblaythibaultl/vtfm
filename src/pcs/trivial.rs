@@ -12,7 +12,7 @@ use p3_symmetric::CryptographicHasher;
 use rayon::prelude::*;
 
 use super::{Member, Opened, Pcs, PcsError, Result};
-use crate::poly::{Layout, Tensor};
+use crate::poly::{Evals, Layout, Tensor};
 use crate::sumcheck::{Claim, Transcript};
 
 /// Values per leaf.
@@ -64,8 +64,8 @@ impl<F: PrimeField64, EF: ExtensionField<F>> Pcs<F, EF> for TrivialPcs {
         "trivial"
     }
 
-    fn commit(&self, members: &[(&Tensor<F>, bool)]) -> Result<(Vec<Digest>, ())> {
-        Ok((members.iter().map(|(t, _)| root(t.evals())).collect(), ()))
+    fn commit(&self, members: &[(&impl Evals<F>, bool)]) -> Result<(Vec<Digest>, ())> {
+        Ok((members.iter().map(|(t, _)| root(&t.to_vec())).collect(), ()))
     }
 
     fn observe<T: Transcript<F, EF>>(&self, commitment: &Vec<Digest>, t: &mut T) {
@@ -87,7 +87,7 @@ impl<F: PrimeField64, EF: ExtensionField<F>> Pcs<F, EF> for TrivialPcs {
         for c in claims {
             if !sent.contains(&c.member) {
                 sent.push(c.member);
-                out.push(c.tensor.evals().to_vec());
+                out.push(c.tensor.widened());
             }
         }
         Ok(out)

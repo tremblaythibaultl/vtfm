@@ -31,7 +31,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::poly::{Layout, Tensor};
+use crate::poly::{Evals, Layout, Widen};
 use crate::sumcheck::{Claim, ProofTranscript, Transcript, new_transcript};
 
 pub use trivial::{Digest, TrivialPcs};
@@ -70,7 +70,7 @@ impl Member {
 pub struct Opened<'a, F, EF> {
     pub member: usize,
     pub claim: &'a Claim<EF>,
-    pub tensor: &'a Tensor<F>,
+    pub tensor: &'a dyn Widen<F>,
 }
 
 /// A commitment to groups of tensors of the base field, opened at points of the
@@ -102,7 +102,7 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>>: Sync {
     /// when its flag is set.
     fn commit(
         &self,
-        members: &[(&Tensor<F>, bool)],
+        members: &[(&impl Evals<F>, bool)],
     ) -> Result<(Self::Commitment, Self::ProverData)>;
 
     /// Bind a commitment in the transcript, on both sides.
@@ -111,7 +111,7 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>>: Sync {
     /// The commitment and the openings are those of `commit` and `open`.
     fn commit_lean(
         &self,
-        members: &[(&Tensor<F>, bool)],
+        members: &[(&impl Evals<F>, bool)],
     ) -> Result<(Self::Commitment, Self::ProverData)> {
         self.commit(members)
     }
@@ -124,7 +124,7 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>>: Sync {
         &self,
         data: &Self::ProverData,
         members: &[Member],
-        tensors: &[&Tensor<F>],
+        tensors: &[&impl Evals<F>],
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
     ) -> Result<Self::Opening> {

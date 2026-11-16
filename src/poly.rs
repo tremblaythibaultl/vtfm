@@ -24,13 +24,15 @@
 pub mod eq;
 pub mod layout;
 pub mod tensor;
+pub mod values;
 
 use p3_field::extension::BinomialExtensionField;
 use p3_goldilocks::Goldilocks;
 
-pub use eq::{eq_eval, eq_table, restrict_vars};
+pub use eq::{eq_eval, eq_table, restrict_vars, restrict_vars_by};
 pub use layout::{Axis, Layout, PolyError, log2_ceil};
-pub use tensor::{Tensor, embed, unembed};
+pub use tensor::{Tensor, embed, pad_values, pad_with, unembed};
+pub use values::{Entries, Evals, Values, Widen};
 
 /// The base field of the witnesses and tables.
 pub type F = Goldilocks;

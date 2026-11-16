@@ -277,6 +277,16 @@ impl Layout {
     /// The dense mask over every padded position: the prover's tables of a mask and
     /// the commitment's check of the padding, the verifier using `mask_eval`.
     pub fn mask_table<F: Field>(&self) -> Vec<F> {
+        let real = self.real_fn();
+        (0..self.len())
+            .into_par_iter()
+            .with_min_len(1 << 12)
+            .map(|x| F::from_bool(real(x)))
+            .collect()
+    }
+
+    /// Whether a padded position is real, the mask without its table.
+    pub fn real_fn(&self) -> impl Fn(usize) -> bool + Send + Sync + Clone + use<> {
         // Per axis, the least significant bit of its index in the flat index, the
         // mask of its width and its real size: a position is real when the index of
         // every axis is.
@@ -287,17 +297,11 @@ impl Layout {
                 (n - vars.end, (1 << vars.len()) - 1, self.axes[i].size)
             })
             .collect();
-        (0..self.len())
-            .into_par_iter()
-            .with_min_len(1 << 12)
-            .map(|x| {
-                F::from_bool(
-                    fields
-                        .iter()
-                        .all(|&(lsb, mask, size)| (x >> lsb) & mask < size),
-                )
-            })
-            .collect()
+        move |x| {
+            fields
+                .iter()
+                .all(|&(lsb, mask, size)| (x >> lsb) & mask < size)
+        }
     }
 
     fn canonical(&self) -> Vec<VarTag> {

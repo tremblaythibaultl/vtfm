@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::instance::{self, InstanceClaims, InstanceProof, InstanceShape, LookupShape};
 use super::table::{Table, TableShape};
 use super::{LogupError, Reduced, Result};
-use crate::poly::Tensor;
+use crate::poly::Evals;
 use crate::sumcheck::Transcript;
 
 /// How the sites of a proof are grouped into instances.
@@ -108,7 +108,7 @@ impl<F: Field> LogupShape<F> {
             .ok_or_else(|| LogupError::Shape(format!("no table {name}")))
     }
 
-    fn columns_of<'a>(&self, i: usize, columns: &[Vec<&'a Tensor<F>>]) -> Vec<Vec<&'a Tensor<F>>> {
+    fn columns_of<'a, V: Evals<F>>(&self, i: usize, columns: &[Vec<&'a V>]) -> Vec<Vec<&'a V>> {
         self.members[i]
             .iter()
             .map(|&j| columns[j].clone())
@@ -132,7 +132,7 @@ impl<F, EF> LogupProof<F, EF> {
     }
 }
 
-fn check_sites<F>(columns: &[Vec<&Tensor<F>>], shape: &LogupShape<F>) -> Result<()> {
+fn check_sites<F, V>(columns: &[Vec<&V>], shape: &LogupShape<F>) -> Result<()> {
     let sites: usize = shape.members.iter().map(Vec::len).sum();
     if columns.len() != sites {
         return Err(LogupError::Shape(format!(
@@ -148,7 +148,7 @@ fn check_sites<F>(columns: &[Vec<&Tensor<F>>], shape: &LogupShape<F>) -> Result<
 pub fn multiplicities<F: PrimeField64>(
     shape: &LogupShape<F>,
     tables: &[&Table<F>],
-    columns: &[Vec<&Tensor<F>>],
+    columns: &[Vec<&impl Evals<F>>],
 ) -> Result<Vec<Vec<F>>> {
     check_sites(columns, shape)?;
     (0..shape.instances.len())
@@ -165,7 +165,7 @@ pub fn multiplicities<F: PrimeField64>(
 pub fn prove<F, EF, T>(
     shape: &LogupShape<F>,
     tables: &[&Table<F>],
-    columns: &[Vec<&Tensor<F>>],
+    columns: &[Vec<&impl Evals<F>>],
     multiplicities: &[Vec<F>],
     t: &mut T,
 ) -> Reduced<LogupProof<F, EF>, Vec<InstanceClaims<EF>>>

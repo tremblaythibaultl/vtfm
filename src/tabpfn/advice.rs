@@ -26,7 +26,7 @@ use crate::model::export::Layer;
 use crate::model::ops::floor_div;
 use crate::model::trace::{TraceResult, TraceSink};
 use crate::model::{Cache, IntTensor, Ops, Params, Run, layernorm_stats, phase_b};
-use crate::poly::{F, Tensor};
+use crate::poly::{F, Tensor, Values};
 
 /// Which traced tensors a capture keeps: by key and by the index of the call
 /// under that key.
@@ -162,9 +162,11 @@ pub(super) struct Advice<'a> {
     pub params: &'a Params,
     pub policy: &'a CommitPolicy,
     pub trace: Capture,
-    pub out: BTreeMap<String, (Vec<&'static str>, IntTensor)>,
+    /// The advice under the graph's layouts, narrow (`poly::Values`) from the moment
+    /// it is put, so that the integers it is made from are dropped as it is made.
+    pub out: BTreeMap<String, Values>,
     /// Advice already under its layout, e.g. that of the preprocessing.
-    pub fields: BTreeMap<String, Tensor<F>>,
+    pub fields: BTreeMap<String, Values>,
 }
 
 impl<'a> Advice<'a> {
@@ -178,23 +180,32 @@ impl<'a> Advice<'a> {
         }
     }
 
-    fn put_field(&mut self, name: &str, t: Tensor<F>) {
+    fn put_field(&mut self, name: &str, t: Values) {
         self.fields.insert(name.to_string(), t);
     }
 
-    pub fn put(&mut self, name: &str, axes: &[&'static str], t: IntTensor) {
-        self.out.insert(name.to_string(), (axes.to_vec(), t));
+    pub fn put(&mut self, name: &str, axes: &[&'static str], t: IntTensor) -> Result<()> {
+        self.put_data(name, axes, &t.shape, &t.data)
     }
 
-    /// The advice under the graph's layouts.
-    pub fn witness(&self) -> Result<Witness> {
-        // In parallel over the tensors: the padding of each is one thread's.
-        let named: Vec<(&String, &(Vec<&'static str>, IntTensor))> = self.out.iter().collect();
-        let values = named
-            .par_iter()
-            .map(|&(name, (axes, t))| Ok((name.clone(), Tensor::<F>::from_int(axes, t)?)))
-            .collect::<Result<_>>()?;
-        Ok(Witness { values })
+    /// The integers `data` of the C-order shape `shape` under the named axes.
+    pub fn put_data(
+        &mut self,
+        name: &str,
+        axes: &[&'static str],
+        shape: &[usize],
+        data: &[i64],
+    ) -> Result<()> {
+        let values = Values::from_int_shaped(axes, shape, data)?;
+        self.out.insert(name.to_string(), values);
+        Ok(())
+    }
+
+    /// The advice under the graph's layouts, moved out.
+    pub fn witness(&mut self) -> Result<Witness> {
+        Ok(Witness {
+            values: std::mem::take(&mut self.out),
+        })
     }
 
     /// The high part and the selectors of the proven clamp of `name`
@@ -224,7 +235,7 @@ impl<'a> Advice<'a> {
                 &format!("{name}.clip.{part}"),
                 axes,
                 IntTensor::new(x.shape.clone(), t),
-            );
+            )?;
         }
         Ok(IntTensor::new(x.shape.clone(), y))
     }
@@ -252,9 +263,9 @@ impl<'a> Advice<'a> {
                 return Err(differs(&format!("{site}: the quotient of row {row}")));
             }
         }
-        self.put(&format!("{site}.rem"), axes, r);
+        self.put(&format!("{site}.rem"), axes, r)?;
         if self.policy.quotients {
-            self.put(site, axes, q);
+            self.put(site, axes, q)?;
         }
         Ok(y)
     }
@@ -302,15 +313,13 @@ impl<'a> Advice<'a> {
         let per_block = rows / values.len();
         let mut max = vec![0i64; rows];
         let mut rho = vec![0i64; rows * keys];
-        let mut sigma = vec![0i64; rows * keys];
         let mut quotient = vec![0i64; rows * d];
         let mut div_rem = vec![0i64; rows * d];
         max.par_iter_mut()
             .zip(rho.par_chunks_mut(keys))
-            .zip(sigma.par_chunks_mut(keys))
             .zip(quotient.par_chunks_mut(d).zip(div_rem.par_chunks_mut(d)))
             .enumerate()
-            .try_for_each(|(row, (((max, rho), sigma), (quotient, div_rem)))| {
+            .try_for_each(|(row, ((max, rho), (quotient, div_rem)))| {
                 let s = &scores.data[row * keys..(row + 1) * keys];
                 let ex = &e.data[row * keys..(row + 1) * keys];
                 let m = *s.iter().max().unwrap();
@@ -319,7 +328,6 @@ impl<'a> Advice<'a> {
                     let diff = m - s[j];
                     rho[j] = diff & ((1 << shift) - 1);
                     let h = diff >> shift;
-                    sigma[j] = i64::from(h >= size);
                     if wide.is_some_and(|rows| h >= rows) {
                         return Err(TabpfnError::Witness(format!(
                             "{site}: the index {h} of pair ({row}, {j}) beyond the wide table"
@@ -351,36 +359,33 @@ impl<'a> Advice<'a> {
         let pair_shape = vec![row_shape[0], row_shape[1], keys];
         let out_axes = [pair_axes[0], pair_axes[1], "dim"];
         let out_shape = vec![row_shape[0], row_shape[1], d];
-        self.put(
-            &format!("{site}.max"),
-            &rows_axes,
-            IntTensor::new(row_shape.to_vec(), max),
-        );
-        self.put(
-            &format!("{site}.exp.rem"),
-            &pair_axes,
-            IntTensor::new(pair_shape.clone(), rho),
-        );
+        self.put_data(&format!("{site}.max"), &rows_axes, &row_shape, &max)?;
+        self.put_data(&format!("{site}.exp.rem"), &pair_axes, &pair_shape, &rho)?;
+        drop(rho);
+        // The select of the pairs beyond the table, made only without a wide table.
         if wide.is_none() {
-            self.put(
-                &format!("{site}.beyond"),
-                &pair_axes,
-                IntTensor::new(pair_shape.clone(), sigma),
-            );
+            let mut sigma = vec![0i64; rows * keys];
+            sigma
+                .par_chunks_mut(keys)
+                .zip(max.par_iter())
+                .enumerate()
+                .for_each(|(row, (sigma, &m))| {
+                    let s = &scores.data[row * keys..(row + 1) * keys];
+                    for (o, &x) in sigma.iter_mut().zip(s) {
+                        *o = i64::from((m - x) >> shift >= size);
+                    }
+                });
+            self.put_data(&format!("{site}.beyond"), &pair_axes, &pair_shape, &sigma)?;
         }
-        self.put(
-            &format!("{site}.e"),
-            &pair_axes,
-            e.clone().reshape(pair_shape),
-        );
+        self.put_data(&format!("{site}.e"), &pair_axes, &pair_shape, &e.data)?;
         let quotient = IntTensor::new(out_shape.clone(), quotient);
         self.saturate(&format!("{site}.y"), &out_axes, &quotient, clamp)?;
-        self.put(&format!("{site}.y"), &out_axes, quotient);
+        self.put(&format!("{site}.y"), &out_axes, quotient)?;
         self.put(
             &format!("{site}.div.rem"),
             &out_axes,
             IntTensor::new(out_shape, div_rem),
-        );
+        )?;
         Ok(())
     }
 
@@ -458,7 +463,7 @@ impl<'a> Advice<'a> {
                 &format!("{site}.{name}"),
                 tok,
                 IntTensor::new(shape.to_vec(), v),
-            );
+            )?;
         }
         let mut axes = tok.to_vec();
         axes.push("lane");
@@ -468,9 +473,9 @@ impl<'a> Advice<'a> {
             &format!("{site}.rem"),
             &axes,
             IntTensor::new(full.clone(), rem),
-        );
+        )?;
         if self.policy.quotients {
-            self.put(site, &axes, IntTensor::new(full, out));
+            self.put(site, &axes, IntTensor::new(full, out))?;
         }
         Ok(())
     }
@@ -732,7 +737,7 @@ pub fn row_witness(
             &format!("{site}.mlp.gelu"),
             &["column", "hidden"],
             gelu.clone(),
-        );
+        )?;
         let z_model = adv.trace.one(&format!("{site}.mlp.out:linear"))?;
         adv.linear(
             &format!("{site}.mlp.out"),
@@ -752,7 +757,7 @@ pub fn row_witness(
     adv.linear("head.in", &x, &["column", "hidden"], None, &u_model, &[0])?;
     let gelu = adv.trace.one("head:gelu")?;
     let gelu = gelu.reshape(vec![1, a.X]);
-    adv.put("head.gelu", &["column", "hidden"], gelu.clone());
+    adv.put("head.gelu", &["column", "hidden"], gelu.clone())?;
     let logit_model = adv.trace.one("head.out:linear")?;
     adv.linear(
         "head.out",

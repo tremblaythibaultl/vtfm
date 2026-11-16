@@ -54,7 +54,7 @@ use crate::hash::ByteHash;
 use crate::model::taco_export::{Shard, keep_count};
 use crate::model::{Cache, IntTensor, Params, Run, TacoParams, TacoRun};
 use crate::pcs::Pcs;
-use crate::poly::{EF, F, Layout, Tensor};
+use crate::poly::{EF, F, Layout, Tensor, Values};
 use crate::sumcheck::{ProofTranscript, Transcript};
 
 fn statement(message: impl Into<String>) -> TabpfnError {
@@ -732,7 +732,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         graph: &Graph,
         witness: &Witness,
     ) -> Result<(ProofOf<P>, CostSheet)> {
-        self.prove_from(pcs, checkpoint, c, graph, Values::Of(witness))
+        self.prove_from(pcs, checkpoint, c, graph, Proven::Of(witness))
     }
 
     /// The proof of a chunk from the values of every node of its graph, which
@@ -744,9 +744,9 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         checkpoint: &super::taco::Checkpoint<P>,
         c: TacoChunk,
         graph: &Graph,
-        values: &[Tensor<F>],
+        values: &[Values],
     ) -> Result<(ProofOf<P>, CostSheet)> {
-        self.prove_from(pcs, checkpoint, c, graph, Values::Nodes(values))
+        self.prove_from(pcs, checkpoint, c, graph, Proven::Nodes(values))
     }
 
     fn prove_from(
@@ -755,7 +755,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         checkpoint: &super::taco::Checkpoint<P>,
         c: TacoChunk,
         graph: &Graph,
-        from: Values<'_>,
+        from: Proven<'_>,
     ) -> Result<(ProofOf<P>, CostSheet)> {
         let mut t = transcript(pcs, &self.statement, c);
         let known = read_by(
@@ -780,8 +780,8 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             .filter(|n| graph.id(n).is_some())
             .collect();
         Ok(match from {
-            Values::Of(witness) => gkr::prove_with(graph, pcs, witness, &known, &values, &mut t)?,
-            Values::Nodes(nodes) => {
+            Proven::Of(witness) => gkr::prove_with(graph, pcs, witness, &known, &values, &mut t)?,
+            Proven::Nodes(nodes) => {
                 gkr::prove_evaluated(graph, pcs, nodes, &known, &values, &mut t)?
             }
         })
@@ -1216,9 +1216,9 @@ impl<P: Pcs<F, EF>> OneTime<P> {
 }
 
 /// What a chunk is proven from: its complete witness, or the values of every node.
-enum Values<'a> {
+enum Proven<'a> {
     Of(&'a Witness),
-    Nodes(&'a [Tensor<F>]),
+    Nodes(&'a [Values]),
 }
 
 /// The proof of the one-time phase of one shard: the preprocessing proof, which holds

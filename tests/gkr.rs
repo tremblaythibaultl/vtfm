@@ -16,7 +16,7 @@ use zktfm::gkr::{
 };
 use zktfm::logup::Grouping;
 use zktfm::pcs::{Digest, Member, Opened, Pcs, PcsError, TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, F, Tensor};
+use zktfm::poly::{EF, Evals, F};
 use zktfm::sumcheck::{Claim, Transcript, new_transcript};
 
 mod common;
@@ -77,7 +77,7 @@ fn mutated_derived(graph: &Graph, given: &Witness, name: &str, bound: u64) -> Re
     let forged = forge(graph, given);
     let mask = graph.node(name)?.layout.mask_table::<F>();
     let index = (0..mask.len())
-        .find(|&x| !mask[x].is_zero() && forged.values[name].evals()[x].as_canonical_u64() < bound)
+        .find(|&x| !mask[x].is_zero() && forged.values[name].at(x).as_canonical_u64() < bound)
         .unwrap();
     let mut bad = forged.mutated(name, index, F::ONE)?;
     if matches!(graph.node(name)?.kind, Kind::Limb { .. }) {
@@ -271,7 +271,7 @@ impl Pcs<F, EF> for NoPaddingCheck {
         "trivial without the padding"
     }
 
-    fn commit(&self, members: &[(&Tensor<F>, bool)]) -> zktfm::pcs::Result<(Vec<Digest>, ())> {
+    fn commit(&self, members: &[(&impl Evals<F>, bool)]) -> zktfm::pcs::Result<(Vec<Digest>, ())> {
         Pcs::<F, EF>::commit(&TrivialPcs, members)
     }
 

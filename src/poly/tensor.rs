@@ -31,6 +31,55 @@ pub fn unembed<F: PrimeField64>(f: F) -> Result<i64> {
     }
 }
 
+/// The real values of an unpadded tensor, in C order, in the padded row-major order
+/// of a layout, `zero` on the padding.
+pub fn pad_values<T: Copy + Send + Sync>(layout: &Layout, values: &[T], zero: T) -> Result<Vec<T>> {
+    pad_with(layout, values, zero, |v| v)
+}
+
+/// `pad_values` with every real value mapped by `f`, e.g. narrowed.
+pub fn pad_with<S: Copy + Sync, T: Copy + Send + Sync>(
+    layout: &Layout,
+    values: &[S],
+    zero: T,
+    f: impl Fn(S) -> T + Sync,
+) -> Result<Vec<T>> {
+    let real: usize = layout.real_sizes().iter().product();
+    if values.len() != real {
+        return Err(PolyError::Length(values.len(), real));
+    }
+    let mut out = vec![zero; layout.len()];
+    if real == 0 {
+        return Ok(out);
+    }
+    let sizes = layout.real_sizes();
+    let padded = layout.padded_sizes();
+    // The last axis is contiguous in both orders: a padded row at a time, in
+    // parallel, the row of real values it holds if its leading indices are real.
+    let ndim = sizes.len();
+    let inner = *sizes.last().unwrap_or(&1);
+    let inner_padded = *padded.last().unwrap_or(&1);
+    out.par_chunks_mut(inner_padded)
+        .with_min_len((1 << 12) / inner_padded.max(1) + 1)
+        .enumerate()
+        .for_each(|(row, dst)| {
+            let (mut rest, mut o, mut scale) = (row, 0usize, 1usize);
+            for d in (0..ndim.saturating_sub(1)).rev() {
+                let i = rest % padded[d];
+                rest /= padded[d];
+                if i >= sizes[d] {
+                    return;
+                }
+                o += i * scale;
+                scale *= sizes[d];
+            }
+            for (x, &v) in dst.iter_mut().zip(&values[o * inner..(o + 1) * inner]) {
+                *x = f(v);
+            }
+        });
+    Ok(out)
+}
+
 /// A layout and the evaluations of the polynomial over its padded positions, in
 /// the padded row-major order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,36 +103,8 @@ impl<A: Field> Tensor<A> {
 
     /// The real values of an unpadded tensor, in C order, padded with zeros.
     pub fn from_values(layout: Layout, values: &[A]) -> Result<Self> {
-        let real: usize = layout.real_sizes().iter().product();
-        if values.len() != real {
-            return Err(PolyError::Length(values.len(), real));
-        }
-        let mut out = Self::zeros(layout);
-        let sizes = out.layout.real_sizes();
-        let padded = out.layout.padded_sizes();
-        // The last axis is contiguous in both orders: copy a row at a time.
-        let inner = *sizes.last().unwrap_or(&1);
-        let inner_padded = *padded.last().unwrap_or(&1);
-        let outer = real / inner.max(1);
-        if real == 0 {
-            return Ok(out);
-        }
-        let ndim = sizes.len();
-        let mut index = vec![0usize; ndim];
-        for o in 0..outer {
-            let mut rem = o;
-            for d in (0..ndim.saturating_sub(1)).rev() {
-                index[d] = rem % sizes[d];
-                rem /= sizes[d];
-            }
-            let mut flat = 0;
-            for d in 0..ndim.saturating_sub(1) {
-                flat = (flat * padded[d]) + index[d];
-            }
-            let dst = flat * inner_padded;
-            out.evals[dst..dst + inner].copy_from_slice(&values[o * inner..(o + 1) * inner]);
-        }
-        Ok(out)
+        let evals = pad_values(&layout, values, A::ZERO)?;
+        Ok(Self { layout, evals })
     }
 
     pub fn layout(&self) -> &Layout {

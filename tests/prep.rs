@@ -13,7 +13,7 @@ use zktfm::gkr::{CostSheet, GkrError, Graph, Witness, complete, evaluate};
 use zktfm::model::export::export_dir_v2p;
 use zktfm::model::{IntTensor, Params, Run};
 use zktfm::pcs::{Digest, TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, F, embed, unembed};
+use zktfm::poly::{EF, Evals, F, embed, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::chunk::Cut;
 use zktfm::tabpfn::chunk_advice::train_dims;
@@ -647,9 +647,9 @@ fn mutations_are_rejected() {
         let mut bad = given.clone();
         let t = bad.values.get_mut("in.features").unwrap();
         let x = t.layout().flat_index(&[0, 0, at]);
-        t.evals_mut()[x] += F::ONE;
+        t.set(x, t.at(x) + F::ONE);
         let mut tensors = zktfm::tabpfn::chunk_advice::input_tensors(run).unwrap();
-        tensors.insert("in.features".into(), bad.values["in.features"].clone());
+        tensors.insert("in.features".into(), bad.values["in.features"].to_tensor());
         if shift != 0 {
             let i = first_real(&graph, "prep.div.rem");
             bad = bad.mutated("prep.div.rem", i, embed::<F>(shift)).unwrap();
@@ -766,6 +766,7 @@ fn forged_query(graph: &Graph, query: &Query, witness: &Witness) -> Query {
     let values = evaluate(graph, &witness.values, false, &mut CostSheet::default()).unwrap();
     let out = &values[graph.outputs[0]];
     let logits: Vec<i64> = out
+        .to_tensor()
         .values()
         .into_iter()
         .map(|v| unembed(v).unwrap())
@@ -885,7 +886,7 @@ fn clamped_rows() {
         let (given, _) = row_witness(&graph, &params, &run, row, &settings.policy).unwrap();
         let excess = if row == 0 { "prep.over" } else { "prep.under" };
         assert!(
-            given.values[excess].evals().iter().any(|v| *v != F::ZERO),
+            given.values[excess].to_vec().iter().any(|v| *v != F::ZERO),
             "{excess}"
         );
     }

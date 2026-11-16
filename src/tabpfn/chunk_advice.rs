@@ -309,6 +309,28 @@ fn check_scores(site: &str, q: &IntTensor, k: &IntTensor, scores: &IntTensor) ->
     }
 }
 
+/// `(H, R, K)` per call, head `h` of each stacked into `(Σ R, K)`, copied in parallel.
+fn head_rows(parts: &[IntTensor], h: usize) -> IntTensor {
+    let block = |p: &IntTensor| p.len() / p.shape[0];
+    let total: usize = parts.iter().map(block).sum();
+    let last = parts[0].last_dim();
+    let mut data = vec![0i64; total];
+    let mut rest = &mut data[..];
+    let mut dst = Vec::with_capacity(parts.len());
+    for p in parts {
+        let (d, tail) = rest.split_at_mut(block(p));
+        dst.push((d, p));
+        rest = tail;
+    }
+    dst.into_par_iter().for_each(|(d, p)| {
+        let n = d.len();
+        d.par_chunks_mut(1 << 16)
+            .zip(p.data[h * n..(h + 1) * n].par_chunks(1 << 16))
+            .for_each(|(o, i)| o.copy_from_slice(i));
+    });
+    IntTensor::new(vec![total / last, last], data)
+}
+
 /// `(B, R, K)` of one batch `b` per call, stacked into `(Σ R, K)`.
 fn rows(parts: &[IntTensor]) -> IntTensor {
     let refs: Vec<&IntTensor> = parts.iter().collect();
@@ -452,7 +474,7 @@ fn item_advice_heads(
     adv: &mut Advice,
     i: usize,
     (q, k, v): (&IntTensor, &IntTensor, &IntTensor),
-    (scores, e, y): &Calls,
+    (scores, e, y): (&[IntTensor], &[IntTensor], &[IntTensor]),
 ) -> Result<()> {
     let a = adv.params.arch.clone();
     let it = format!("block{i}.item.train");
@@ -468,21 +490,13 @@ fn item_advice_heads(
             s,
         )?;
     }
-    // The scores, exponentials, values and outputs of each head, the heads gathered
-    // in parallel: each is a copy of a sixth of the pairs.
-    type Head = (IntTensor, IntTensor, Vec<IntTensor>, IntTensor);
-    let heads: Vec<Head> = (0..a.H)
-        .into_par_iter()
-        .map(|h| {
-            let pick =
-                |t: &[IntTensor]| -> Vec<IntTensor> { t.iter().map(|x| x.select(0, h)).collect() };
-            let values: Vec<IntTensor> = (0..c)
-                .map(|col| column_heads(v, col, a.H).select(0, h))
-                .collect();
-            (rows(&pick(scores)), rows(&pick(e)), values, rows(&pick(y)))
-        })
-        .collect();
-    for (h, (scores, e, values, y)) in heads.into_iter().enumerate() {
+    // The scores, exponentials, values and outputs of each head, one head at a time:
+    // a copy of a sixth of the pairs, made in parallel, and dropped before the next.
+    for h in 0..a.H {
+        let values: Vec<IntTensor> = (0..c)
+            .map(|col| column_heads(v, col, a.H).select(0, h))
+            .collect();
+        let (scores, e, y) = (head_rows(scores, h), head_rows(e, h), head_rows(y, h));
         adv.attention(
             &format!("{it}.h{h}"),
             &it,
@@ -539,7 +553,7 @@ fn post_advice(adv: &mut Advice, i: usize, attn: &IntTensor) -> Result<()> {
     let hidden = ["row", "column", "hidden"];
     adv.linear(&format!("{site}.mlp.in"), &x2, &hidden, None, &um, &all)?;
     let gelu = adv.trace.whole(&format!("{site}.mlp:gelu"))?;
-    adv.put(&format!("{site}.mlp.gelu"), &hidden, gelu.clone());
+    adv.put(&format!("{site}.mlp.gelu"), &hidden, gelu.clone())?;
     let zm = adv.trace.whole(&format!("{site}.mlp.out:linear"))?;
     adv.linear(&format!("{site}.mlp.out"), &gelu, &STREAM, None, &zm, &all)?;
     let sum = adv.trace.whole(&format!("{site}.mlp.residual:add"))?;
@@ -562,9 +576,11 @@ fn block_advice(adv: &mut Advice, i: usize, x: &IntTensor, target: bool) -> Resu
     let Some(q) = q else {
         return Ok(());
     };
-    let calls = item_calls(adv, i)?;
-    item_advice_heads(adv, i, (&q, &k, &v), &calls)?;
-    post_advice(adv, i, &merged(&calls.2))
+    let (scores, e, y) = item_calls(adv, i)?;
+    item_advice_heads(adv, i, (&q, &k, &v), (&scores, &e, &y))?;
+    // The pairs of the model's trace are no longer read.
+    drop((scores, e));
+    post_advice(adv, i, &merged(&y))
 }
 
 /// The witness of a chunk of phase A under `graph`, from the run, the boundaries of
@@ -624,7 +640,7 @@ fn mlp_advice(mlp: &Params, z: &IntTensor, policy: &CommitPolicy) -> Result<(Int
     let um = adv.trace.whole(&format!("{MLP_IN}:linear"))?;
     adv.linear(MLP_IN, z, &hidden, None, &um, &all)?;
     let g = adv.trace.whole(&format!("{MLP_SITE}:gelu"))?;
-    adv.put(&format!("{MLP_SITE}.gelu"), &hidden, g.clone());
+    adv.put(&format!("{MLP_SITE}.gelu"), &hidden, g.clone())?;
     let om = adv.trace.whole(&format!("{MLP_OUT}:linear"))?;
     let o = adv.linear(MLP_OUT, &g, &STREAM, None, &om, &all)?;
     let sum = IntTensor::new(

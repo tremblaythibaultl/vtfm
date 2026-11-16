@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Tensor, eq_eval, eq_table};
+use crate::poly::{Evals, eq_eval, eq_table};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BatchProof<F, EF> {
@@ -139,7 +139,7 @@ fn weights<F: Field, EF: ExtensionField<F>>(
 }
 
 pub fn prove<F, EF, T>(
-    tensor: &Tensor<F>,
+    tensor: &impl Evals<F>,
     name: &str,
     claims: &[Claim<EF>],
     t: &mut T,
@@ -152,7 +152,10 @@ where
     check(name, tensor.num_variables(), claims)?;
     let lambdas = sample_lambdas(claims, t);
     let weights = weights::<F, EF>(tensor.num_variables(), claims, &lambdas);
-    let poly = engine::product(Table::lift(tensor.evals()), weights);
+    let poly = engine::product(
+        Table::lift_with(1 << tensor.num_variables(), |x| tensor.at(x)),
+        weights,
+    );
     let (rounds, r, (value, _)) = engine::prove_rounds(poly, t);
     Ok((BatchProof { rounds, value }, Claim::new(name, r, value)))
 }
@@ -193,6 +196,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
 
     use super::*;
+    use crate::poly::Tensor;
     use crate::poly::{EF, F, Layout};
     use crate::sumcheck::new_transcript;
 

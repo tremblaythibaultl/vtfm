@@ -6,7 +6,7 @@
 
 use p3_field::{Field, PrimeCharacteristicRing};
 use zktfm::gkr::{Constraint, CostSheet, Graph, Kind, Witness, evaluate};
-use zktfm::poly::{F, Tensor, embed, unembed};
+use zktfm::poly::{Evals, F, Tensor, embed, unembed};
 
 /// What a forging prover commits to for given advice: the limbs it is not given and
 /// the multiplicities derived from that advice, as `complete` derives them, where they
@@ -43,7 +43,7 @@ pub fn forge(graph: &Graph, given: &Witness) -> Witness {
         };
         let top = check.limbs() - 1;
         let evals: Vec<F> = value
-            .evals()
+            .to_vec()
             .iter()
             .zip(&mask)
             .map(|(&v, m)| {
@@ -96,7 +96,7 @@ pub fn forge(graph: &Graph, given: &Witness) -> Witness {
                     .columns
                     .iter()
                     .zip(site.shape.columns())
-                    .map(|(&c, (_, scale))| limbs[c].evals()[x] * *scale)
+                    .map(|(&c, (_, scale))| limbs[c].at(x) * *scale)
                     .collect();
                 if let Some(j) = table.row_of(&tuple) {
                     counts[j] += 1;
@@ -135,7 +135,7 @@ pub fn holds(graph: &Graph, witness: &Witness) -> Result<(), String> {
                 ..
             } => {
                 for x in 0..layout.len() {
-                    let v: F = terms.iter().map(|&(t, k)| values[t].evals()[x] * k).sum();
+                    let v: F = terms.iter().map(|&(t, k)| values[t].at(x) * k).sum();
                     if !v.is_zero() {
                         return Err(format!("zero-check {name} at {x}"));
                     }
@@ -148,7 +148,7 @@ pub fn holds(graph: &Graph, witness: &Witness) -> Result<(), String> {
                 let vars = l.vars(l.index_of(axis).unwrap());
                 let (low, width) = (l.num_variables() - vars.end, vars.len());
                 let mut products = vec![F::ONE; l.len() >> width];
-                for (x, &v) in values[*leaves].evals().iter().enumerate() {
+                for (x, &v) in values[*leaves].to_vec().iter().enumerate() {
                     let key = ((x >> (low + width)) << low) | (x & ((1 << low) - 1));
                     products[key] *= v;
                 }

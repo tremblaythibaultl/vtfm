@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::{self, Table};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Layout, Tensor, eq_eval};
+use crate::poly::{Evals, Layout, eq_eval};
 
 /// The relation: the common layout and the named terms with their coefficients.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +60,10 @@ impl<F, EF> ZeroCheckProof<F, EF> {
 }
 
 /// The tensors against the relation: as many as the terms, of its layout.
-pub fn check_tensors<F: Field>(shape: &ZeroCheckShape<F>, tensors: &[&Tensor<F>]) -> Result<()> {
+pub fn check_tensors<F: Field>(
+    shape: &ZeroCheckShape<F>,
+    tensors: &[&impl Evals<F>],
+) -> Result<()> {
     if tensors.len() != shape.terms.len() {
         return Err(SumcheckError::Shape(format!(
             "{} tensors for {} terms",
@@ -81,17 +84,17 @@ pub fn check_tensors<F: Field>(shape: &ZeroCheckShape<F>, tensors: &[&Tensor<F>]
 }
 
 /// `Σ_j c_j T_j` at a padded position.
-fn combination<F: Field>(shape: &ZeroCheckShape<F>, tensors: &[&Tensor<F>], x: usize) -> F {
+fn combination<F: Field>(shape: &ZeroCheckShape<F>, tensors: &[&impl Evals<F>], x: usize) -> F {
     tensors
         .iter()
         .zip(&shape.terms)
-        .map(|(t, &(_, c))| t.evals()[x] * c)
+        .map(|(t, &(_, c))| t.at(x) * c)
         .sum()
 }
 
 pub fn prove<F, EF, T>(
     shape: &ZeroCheckShape<F>,
-    tensors: &[&Tensor<F>],
+    tensors: &[&impl Evals<F>],
     t: &mut T,
 ) -> Reduced<ZeroCheckProof<F, EF>, Vec<Claim<EF>>>
 where
@@ -163,6 +166,7 @@ mod tests {
     use rayon::prelude::*;
 
     use super::*;
+    use crate::poly::Tensor;
     use crate::poly::{EF, F, embed};
     use crate::sumcheck::new_transcript;
 

@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use super::table::{MULT, Table, TableShape};
 use super::{LogupError, Reduced, Result};
-use crate::poly::{Layout, Tensor, eq_eval, log2_ceil};
+use crate::poly::{Evals, Layout, eq_eval, log2_ceil};
 use crate::sumcheck::fraction::{self, FractionProof, FractionShape, FractionTree};
 use crate::sumcheck::{Claim, Transcript};
 
@@ -343,7 +343,7 @@ pub struct InstanceClaims<EF> {
 }
 
 /// The tensors of a site against its shape.
-fn check_columns<F: Field>(shape: &LookupShape<F>, columns: &[&Tensor<F>]) -> Result<()> {
+fn check_columns<F: Field>(shape: &LookupShape<F>, columns: &[&impl Evals<F>]) -> Result<()> {
     if columns.len() != shape.columns.len() {
         return Err(LogupError::Shape(format!(
             "{} tensors for the {} columns of {}",
@@ -368,7 +368,7 @@ fn check_columns<F: Field>(shape: &LookupShape<F>, columns: &[&Tensor<F>]) -> Re
 fn check_witness<F: Field>(
     shape: &InstanceShape<F>,
     table: &Table<F>,
-    columns: &[Vec<&Tensor<F>>],
+    columns: &[Vec<&impl Evals<F>>],
 ) -> Result<()> {
     if table.shape() != &shape.table {
         return Err(LogupError::Shape(format!(
@@ -396,7 +396,7 @@ fn check_witness<F: Field>(
 pub fn multiplicities<F: PrimeField64>(
     shape: &InstanceShape<F>,
     table: &Table<F>,
-    columns: &[Vec<&Tensor<F>>],
+    columns: &[Vec<&impl Evals<F>>],
 ) -> Result<Vec<F>> {
     check_witness(shape, table, columns)?;
     let rows = shape.table.padded_size();
@@ -406,17 +406,17 @@ pub fn multiplicities<F: PrimeField64>(
         .map(|_| AtomicU64::new(0))
         .collect();
     for (l, cols) in shape.lookups.iter().zip(columns) {
-        let mask = l.layout.mask_table::<F>();
-        // The rows of the positions `base..base + m.len()`, each given to `bump`.
-        let count = |base: usize, m: &[F], bump: &mut dyn FnMut(usize)| -> Result<()> {
+        let real = l.layout.real_fn();
+        let positions = l.layout.len();
+        // The rows of the positions `base..base + len`, each given to `bump`.
+        let count = |base: usize, len: usize, bump: &mut dyn FnMut(usize)| -> Result<()> {
             let mut tuple = vec![F::ZERO; l.columns.len()];
-            for (i, &real) in m.iter().enumerate() {
-                if real.is_zero() {
+            for x in base..base + len {
+                if !real(x) {
                     continue;
                 }
-                let x = base + i;
                 for ((v, t), &(_, c)) in tuple.iter_mut().zip(cols).zip(&l.columns) {
-                    *v = t.evals()[x] * c;
+                    *v = t.at(x) * c;
                 }
                 match table.row_of(&tuple) {
                     Some(j) => bump(j),
@@ -439,29 +439,31 @@ pub fn multiplicities<F: PrimeField64>(
         // parallel when it is not, i.e. when the table is about as large as the site,
         // e.g. the wide table of the exponential, so that the threads seldom meet on
         // a cache line of it.
-        let tasks = (mask.len() / rows.max(1 << 12))
+        let tasks = (positions / rows.max(1 << 12))
             .clamp(1, rayon::current_num_threads().max(1))
-            .max(mask.len().div_ceil(1 << 31));
+            .max(positions.div_ceil(1 << 31));
         let bump = |j: usize| {
             counts[j].fetch_add(1, Ordering::Relaxed);
         };
-        if tasks == 1 && mask.len() < SHARED {
-            count(0, &mask, &mut { bump })?;
+        // The chunks of `size` positions, the last one shorter.
+        let chunks = |size: usize| {
+            (0..positions.div_ceil(size))
+                .into_par_iter()
+                .map(move |c| (c * size, size.min(positions - c * size)))
+        };
+        if tasks == 1 && positions < SHARED {
+            count(0, positions, &mut { bump })?;
             continue;
         }
         if tasks == 1 {
-            mask.par_chunks(SHARED / 4)
-                .enumerate()
-                .try_for_each(|(c, m)| count(c * (SHARED / 4), m, &mut { bump }))?;
+            chunks(SHARED / 4).try_for_each(|(base, len)| count(base, len, &mut { bump }))?;
             continue;
         }
-        let size = mask.len().div_ceil(tasks);
-        let partial: Vec<Vec<u32>> = mask
-            .par_chunks(size)
-            .enumerate()
-            .map(|(c, m)| {
+        let size = positions.div_ceil(tasks);
+        let partial: Vec<Vec<u32>> = chunks(size)
+            .map(|(base, len)| {
                 let mut local = vec![0u32; rows];
-                count(c * size, m, &mut |j| local[j] += 1)?;
+                count(base, len, &mut |j| local[j] += 1)?;
                 Ok(local)
             })
             .collect::<Result<_>>()?;
@@ -502,7 +504,7 @@ fn coefficients<F: Field, EF: ExtensionField<F>>(scales: &[F], beta: EF) -> Vec<
 /// The leaves of a site, the mask over `α − s`, written to its slices of a stack.
 fn fill_site_leaves<F: Field, EF: ExtensionField<F>>(
     shape: &LookupShape<F>,
-    columns: &[&Tensor<F>],
+    columns: &[&impl Evals<F>],
     alpha: EF,
     beta: EF,
     p: &mut [EF],
@@ -510,22 +512,18 @@ fn fill_site_leaves<F: Field, EF: ExtensionField<F>>(
 ) {
     let scales: Vec<F> = shape.columns.iter().map(|&(_, c)| c).collect();
     let coeffs = coefficients(&scales, beta);
-    let mask = shape.layout.mask_table::<F>();
-    assert_eq!(p.len(), mask.len());
-    assert_eq!(q.len(), mask.len());
+    let real = shape.layout.real_fn();
+    assert_eq!(p.len(), shape.layout.len());
+    assert_eq!(q.len(), shape.layout.len());
     p.par_iter_mut()
-        .zip(mask.par_iter())
+        .enumerate()
         .with_min_len(1 << 12)
-        .for_each(|(o, &m)| *o = EF::from(m));
+        .for_each(|(x, o)| *o = EF::from_bool(real(x)));
     q.par_iter_mut()
         .enumerate()
         .with_min_len(1 << 12)
         .for_each(|(x, o)| {
-            let s: EF = columns
-                .iter()
-                .zip(&coeffs)
-                .map(|(t, &c)| c * t.evals()[x])
-                .sum();
+            let s: EF = columns.iter().zip(&coeffs).map(|(t, &c)| c * t.at(x)).sum();
             *o = alpha - s;
         });
 }
@@ -614,7 +612,7 @@ fn check_roots<EF: Field>(roots: &[[EF; 2]]) -> Result<()> {
 pub fn prove<F, EF, T>(
     shape: &InstanceShape<F>,
     table: &Table<F>,
-    columns: &[Vec<&Tensor<F>>],
+    columns: &[Vec<&impl Evals<F>>],
     multiplicities: &[F],
     t: &mut T,
 ) -> Reduced<InstanceProof<F, EF>, InstanceClaims<EF>>
@@ -642,7 +640,7 @@ type Leaves<'a, EF> = &'a dyn Fn(usize, EF, &mut [EF], &mut [EF]);
 fn prove_leaves<F, EF, T>(
     shape: &InstanceShape<F>,
     table: &Table<F>,
-    columns: &[Vec<&Tensor<F>>],
+    columns: &[Vec<&impl Evals<F>>],
     multiplicities: &[F],
     #[cfg(test)] tamper: Leaves<'_, EF>,
     t: &mut T,
@@ -902,6 +900,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
 
     use super::*;
+    use crate::poly::Tensor;
     use crate::poly::{EF, F, embed};
     use crate::sumcheck::new_transcript;
 

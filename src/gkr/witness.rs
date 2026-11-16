@@ -7,29 +7,33 @@
 //! which is what the soundness tests rely on. `complete` derives the honest limbs
 //! and multiplicities from the given advice, and is the step which fails on a value
 //! outside its range or a tuple outside its table.
+//!
+//! Every node's values are held narrow (`Values`), each node at the narrowest width
+//! of its own entries, and widened to the field where a step reads them.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use p3_field::{Field, PrimeCharacteristicRing};
+use p3_field::PrimeCharacteristicRing;
 use rayon::prelude::*;
 
 use super::cost::{Cost, CostSheet};
 use super::graph::{Edge, Graph, Id, Kind};
 use super::{GkrError, Result};
 use crate::logup;
-use crate::poly::{F, Layout, Tensor, embed, unembed};
+use crate::poly::{Evals, F, Layout, Tensor, Values};
 use crate::sumcheck::matmul::Operand;
 
 /// The committed tensors by name: inputs, parameters, advice, limbs, multiplicities.
 #[derive(Clone, Debug, Default)]
 pub struct Witness {
-    pub values: BTreeMap<String, Tensor<F>>,
+    pub values: BTreeMap<String, Values>,
 }
 
 impl Witness {
-    pub fn insert(&mut self, name: &str, tensor: Tensor<F>) {
-        self.values.insert(name.to_string(), tensor);
+    /// A tensor under a name, at the narrowest width of its values.
+    pub fn insert(&mut self, name: &str, tensor: impl Into<Values>) {
+        self.values.insert(name.to_string(), tensor.into());
     }
 
     /// For the tests only: the witness with one entry of one tensor changed by
@@ -41,7 +45,9 @@ impl Witness {
             .values
             .get_mut(name)
             .ok_or_else(|| GkrError::Graph(format!("no committed tensor {name}")))?;
-        t.evals_mut()[index] += delta;
+        let mut wide = t.to_tensor();
+        wide.evals_mut()[index] += delta;
+        *t = Values::wide(wide);
         Ok(out)
     }
 }
@@ -104,21 +110,20 @@ impl AxisAt {
 
 fn linear(
     layout: &Layout,
-    terms: &[(&Tensor<F>, F, AxisMask, AxisAt)],
+    terms: &[(&Values, F, AxisMask, AxisAt)],
     constants: &[(F, AxisMask)],
-) -> Result<Tensor<F>> {
+) -> Result<Values> {
     let projections = terms
         .iter()
         .map(|(t, _, _, _)| layout.projection(t.layout()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let evals = (0..layout.len())
-        .into_par_iter()
-        .with_min_len(1 << 10)
-        .map(|x| {
+    Ok(Values::build(layout.clone(), 1, |start, out| {
+        for (i, o) in out.iter_mut().enumerate() {
+            let x = start + i;
             let mut v = F::ZERO;
             for ((t, c, m, at), p) in terms.iter().zip(&projections) {
                 if m.real(x) && at.hit(x) {
-                    v += *c * t.evals()[p.apply(x)];
+                    v += *c * t.at(p.apply(x));
                 }
             }
             for (c, m) in constants {
@@ -126,21 +131,27 @@ fn linear(
                     v += *c;
                 }
             }
-            v
-        })
-        .collect();
-    Ok(Tensor::new(layout.clone(), evals)?)
+            *o = v;
+        }
+    }))
 }
 
-fn hadamard(a: &Tensor<F>, b: &Tensor<F>) -> Result<Tensor<F>> {
-    let b = b.broadcast(a.layout())?;
-    let evals = a
-        .evals()
-        .par_iter()
-        .zip(b.evals().par_iter())
-        .map(|(&x, &y)| x * y)
-        .collect();
-    Ok(Tensor::new(a.layout().clone(), evals)?)
+fn hadamard(a: &Values, b: &Values) -> Result<Values> {
+    let layout = a.layout();
+    if b.layout() == layout {
+        return Ok(Values::build(layout.clone(), 1, |start, out| {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = a.at(start + i) * b.at(start + i);
+            }
+        }));
+    }
+    let proj = layout.projection(b.layout())?;
+    Ok(Values::build(layout.clone(), 1, |start, out| {
+        for (i, o) in out.iter_mut().enumerate() {
+            let x = start + i;
+            *o = a.at(x) * b.at(proj.apply(x));
+        }
+    }))
 }
 
 /// The stride of each role of an operand: instance, free and contraction axes, in
@@ -166,12 +177,12 @@ fn strides(layout: &Layout, op: &Operand) -> Result<(usize, usize, usize)> {
 
 /// `C(i, t, m) = Σ_k A(i, t, k) · B(i, k, m)` on the padded tensors.
 fn matmul(
-    a: &Tensor<F>,
+    a: &Values,
     a_op: &Operand,
-    b: &Tensor<F>,
+    b: &Values,
     b_op: &Operand,
     output: &Layout,
-) -> Result<Tensor<F>> {
+) -> Result<Values> {
     let (ai, at, ak) = strides(a.layout(), a_op)?;
     let (bi, bm, bk) = strides(b.layout(), b_op)?;
     let pad = |l: &Layout, n: &str| l.axis(n).map(|x| x.padded_size());
@@ -186,53 +197,58 @@ fn matmul(
         pad(a.layout(), &a_op.contract)?,
         pad(b.layout(), &b_op.free)?,
     );
-    let (ae, be) = (a.evals(), b.evals());
-    // One row `(i, t)` of the output per task, written in place.
+    // The second operand is a matrix of weights, keys or values, of a size of the
+    // model's: widened whole. A row of the first is widened at a time.
+    let be = b.to_vec();
+    // One row `(i, t)` of the output per task, written in place, then narrowed: an
+    // output may be wide, e.g. an accumulator, and is made once.
     let mut evals = F::zero_vec(instances * t * m);
-    evals.par_chunks_mut(m).enumerate().for_each(|(row, out)| {
-        let (i, tt) = (row / t, row % t);
-        if i >= real {
-            return;
-        }
-        let b_inst = if b_op.instance.is_some() { i * bi } else { 0 };
-        let a_row = i * ai + tt * at;
-        for (mm, o) in out.iter_mut().enumerate() {
-            let b_row = b_inst + mm * bm;
-            *o = (0..k)
-                .map(|kk| ae[a_row + kk * ak] * be[b_row + kk * bk])
-                .sum();
-        }
-    });
-    Ok(Tensor::new(output.clone(), evals)?)
+    evals.par_chunks_mut(m).enumerate().for_each_init(
+        Vec::new,
+        |row_a: &mut Vec<F>, (row, out)| {
+            let (i, tt) = (row / t, row % t);
+            if i >= real {
+                return;
+            }
+            let b_inst = if b_op.instance.is_some() { i * bi } else { 0 };
+            let a_row = i * ai + tt * at;
+            row_a.clear();
+            row_a.extend((0..k).map(|kk| a.at(a_row + kk * ak)));
+            for (mm, o) in out.iter_mut().enumerate() {
+                let b_row = b_inst + mm * bm;
+                *o = (0..k).map(|kk| row_a[kk] * be[b_row + kk * bk]).sum();
+            }
+        },
+    );
+    Ok(Values::narrow(Tensor::new(output.clone(), evals)?))
 }
 
-fn sum(input: &Tensor<F>, axis: &str, output: &Layout) -> Result<Tensor<F>> {
+fn sum(input: &Values, axis: &str, output: &Layout) -> Result<Values> {
     let layout = input.layout();
     let i = layout.index_of(axis)?;
     let vars = layout.vars(i);
     let low = layout.num_variables() - vars.end;
     let width = vars.len();
-    let evals = (0..output.len())
-        .into_par_iter()
-        .map(|y| {
+    Ok(Values::build(output.clone(), 1, |start, out| {
+        for (j, o) in out.iter_mut().enumerate() {
+            let y = start + j;
             let (hi, lo) = (y >> low, y & ((1 << low) - 1));
-            (0..1usize << width)
-                .map(|a| input.evals()[(((hi << width) | a) << low) | lo])
-                .sum()
-        })
-        .collect();
-    Ok(Tensor::new(output.clone(), evals)?)
+            *o = (0..1usize << width)
+                .map(|a| input.at((((hi << width) | a) << low) | lo))
+                .sum();
+        }
+    }))
 }
 
 /// The input's values under the variables of a relabeling: output variable `j` is
 /// input variable `vars[j]`, the variables of `fixed` constant. A variable `v` of `n`
 /// is the bit `n − 1 − v` of the flat index.
 fn relabel(
-    input: &Tensor<F>,
+    input: &Values,
     vars: &[usize],
     fixed: &[(usize, bool)],
     output: &Layout,
-) -> Result<Tensor<F>> {
+) -> Result<Values> {
     let (n_in, n_out) = (input.num_variables(), vars.len());
     if n_out != output.num_variables() || n_out + fixed.len() != n_in {
         return Err(GkrError::Graph(format!(
@@ -250,38 +266,38 @@ fn relabel(
         .enumerate()
         .map(|(j, &v)| (n_out - 1 - j, n_in - 1 - v))
         .collect();
-    let evals = (0..output.len())
-        .into_par_iter()
-        .with_min_len(1 << 12)
-        .map(|y| {
+    Ok(Values::build(output.clone(), 1, |start, out| {
+        for (j, o) in out.iter_mut().enumerate() {
+            let y = start + j;
             let x = moves
                 .iter()
                 .fold(base, |x, &(o, i)| x | (((y >> o) & 1) << i));
-            input.evals()[x]
-        })
-        .collect();
-    Ok(Tensor::new(output.clone(), evals)?)
+            *o = input.at(x);
+        }
+    }))
 }
 
 /// The limbs of the range check of a tensor at its real positions, zero elsewhere.
-fn limbs(value: &Tensor<F>, check: &logup::RangeCheck) -> Result<Vec<Tensor<F>>> {
-    let mask = value.layout().mask_table::<F>();
-    let real: Vec<usize> = (0..mask.len())
+fn limbs(value: &Values, check: &logup::RangeCheck) -> Result<Vec<Values>> {
+    let layout = value.layout();
+    let is_real = layout.real_fn();
+    let len = layout.len();
+    let real: Vec<usize> = (0..len)
         .into_par_iter()
         .with_min_len(1 << 12)
-        .filter(|&x| !mask[x].is_zero())
+        .filter(|&x| is_real(x))
         .collect();
     let ints = real
         .par_iter()
         .with_min_len(1 << 12)
-        .map(|&x| unembed(value.evals()[x]))
+        .map(|&x| value.int_at(x))
         .collect::<std::result::Result<Vec<i64>, _>>()?;
     // The real positions are in increasing order: position `x` is real when it is
     // the next of them, and holds the limb of its rank.
-    let rank: Vec<u32> = if real.len() == mask.len() {
+    let rank: Vec<u32> = if real.len() == len {
         Vec::new()
     } else {
-        let mut rank = vec![u32::MAX; mask.len()];
+        let mut rank = vec![u32::MAX; len];
         for (r, &x) in real.iter().enumerate() {
             rank[x] = r as u32;
         }
@@ -291,36 +307,27 @@ fn limbs(value: &Tensor<F>, check: &logup::RangeCheck) -> Result<Vec<Tensor<F>>>
         .split(&ints)?
         .into_par_iter()
         .map(|limb| {
-            let evals: Vec<F> = if rank.is_empty() {
-                limb.par_iter()
-                    .with_min_len(1 << 12)
-                    .map(|&l| embed(l))
-                    .collect()
+            let padded: Vec<i64> = if rank.is_empty() {
+                limb
             } else {
                 rank.par_iter()
                     .with_min_len(1 << 12)
-                    .map(|&r| {
-                        if r == u32::MAX {
-                            F::ZERO
-                        } else {
-                            embed(limb[r as usize])
-                        }
-                    })
+                    .map(|&r| if r == u32::MAX { 0 } else { limb[r as usize] })
                     .collect()
             };
-            Ok(Tensor::new(value.layout().clone(), evals)?)
+            Ok(Values::from_ints(layout.clone(), &padded)?)
         })
         .collect()
 }
 
 /// The given tensors of an evaluation: read and copied, or moved out of.
 enum Given<'a> {
-    Read(&'a BTreeMap<String, Tensor<F>>),
-    Moved(BTreeMap<String, Tensor<F>>),
+    Read(&'a BTreeMap<String, Values>),
+    Moved(BTreeMap<String, Values>),
 }
 
 impl Given<'_> {
-    fn take(&mut self, name: &str) -> Option<Tensor<F>> {
+    fn take(&mut self, name: &str) -> Option<Values> {
         match self {
             Given::Read(m) => m.get(name).cloned(),
             Given::Moved(m) => m.remove(name),
@@ -333,10 +340,10 @@ impl Given<'_> {
 /// are derived honestly, and their time is added to `sheet`.
 pub fn evaluate(
     graph: &Graph,
-    given: &BTreeMap<String, Tensor<F>>,
+    given: &BTreeMap<String, Values>,
     derive: bool,
     sheet: &mut CostSheet,
-) -> Result<Vec<Tensor<F>>> {
+) -> Result<Vec<Values>> {
     evaluate_given(graph, Given::Read(given), derive, sheet)
 }
 
@@ -345,13 +352,13 @@ fn evaluate_given(
     mut given: Given<'_>,
     derive: bool,
     sheet: &mut CostSheet,
-) -> Result<Vec<Tensor<F>>> {
+) -> Result<Vec<Values>> {
     // The multiplicities which are not given, with their instances.
     let mut missing: Vec<(Id, usize)> = Vec::new();
-    let mut values: Vec<Option<Tensor<F>>> = vec![None; graph.nodes.len()];
+    let mut values: Vec<Option<Values>> = vec![None; graph.nodes.len()];
     // The limbs of a value, split once for all of them.
-    let mut split: BTreeMap<Id, Vec<Tensor<F>>> = BTreeMap::new();
-    fn get(values: &[Option<Tensor<F>>], i: Id) -> &Tensor<F> {
+    let mut split: BTreeMap<Id, Vec<Values>> = BTreeMap::new();
+    fn get(values: &[Option<Values>], i: Id) -> &Values {
         values[i].as_ref().expect("a node reads an earlier node")
     }
     let mut parts = crate::profile::Parts::default();
@@ -396,10 +403,17 @@ fn evaluate_given(
                 // Filled below, once every column is known.
                 None => {
                     missing.push((i, *instance));
-                    Tensor::zeros(node.layout.clone())
+                    Values::from_ints(node.layout.clone(), &vec![0; node.layout.len()])?
                 }
             },
-            Kind::Mask => Tensor::new(node.layout.clone(), node.layout.mask_table())?,
+            Kind::Mask => {
+                let real = node.layout.real_fn();
+                Values::build(node.layout.clone(), 1, |start, out| {
+                    for (j, o) in out.iter_mut().enumerate() {
+                        *o = F::from_bool(real(start + j));
+                    }
+                })
+            }
             Kind::Derived { edge, .. } => match edge {
                 Edge::Linear { terms, constants } => {
                     let terms = terms
@@ -443,7 +457,7 @@ fn evaluate_given(
     let start = Instant::now();
     drop(split);
     parts.add("drop", start);
-    let mut values: Vec<Tensor<F>> = values.into_iter().map(Option::unwrap).collect();
+    let mut values: Vec<Values> = values.into_iter().map(Option::unwrap).collect();
     if !missing.is_empty() {
         if !derive {
             return Err(GkrError::Graph("no value for the multiplicities".into()));
@@ -452,14 +466,14 @@ fn evaluate_given(
             let start = Instant::now();
             let inst = &graph.logup.instances()[instance];
             let table = graph.table(inst.table().name())?;
-            let columns: Vec<Vec<&Tensor<F>>> = graph
+            let columns: Vec<Vec<&Values>> = graph
                 .logup
                 .members(instance)
                 .iter()
                 .map(|&s| graph.sites[s].columns.iter().map(|&c| &values[c]).collect())
                 .collect();
             let mult = logup::instance::multiplicities(inst, table, &columns)?;
-            values[i] = Tensor::new(graph.nodes[i].layout.clone(), mult)?;
+            values[i] = Values::narrow(Tensor::new(graph.nodes[i].layout.clone(), mult)?);
             let n = &graph.nodes[i];
             sheet.add(
                 &n.category,
@@ -482,7 +496,7 @@ pub fn complete_values(
     graph: &Graph,
     given: Witness,
     sheet: &mut CostSheet,
-) -> Result<Vec<Tensor<F>>> {
+) -> Result<Vec<Values>> {
     evaluate_given(graph, Given::Moved(given.values), true, sheet)
 }
 

@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use super::engine::{self, Table};
 use super::rounds::{DEGREE, Pair, TripleProver};
 use super::{Claim, Reduced, Result, SumcheckError, Transcript};
-use crate::poly::{Layout, Tensor, eq_eval, eq_table};
+use crate::poly::{Evals, Layout, eq_eval, eq_table};
 
 /// One operand: the tensor's name and the roles of its axes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +175,7 @@ impl MatmulShape {
         point
     }
 
-    fn check_operand<A: Field>(&self, side: Side, tensor: &Tensor<A>) -> Result<()> {
+    fn check_operand<A: Field>(&self, side: Side, tensor: &impl Evals<A>) -> Result<()> {
         let (layout, op) = match side {
             Side::A => (&self.a, &self.a_op),
             Side::B => (&self.b, &self.b_op),
@@ -244,8 +244,8 @@ impl<F, EF> MatmulProof<F, EF> {
 /// The restriction step: `A(·, r_t, ·)` and `B(·, ·, r_m)`, the Thaler cost.
 pub fn restrict<F, EF>(
     shape: &MatmulShape,
-    a: &Tensor<F>,
-    b: &Tensor<F>,
+    a: &impl Evals<F>,
+    b: &impl Evals<F>,
     claim: &Claim<EF>,
 ) -> Result<Restricted<EF>>
 where
@@ -336,8 +336,8 @@ where
 /// each operand.
 pub fn prove<F, EF, T>(
     shape: &MatmulShape,
-    a: &Tensor<F>,
-    b: &Tensor<F>,
+    a: &impl Evals<F>,
+    b: &impl Evals<F>,
     claim: &Claim<EF>,
     t: &mut T,
 ) -> Reduced<MatmulProof<F, EF>, [Claim<EF>; 2]>
@@ -411,6 +411,7 @@ mod tests {
 
     use super::*;
     use crate::model::IntTensor;
+    use crate::poly::Tensor;
     use crate::poly::{EF, F};
     use crate::sumcheck::new_transcript;
 
