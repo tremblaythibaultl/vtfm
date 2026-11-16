@@ -148,6 +148,12 @@ pub struct WhirPcs {
     pub params: WhirParams,
     mmcs: Mmcs,
     dft: Dft,
+    /// The fewest entries of a commitment of `commit_lean` which keeps the root of
+    /// each stack only, the opening encoding and committing the stack again from its
+    /// members: the same root and the same proofs, for the time of a second
+    /// commitment. `usize::MAX`, never, by default; the prover's choice, which no
+    /// statement binds.
+    pub recommit_min: usize,
 }
 
 impl Default for WhirPcs {
@@ -162,6 +168,12 @@ impl std::fmt::Debug for WhirPcs {
     }
 }
 
+/// The fewest entries of a commitment whose codeword and Merkle trees `recommit`
+/// drops, 2^26: below, they take a few GB at most, and a second commitment costs a
+/// larger share of the prover (19% of the one-time phase of TACO on cmc at N = 128,
+/// against 2.5% of a block at N = 2048; `docs/memory.md`).
+pub const RECOMMIT_MIN: usize = 1 << 26;
+
 /// The smallest stack WHIR is asked to commit, in variables.
 const MIN_STACK: usize = 10;
 
@@ -171,7 +183,187 @@ impl WhirPcs {
             mmcs: params.mmcs(),
             params,
             dft: Dft::default(),
+            recommit_min: usize::MAX,
         }
+    }
+
+    /// The same commitment, its prover data of `commit_lean` the roots alone on a
+    /// commitment of at least `RECOMMIT_MIN` entries, when `recommit`.
+    pub fn with_recommit(self, recommit: bool) -> Self {
+        self.with_recommit_min(if recommit { RECOMMIT_MIN } else { usize::MAX })
+    }
+
+    /// The same commitment, its prover data of `commit_lean` the roots alone on a
+    /// commitment of at least `min` entries.
+    pub fn with_recommit_min(mut self, min: usize) -> Self {
+        self.recommit_min = min;
+        self
+    }
+
+    /// The root of the stack and WHIR's data of it, which holds its polynomial, its
+    /// codeword and its Merkle tree. The stack is moved into WHIR's table.
+    fn commit_stack(&self, nv: usize, stack: Vec<F>) -> Result<(MerkleCap<F, [F; 4]>, StackData)> {
+        let witness = self.witness(stack);
+        let pcs = self.prover::<ProofTranscript>(nv)?;
+        // WHIR's commit binds the root and nothing else; the graph binds it with
+        // `observe`, so that this transcript is discarded.
+        let mut unused = self.transcript(b"whir commit");
+        MultilinearPcs::<EF, ProofTranscript>::commit(&pcs, witness, &mut unused)
+            .map_err(|e| PcsError::Commit(format!("{e:?}")))
+    }
+
+    /// The witness WHIR commits of a stack: one table, the stack moved into it.
+    fn witness(&self, stack: Vec<F>) -> p3_sumcheck::layout::Witness<F> {
+        let width = stack.len();
+        let table = Table::new(RowMajorMatrix::new(stack, width));
+        <Stack as p3_sumcheck::layout::Layout<F, EF>>::new_witness(vec![table], self.params.folding)
+    }
+
+    /// WHIR's layout of a stack, which holds its table and its polynomial: what its
+    /// commitment makes of the stack, `Layout::from_witness` of the same witness.
+    fn layout(&self, stack: Vec<F>) -> Stack {
+        <Stack as p3_sumcheck::layout::Layout<F, EF>>::from_witness(self.witness(stack))
+    }
+
+    /// The commitment of `commit`, each stack kept when `keep_stack`, and of WHIR's
+    /// data of it the Merkle tree and the codeword unless `keep` is `Keep::Root`, its
+    /// layout when `Keep::All`.
+    fn commit_parts(
+        &self,
+        members: &[(&Tensor<F>, bool)],
+        keep_stack: bool,
+        keep: Keep,
+    ) -> Result<(WhirCommitment, Arc<WhirData>)> {
+        let ms: Vec<Member> = members
+            .iter()
+            .map(|(t, z)| Member::new(t.layout().clone(), *z))
+            .collect();
+        let tensors: Vec<&Tensor<F>> = members.iter().map(|(t, _)| *t).collect();
+        let plan = Plan::new(&ms, &self.params)?;
+        let mut roots = Vec::with_capacity(plan.parts.len());
+        let mut parts = Vec::with_capacity(plan.parts.len());
+        for (part, &(_, nv)) in plan.parts.iter().enumerate() {
+            let t0 = std::time::Instant::now();
+            let values = plan.stack(part, &tensors);
+            let stack = if keep_stack {
+                let layout = Layout::new(&[("stack", 1 << nv)])
+                    .map_err(|e| PcsError::Commit(e.to_string()))?;
+                Some(
+                    Tensor::new(layout, values.clone())
+                        .map_err(|e| PcsError::Commit(e.to_string()))?,
+                )
+            } else {
+                None
+            };
+            let (c, mut data) = self.commit_stack(nv, values)?;
+            roots.push(c);
+            let layout = keep == Keep::All;
+            if !layout {
+                // The layout is two copies of the stack; the opening makes it again.
+                data.layout = self.layout(vec![F::ZERO; 1 << self.params.folding]);
+            }
+            parts.push(Part {
+                stack,
+                data: (keep != Keep::Root).then_some(data),
+                layout,
+            });
+            crate::profile!(
+                "whir-commit-stack members={} part={part} nv={nv} s={:.6}",
+                ms.len(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        Ok((roots, Arc::new(WhirData { parts, roots: None })))
+    }
+
+    /// The opening of `open`, each stack and WHIR's data of it taken from `data` or,
+    /// when `data` lacks them, made again from the members' `tensors`.
+    fn open_parts<T: Transcript<F, EF>>(
+        &self,
+        data: &WhirData,
+        members: &[Member],
+        tensors: Option<&[&Tensor<F>]>,
+        claims: &[Opened<'_, F, EF>],
+        t: &mut T,
+    ) -> Result<WhirOpening> {
+        let plan = Plan::new(members, &self.params)?;
+        if plan.parts.len() != data.parts.len() {
+            return Err(PcsError::Commit("the members of another commitment".into()));
+        }
+        if let Some(ts) = tensors
+            && ts.len() != members.len()
+        {
+            return Err(PcsError::Commit(format!(
+                "{} tensors for {} members",
+                ts.len(),
+                members.len()
+            )));
+        }
+        let missing = || PcsError::Commit("a stack opened without its members".into());
+        let stack_of = |part: usize| -> Result<std::borrow::Cow<'_, Tensor<F>>> {
+            match &data.parts[part].stack {
+                Some(s) => Ok(std::borrow::Cow::Borrowed(s)),
+                None => {
+                    let ts = tensors.ok_or_else(missing)?;
+                    let nv = plan.parts[part].1;
+                    let layout = Layout::new(&[("stack", 1 << nv)])
+                        .map_err(|e| PcsError::Commit(e.to_string()))?;
+                    let stack = Tensor::new(layout, plan.stack(part, ts))
+                        .map_err(|e| PcsError::Commit(e.to_string()))?;
+                    Ok(std::borrow::Cow::Owned(stack))
+                }
+            }
+        };
+        let opened = open_stacks(
+            &plan,
+            stack_of,
+            claims,
+            t,
+            |part, nv, stack: std::borrow::Cow<'_, Tensor<F>>, claim, t| {
+                let prover_data = match &data.parts[part].data {
+                    Some(d) if data.parts[part].layout => d.clone(),
+                    Some(d) => {
+                        let mut d = d.clone();
+                        d.layout = self.layout(stack.into_owned().into_evals());
+                        d
+                    }
+                    None => {
+                        let t0 = std::time::Instant::now();
+                        let (root, d) = self.commit_stack(nv, stack.into_owned().into_evals())?;
+                        crate::profile!(
+                            "whir-recommit-stack part={part} nv={nv} s={:.6}",
+                            t0.elapsed().as_secs_f64()
+                        );
+                        if let Some(own) = &data.roots
+                            && own[part] != root
+                        {
+                            return Err(PcsError::Commit(
+                                "a stack committed again to another root".into(),
+                            ));
+                        }
+                        d
+                    }
+                };
+                self.prover::<T>(nv)?
+                    .open_at(
+                        prover_data,
+                        &one_claim(nv),
+                        &[Point::new(claim.point.clone())],
+                        t,
+                    )
+                    .map_err(|e| PcsError::Commit(format!("{e:?}")))
+            },
+        )?;
+        Ok(WhirOpening(
+            opened
+                .into_iter()
+                .map(|(values, batch, whir)| StackOpening {
+                    values,
+                    batch,
+                    whir,
+                })
+                .collect(),
+        ))
     }
 
     fn prover<T: Transcript<F, EF>>(&self, num_variables: usize) -> Result<Prover<T>> {
@@ -468,10 +660,32 @@ fn eq_fixed(b: &SubBox, point: &[EF]) -> EF {
         .product()
 }
 
-/// What the prover keeps: the stacks and WHIR's data of each.
+/// What the prover keeps of each stack: the stack, unless the opening is given the
+/// members again (`commit_lean`), and WHIR's data of it, unless the opening commits
+/// the stack again (`WhirPcs::recommit`), with the roots to check it against.
 #[derive(Clone)]
 pub struct WhirData {
-    parts: Vec<(Tensor<F>, StackData)>,
+    parts: Vec<Part>,
+    roots: Option<WhirCommitment>,
+}
+
+#[derive(Clone)]
+struct Part {
+    stack: Option<Tensor<F>>,
+    data: Option<StackData>,
+    /// Whether `data` holds its layout, which the opening otherwise makes again.
+    layout: bool,
+}
+
+/// What a commitment keeps of WHIR's data of each stack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// The layout, the codeword and the Merkle tree.
+    All,
+    /// The codeword and the Merkle tree.
+    Tree,
+    /// Nothing but the root.
+    Root,
 }
 
 type StackData = WhirProverData<F, EF, Mmcs, Stack>;
@@ -524,41 +738,32 @@ impl Pcs<F, EF> for WhirPcs {
     }
 
     fn commit(&self, members: &[(&Tensor<F>, bool)]) -> Result<(WhirCommitment, Arc<WhirData>)> {
-        let ms: Vec<Member> = members
-            .iter()
-            .map(|(t, z)| Member::new(t.layout().clone(), *z))
-            .collect();
-        let tensors: Vec<&Tensor<F>> = members.iter().map(|(t, _)| *t).collect();
-        let plan = Plan::new(&ms, &self.params)?;
-        let mut roots = Vec::with_capacity(plan.parts.len());
-        let mut parts = Vec::with_capacity(plan.parts.len());
-        for (part, &(_, nv)) in plan.parts.iter().enumerate() {
-            let t0 = std::time::Instant::now();
-            let stack = plan.stack(part, &tensors);
-            let table = Table::new(RowMajorMatrix::new(stack.clone(), stack.len()));
-            let witness = <Stack as p3_sumcheck::layout::Layout<F, EF>>::new_witness(
-                vec![table],
-                self.params.folding,
-            );
-            let pcs = self.prover::<ProofTranscript>(nv)?;
-            // WHIR's commit binds the root and nothing else; the graph binds it with
-            // `observe`, so that this transcript is discarded.
-            let mut unused = self.transcript(b"whir commit");
-            let (c, data) =
-                MultilinearPcs::<EF, ProofTranscript>::commit(&pcs, witness, &mut unused)
-                    .map_err(|e| PcsError::Commit(format!("{e:?}")))?;
-            roots.push(c);
-            let layout =
-                Layout::new(&[("stack", 1 << nv)]).map_err(|e| PcsError::Commit(e.to_string()))?;
-            let stack = Tensor::new(layout, stack).map_err(|e| PcsError::Commit(e.to_string()))?;
-            parts.push((stack, data));
-            crate::profile!(
-                "whir-commit-stack members={} part={part} nv={nv} s={:.6}",
-                ms.len(),
-                t0.elapsed().as_secs_f64()
-            );
+        self.commit_parts(members, true, Keep::All)
+    }
+
+    /// Each stack and WHIR's layout of it, i.e. three copies of the stack, are made
+    /// again from the members at the opening, rather than kept; under `recommit`, on
+    /// a commitment of at least `recommit_min` entries, so are the codeword and the
+    /// Merkle tree.
+    fn commit_lean(
+        &self,
+        members: &[(&Tensor<F>, bool)],
+    ) -> Result<(WhirCommitment, Arc<WhirData>)> {
+        let entries: usize = members.iter().map(|(t, _)| t.evals().len()).sum();
+        let recommit = entries >= self.recommit_min;
+        let keep = if recommit { Keep::Root } else { Keep::Tree };
+        let (roots, data) = self.commit_parts(members, false, keep)?;
+        if !recommit {
+            return Ok((roots, data));
         }
-        Ok((roots, Arc::new(WhirData { parts })))
+        let parts = Arc::try_unwrap(data)
+            .map_err(|_| PcsError::Commit("shared prover data".into()))?
+            .parts;
+        let data = WhirData {
+            parts,
+            roots: Some(roots.clone()),
+        };
+        Ok((roots, Arc::new(data)))
     }
 
     fn observe<T: Transcript<F, EF>>(&self, commitment: &WhirCommitment, t: &mut T) {
@@ -575,28 +780,18 @@ impl Pcs<F, EF> for WhirPcs {
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
     ) -> Result<WhirOpening> {
-        let plan = Plan::new(members, &self.params)?;
-        let stacks: Vec<&Tensor<F>> = data.parts.iter().map(|(s, _)| s).collect();
-        let opened = open_stacks(&plan, &stacks, claims, t, |part, nv, claim, t| {
-            self.prover::<T>(nv)?
-                .open_at(
-                    data.parts[part].1.clone(),
-                    &one_claim(nv),
-                    &[Point::new(claim.point.clone())],
-                    t,
-                )
-                .map_err(|e| PcsError::Commit(format!("{e:?}")))
-        })?;
-        Ok(WhirOpening(
-            opened
-                .into_iter()
-                .map(|(values, batch, whir)| StackOpening {
-                    values,
-                    batch,
-                    whir,
-                })
-                .collect(),
-        ))
+        self.open_parts(data, members, None, claims, t)
+    }
+
+    fn open_members<T: Transcript<F, EF>>(
+        &self,
+        data: &Arc<WhirData>,
+        members: &[Member],
+        tensors: &[&Tensor<F>],
+        claims: &[Opened<'_, F, EF>],
+        t: &mut T,
+    ) -> Result<WhirOpening> {
+        self.open_parts(data, members, Some(tensors), claims, t)
     }
 
     fn verify<T: Transcript<F, EF>>(
@@ -668,30 +863,30 @@ type StackOpened<W> = (Vec<EF>, BatchProof<F, EF>, W);
 /// claim on each stack with a claim, bound in the transcript, their batching into one
 /// claim on the stack, and `finish`'s opening of the stack at that claim, stack by
 /// stack.
-fn open_stacks<T, W>(
+fn open_stacks<'s, T, W>(
     plan: &Plan,
-    stacks: &[&Tensor<F>],
+    mut stack_of: impl FnMut(usize) -> Result<std::borrow::Cow<'s, Tensor<F>>>,
     claims: &[Opened<'_, F, EF>],
     t: &mut T,
-    mut finish: impl FnMut(usize, usize, &Claim<EF>, &mut T) -> Result<W>,
+    mut finish: impl FnMut(
+        usize,
+        usize,
+        std::borrow::Cow<'s, Tensor<F>>,
+        &Claim<EF>,
+        &mut T,
+    ) -> Result<W>,
 ) -> Result<Vec<StackOpened<W>>>
 where
     T: Transcript<F, EF>,
 {
-    if plan.parts.len() != stacks.len()
-        || plan
-            .parts
-            .iter()
-            .zip(stacks)
-            .any(|(a, b)| a.1 != b.num_variables())
-    {
-        return Err(PcsError::Commit("the members of another commitment".into()));
-    }
     let on: Vec<usize> = claims.iter().map(|c| c.member).collect();
     let mut out = Vec::new();
     for (part, entries) in plan.order(&on) {
         let t0 = std::time::Instant::now();
-        let stack = stacks[part];
+        let stack = stack_of(part)?;
+        if stack.num_variables() != plan.parts[part].1 {
+            return Err(PcsError::Commit("the members of another commitment".into()));
+        }
         // The box's value: the stack on its slice, at its free variables. The boxes
         // are evaluated side by side, each on its slice of the stack in place.
         let points: Vec<Vec<EF>> = entries
@@ -714,13 +909,14 @@ where
             .collect();
         t.observe_exts(&values);
         let t1 = std::time::Instant::now();
-        let (batch, claim) = crate::sumcheck::batch::prove::<F, EF, T>(stack, STACK, &on_stack, t)
+        let (batch, claim) = crate::sumcheck::batch::prove::<F, EF, T>(&stack, STACK, &on_stack, t)
             .map_err(|e| PcsError::Commit(e.to_string()))?;
         let t2 = std::time::Instant::now();
-        let w = finish(part, stack.num_variables(), &claim, t)?;
+        let nv = stack.num_variables();
+        let w = finish(part, nv, stack, &claim, t)?;
         crate::profile!(
             "whir-open-stack part={part} nv={} claims={} values_s={:.6} batch_s={:.6} whir_s={:.6}",
-            stack.num_variables(),
+            nv,
             entries.len(),
             (t1 - t0).as_secs_f64(),
             (t2 - t1).as_secs_f64(),
@@ -1295,6 +1491,83 @@ mod tests {
         assert!(matches!(r, Err(PcsError::Rejected(m)) if m.starts_with("WHIR")));
     }
 
+    /// `commit_lean` and `open_members`, with WHIR's data kept or made again at the
+    /// opening (`recommit`), give the roots and the openings of `commit` and `open`,
+    /// byte for byte, over several stacks; the lean data opened without the members,
+    /// or with other members, is refused.
+    #[test]
+    fn lean_is_the_same_proof() {
+        let mut rng = SmallRng::seed_from_u64(17);
+        let params = WhirParams {
+            max_stack: 10,
+            ..WhirParams::default()
+        };
+        let tensors = [
+            rand_tensor(&mut rng, &[("t", 40), ("e", 96)], true),
+            rand_tensor(&mut rng, &[("k", 3000)], true),
+            rand_tensor(&mut rng, &[("x", 20)], false),
+        ];
+        let refs: Vec<(&Tensor<F>, bool)> = tensors.iter().zip([true, true, false]).collect();
+        let all: Vec<&Tensor<F>> = tensors.iter().collect();
+        let members: Vec<Member> = refs
+            .iter()
+            .map(|(t, z)| Member::new(t.layout().clone(), *z))
+            .collect();
+        let claims: Vec<(usize, Claim<EF>)> = [0usize, 1, 2, 0]
+            .iter()
+            .map(|&j| {
+                let p: Vec<EF> = (0..tensors[j].num_variables())
+                    .map(|_| rand_ext(&mut rng))
+                    .collect();
+                (j, Claim::new("x", p.clone(), tensors[j].eval(&p)))
+            })
+            .collect();
+        let opened: Vec<Opened<'_, F, EF>> = claims
+            .iter()
+            .map(|(j, cl)| Opened {
+                member: *j,
+                claim: cl,
+                tensor: &tensors[*j],
+            })
+            .collect();
+        let pcs = WhirPcs::new(params.clone());
+        let (c, data) = pcs.commit(&refs).unwrap();
+        let reference = pcs
+            .open(&data, &members, &opened, &mut new_transcript(b"s"))
+            .unwrap();
+        let bytes = |o: &WhirOpening| serde_json::to_vec(o).unwrap();
+        for recommit in [false, true] {
+            let min = if recommit { 0 } else { usize::MAX };
+            let lean = WhirPcs::new(params.clone()).with_recommit_min(min);
+            let (cl, dl) = lean.commit_lean(&refs).unwrap();
+            assert_eq!(cl, c, "recommit {recommit}");
+            let opening = lean
+                .open_members(&dl, &members, &all, &opened, &mut new_transcript(b"s"))
+                .unwrap();
+            assert_eq!(bytes(&opening), bytes(&reference), "recommit {recommit}");
+            let refs_c: Vec<(usize, &Claim<EF>)> = claims.iter().map(|(j, cl)| (*j, cl)).collect();
+            lean.verify(&members, &c, &refs_c, &opening, &mut new_transcript(b"s"))
+                .unwrap();
+            assert!(
+                lean.open(&dl, &members, &opened, &mut new_transcript(b"s"))
+                    .is_err()
+            );
+            assert!(
+                lean.open_members(&dl, &members, &all[..2], &opened, &mut new_transcript(b"s"))
+                    .is_err()
+            );
+        }
+        // Under `recommit`, a member changed after the commitment is refused at the
+        // stack it moves.
+        let lean = WhirPcs::new(params).with_recommit_min(0);
+        let (_, dl) = lean.commit_lean(&refs).unwrap();
+        let mut moved = tensors[1].clone();
+        moved.evals_mut()[0] += F::ONE;
+        let other = [&tensors[0], &moved, &tensors[2]];
+        let r = lean.open_members(&dl, &members, &other, &opened, &mut new_transcript(b"s"));
+        assert!(matches!(r, Err(PcsError::Commit(m)) if m.contains("another root")));
+    }
+
     /// A prover which sends the values of another stack than the one it committed,
     /// and batches them: the claim, the values, their sum and the batch hold, and
     /// WHIR alone refuses, at the stack's value at the batched point.
@@ -1307,7 +1580,7 @@ mod tests {
         let members = [Member::new(t.layout().clone(), true)];
         // The largest box, [0, 512), is the first slice of the stack.
         let mut forged = (*data).clone();
-        forged.parts[0].0.evals_mut()[0] += F::ONE;
+        forged.parts[0].stack.as_mut().unwrap().evals_mut()[0] += F::ONE;
         let mut other = t.clone();
         other.evals_mut()[0] += F::ONE;
         let p: Vec<EF> = (0..t.num_variables()).map(|_| rand_ext(&mut rng)).collect();

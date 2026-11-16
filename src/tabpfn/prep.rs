@@ -57,16 +57,30 @@ use crate::sumcheck::{ProofTranscript, Transcript};
 const RAW_BITS: u32 = 40;
 /// `h`: the divisor carries `h` bits more than the standard deviation on the raw grid.
 const DIV_SHIFT: u32 = 5;
-/// The training rows the widths below hold for. The schema puts the deviations at up
-/// to `2^19 sqrt(N)` and the divisor near `2^24`, so that a larger `N` needs a
-/// coarser grid, i.e. another semantics, rather than wider checks.
-pub const MAX_ROWS: usize = 4096;
-/// The deviations of the training rows, signed, so that `N` squares of them stay
-/// below `2^62`; the schema puts them at about 24 bits.
+/// The training rows the widths below hold for. Up to `GRID_ROWS` rows the schema
+/// puts the deviations at up to `2^19 sqrt(N)` and the divisor near `2^24`; above,
+/// `qtab.intprep` makes the grid one bit coarser (`sigma_bits`), so that the
+/// deviations are of up to `2^18 sqrt(N)` and the divisor near `2^23`, which the same
+/// checks hold up to `MAX_ROWS` with a divisor of one bit less (`divisor_bits`).
+pub const MAX_ROWS: usize = 8192;
+/// The training rows above which the grid of the raw rows is one bit coarser.
+pub const GRID_ROWS: usize = 4096;
+/// The deviations of the training rows, signed, so that `N` squares of them sum to at
+/// most `2^63 < p`; the schema puts them at about 24 bits.
 const DEV_BITS: u32 = 26;
 const SQUARES_BITS: u32 = 50;
-/// The divisor `D' < 2^25`, so that `(D + 1)² (N − 1) κ < 2^63`.
+/// The divisor `D' < 2^25` up to `GRID_ROWS` rows and `D' < 2^24` above, so that
+/// `(D + 1)² (N − 1) κ < 2^63`.
 const DIVISOR_BITS: u32 = 25;
+
+/// The bits of the divisor of a training set of `n` rows.
+fn divisor_bits(n: usize) -> u32 {
+    if n <= GRID_ROWS {
+        DIVISOR_BITS
+    } else {
+        DIVISOR_BITS - 1
+    }
+}
 /// The remainder of a cell's division, in `[0, 2D')`.
 const REM_BITS: u32 = 26;
 /// The two gaps of the divisor's inequalities, each below `(2D + 1)(N − 1) κ`.
@@ -78,9 +92,11 @@ const EXCESS_BITS: u32 = 36;
 const LABEL_BITS: u32 = 4;
 
 // No relation of the preprocessing proof wraps past p for N ≤ MAX_ROWS: the sum of the
-// squares of the deviations, and the two sides of the divisor's inequalities, `κ ≤ 2`.
-const _: () = assert!((MAX_ROWS as u128) << (2 * DEV_BITS - 2) < 1 << 63);
-const _: () = assert!(((MAX_ROWS as u128 - 1) * 2) << (2 * DIVISOR_BITS) < 1 << 63);
+// squares of the deviations, each at most `2^(2·DEV_BITS − 2)`, and the two sides of
+// the divisor's inequalities, `κ ≤ 2`, up to GRID_ROWS rows and above.
+const _: () = assert!((MAX_ROWS as u128) << (2 * DEV_BITS - 2) <= 1 << 63);
+const _: () = assert!(((GRID_ROWS as u128 - 1) * 2) << (2 * DIVISOR_BITS) < 1 << 63);
+const _: () = assert!(((MAX_ROWS as u128 - 1) * 2) << (2 * (DIVISOR_BITS - 1)) < 1 << 63);
 const _: () = assert!((1u128 << SQUARES_BITS) << (2 * DIV_SHIFT) < 1 << 63);
 /// The rows of the statistics tensor.
 const IMPUTE: usize = 0;
@@ -1216,7 +1232,7 @@ pub fn prep_graph(
         vec![(F::NEG_ONE, all_cells.clone())],
         "activation",
     )?;
-    b.range_check(d, DIVISOR_BITS, false)?;
+    b.range_check(d, divisor_bits(n), false)?;
     let dd = b.hadamard("prep.divisor.sq", d, d, "activation")?;
     let ddk = b.hadamard("prep.divisor.sqk", dd, kappa, "activation")?;
     let dk = b.hadamard("prep.divisor.k", d, kappa, "activation")?;

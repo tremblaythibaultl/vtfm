@@ -43,13 +43,33 @@ unchecked dot products of `model::ops`, and the completion its parallel
 multiplicities, masks and limbs. The boundaries of both networks are committed in
 parallel, and the advice of the test rows gathers its heads in parallel as that of
 phase A does. `prove-offline --taco --no-verify` leaves the verification of the chunks
-to `verify-offline`. `--prepare` and `--prepared` are not implemented for TACO and are
-refused: `Offline::save` writes the statement of one cut of one network, where TACO's
-statement holds the preprocessing proof, two caches, `com_Z` and the boundaries of two
-cuts. Every process of `prove-offline --taco --chunk` still makes the whole statement.
-On cmc at N = 128 on the development machine, one run each back to back, the provers
-of the 14 chunks sum to 39.0 s against 45.7 s for the binary of `a1052f2`, and the 14
-chunk files are the same bytes. The gain is not measured on Rorqual.
+to `verify-offline`. On cmc at N = 128 on the development machine, one run each back
+to back, the provers of the 14 chunks sum to 39.0 s against 45.7 s for the binary of
+`a1052f2`, and the 14 chunk files are the same bytes. The gain is not measured on
+Rorqual.
+
+The statement of the one-time phase is made once, as that of TabPFN v2
+(`speed.md`, Section 8). `prove-offline --taco --prepare DIR` makes it and writes it
+to DIR, and `--prepared DIR --chunk i` proves chunk i against it. `statement.json`
+holds the digests of the checkpoint and of `com_R`, the sizes, the preprocessing
+proof, the commitments of both networks and the statement digest. The two caches, `Z`
+and the boundaries of both cuts are in files beside it, one each. A process of
+`--prepared` runs neither the preprocessing proof nor the passes. It makes `com_X_0`
+and `com_S_0` again from the run, recomputes the statement digest from them and from
+the other commitments, and refuses a statement whose digest is not the one it
+recomputes. It then reads `Z`, the cache of each network whose chunks it proves and the
+boundaries those chunks read, and commits to them again; a commitment which is not the
+statement's is refused. The verifier trusts nothing of DIR. The chunk files are the
+same bytes as those of `prove-offline --taco` without DIR, on cmc and
+PhishingWebsites at N = 128, and `verify-offline --taco` accepts them
+(`small_case_prepared_statement` of `tests/taco_offline.rs` checks the same on the
+small case, and the refusals). On cmc at N = 128 on the development machine,
+`--prepare` takes 2.6 s and writes 28 MB. A process of one chunk with `--no-verify`
+then takes 4.9 s against 6.0 s for block 5 and 4.7 s against 5.7 s for the
+predictor, the means of three runs: the statement takes 0.03 s against 1.1 s. The
+checkpoint and `com_R`, 1.4 s, are still made by every process. We have not measured
+the gain at N = 4096, where the statement takes 30 to 45 s of each of the 14
+processes.
 
 We use "shard" for what TACO calls a chunk, i.e. a contiguous set of training rows
 compressed on its own, since "chunk" already names one proof of a cut in
@@ -198,7 +218,7 @@ Each is stated with its reason.
 | 4 | The compressor's K test rows are proven as a phase A chunk with two row axes, the K query rows against the n keys of `com_KVg_j`, batched over columns and heads, rather than as K batched queries. | A row of phase A costs 0.58 s of prover summed at N = 1024 and F = 30 (597 s for 1024 rows, `speed.md`, Table 8), a query in a batch of 8 costs 3.8 to 4.2 s (`m8.md`, Table 14). The per-query fixed costs do not amortise in a batch, the per-row work of phase A does. |
 | 5 | The same rectangular item attention serves as a cut of phase A by query rows: the attention of one column over a range of rows. | A shard of 4096 rows is 16 times the pairs of today's whole phase, and a column chunk about 16 times its 4 to 6 GB at N = 1024 (estimate, `offline.md`, Table 2). A cut by query rows bounds the memory, and costs no new relation once Decision 4 exists. Not implemented (Section 7). |
 | 6 | The statistics of a query are those of shard 0, `com_S_0`. | TACO samples 3,000 rows at random when there are several shards. A random sample needs a public seed and a proven selection; shard 0 is a deterministic sample of more rows when `N_max` ≥ 3,000, and reuses the preprocessing proof of M9 unchanged. With one shard it is TACO's own choice. T0 measures it against the sample; if it loses, the fallback is the statistics of all N rows, summed over the shards, which is one-time work and leaves the query as it is. One field differs: the target of a query is 0 (T0, Decision 4), not the ⌈Σy/n⌉ of shard 0 that its test rows carry, so the query reads a statistics commitment `com_Sq` equal to `com_S_0` with that field set to 0 (T1 review; settled at T2). Its derivation from `com_S_0` is not proven: the queries still commit `com_Sq` from the export (Section 7). |
-| 7 | Each shard is preprocessed on its own, with the M9 proof unchanged. | Within a shard, the compressor normalises over its own rows, which is what the statistics of M9 compute. The bound N ≤ 4096 of M9 then applies per shard, and `N_max` = 8192 exceeds it (Section 7). |
+| 7 | Each shard is preprocessed on its own, with the M9 proof unchanged. | Within a shard, the compressor normalises over its own rows, which is what the statistics of M9 compute. The bound of M9 then applies per shard. It was N ≤ 4096, which `N_max` = 8192 exceeded; M9 now takes up to 8192 rows, the grid of the raw rows one bit coarser above 4096 (`m9.md`). |
 | 8 | Phase A of the compressor computes the keys and values of every column at its last block and commits them; its test rows run the whole last block on every column and stop before the head. | TACO reads every column of the last layer (`emit_context`, `test_all_slots`). Today's last block keeps the target column only. |
 | 9 | Phase A of the predictor reuses the chunk graph with a block 0 which reads the stream from a boundary instead of the embedding, its first chunk proving the MLP. One chunk for `K_tot` ≤ 256, cut by blocks above. | The context rows have no embedding. At `K_tot` ≤ 256 the phase is of at most 7 · 10⁷ pairs and a cut only adds fixed costs; at `K_tot` ≈ 1,000 it is as large as today's whole phase at N = 1024. |
 | 10 | The integer semantics is v2 (`semantics.md`, addendum) with the formats of TabPFN v2, every clamp calibrated again on both networks and the MLP under O3. The compressed context crosses into the predictor in the format of the residual stream. | The context rows are a residual stream, so the format exists and the relations of the predictor's block 0 apply unchanged. The calibration does not transfer, since the weights differ. |
@@ -345,7 +365,7 @@ T2 came before T3 on purpose. It delivered the faster query with no new relation
 fixed the measurement which T3 kept.
 
 *What the port leaves out.* No milestone follows T3. The port proves runs of one
-shard, i.e. N ≤ `N_max` and N ≤ 4096, the bound of M9. It leaves out several shards,
+shard, i.e. N ≤ `N_max` and N ≤ 8192, the bound of M9 (4096 until its grid was made one bit coarser above 4096 rows). It leaves out several shards,
 with the preprocessing of a slice of `com_R` and a predictor reading several
 `com_Z_j`; the proof of `com_Sq` from `com_S_0`, so that the queries still commit
 `com_Sq` from the export; the cut by query rows of Decision 5, which a shard of more

@@ -376,11 +376,11 @@ struct Prepared<C, B> {
     cache_checked: bool,
 }
 
-fn hex(digest: &[u8; 32]) -> String {
+pub(super) fn hex(digest: &[u8; 32]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn io(path: &Path, e: std::io::Error) -> TabpfnError {
+pub(super) fn io(path: &Path, e: std::io::Error) -> TabpfnError {
     TabpfnError::Prepared(format!("{}: {e}", path.display()))
 }
 
@@ -394,7 +394,7 @@ const MAGIC: &[u8; 8] = b"zktfm\0F1";
 
 /// The values of a tensor over its padded positions: `MAGIC`, their number, then each
 /// in 8 bytes, least significant first, canonical. The layout is the statement's.
-fn write_tensor(path: &Path, t: &Tensor<F>) -> Result<()> {
+pub(super) fn write_tensor(path: &Path, t: &Tensor<F>) -> Result<()> {
     let mut bytes = vec![0u8; 16 + 8 * t.evals().len()];
     bytes[..8].copy_from_slice(MAGIC);
     bytes[8..16].copy_from_slice(&(t.evals().len() as u64).to_le_bytes());
@@ -405,7 +405,7 @@ fn write_tensor(path: &Path, t: &Tensor<F>) -> Result<()> {
     std::fs::write(path, bytes).map_err(|e| io(path, e))
 }
 
-fn read_tensor(path: &Path, layout: Layout) -> Result<Tensor<F>> {
+pub(super) fn read_tensor(path: &Path, layout: Layout) -> Result<Tensor<F>> {
     let bytes = std::fs::read(path).map_err(|e| io(path, e))?;
     let refuse = |what: &str| TabpfnError::Prepared(format!("{}: {what}", path.display()));
     if bytes.len() != 16 + 8 * layout.len()

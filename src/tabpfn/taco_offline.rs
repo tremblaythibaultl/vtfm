@@ -27,6 +27,7 @@
 //! queries trusts, and `com_S_0`, from which T4 derives `com_Sq`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use p3_symmetric::CryptographicHasher;
@@ -37,7 +38,9 @@ use super::chunk::{Chunk, ChunkGraph, Cut, Net, Z, boundary_layouts, plan};
 use super::chunk_advice::{
     Source, column_selection, net_pass, net_witness, rows_witness, test_target_tensor, z_tensor,
 };
-use super::offline::{ChunkReport, boundary_groups, com_x_committed, pairs};
+use super::offline::{
+    ChunkReport, boundary_groups, com_x_committed, hex, io, pairs, read_tensor, write_tensor,
+};
 use super::prep::{self, PrepCommitments, PrepProof, PrepReport, Stats, TrustedRaw, TrustedStats};
 use super::query::QueryDims;
 use super::setup::{
@@ -353,15 +356,16 @@ fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32], c: TacoChunk) -> Pro
 }
 
 /// The commitments a chunk may read, of the prover (`Known`) or of the verifier
-/// (`Committed`).
+/// (`Committed`). A prover of prepared chunks (`OneTime::load`) holds none of a
+/// cache which none of its chunks reads.
 struct Candidates<'a, T> {
     wg: &'a [T],
     wf: &'a [T],
-    com_x: &'a T,
-    com_s: &'a T,
-    com_kvg: &'a T,
-    com_z: &'a T,
-    com_kv: &'a T,
+    com_x: Option<&'a T>,
+    com_s: Option<&'a T>,
+    com_kvg: Option<&'a T>,
+    com_z: Option<&'a T>,
+    com_kv: Option<&'a T>,
     bounds_g: &'a [T],
     bounds_f: &'a [T],
 }
@@ -386,13 +390,17 @@ fn read_by<'a, T, C>(
         Net::Predictor => {
             c.wf.iter()
                 .chain(c.wg.iter().filter(|t| mlp(t)))
-                .chain([c.com_z, c.com_kv])
+                .chain(c.com_z)
+                .chain(c.com_kv)
                 .chain(c.bounds_f)
                 .collect()
         }
         _ => {
             c.wg.iter()
-                .chain([c.com_x, c.com_s, c.com_kvg, c.com_z])
+                .chain(c.com_x)
+                .chain(c.com_s)
+                .chain(c.com_kvg)
+                .chain(c.com_z)
                 .chain(c.bounds_g)
                 .collect()
         }
@@ -402,13 +410,18 @@ fn read_by<'a, T, C>(
         .collect()
 }
 
-/// The prover's commitments after the passes: what every chunk reads.
+/// The prover's commitments after the passes: what every chunk reads. A prover of
+/// prepared chunks (`load`) holds the caches and the boundaries its chunks read
+/// alone, and of the others their commitments in `published`.
 pub struct OneTime<P: Pcs<F, EF>> {
     pub sizes: Sizes,
     pub cuts: Cuts,
-    /// The preprocessing proof of the shard (M9) and its commitments.
-    pub prep_proof: PrepProof<P::Commitment, P::Opening>,
-    pub prep_report: PrepReport,
+    /// What the verifier is given besides the chunks: the preprocessing proof of the
+    /// shard (M9) and the prover's commitments.
+    pub published: OneTimeProofOf<P>,
+    /// What the preprocessing proof took, when this prover made it.
+    pub prep_report: Option<PrepReport>,
+    /// The commitments of the preprocessing, `com_X_0` and `com_S_0`.
     pub prep: PrepCommitments<P>,
     /// The shard's training rows, as committed under `com_X_0`.
     pub train: (IntTensor, IntTensor),
@@ -437,7 +450,7 @@ pub struct OneTime<P: Pcs<F, EF>> {
 }
 
 /// Which exported outputs a run carries and the passes gave, bit for bit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exported {
     pub compressor_cache: bool,
     pub z: bool,
@@ -447,6 +460,47 @@ pub struct Exported {
 
 fn same(a: &Cache, keys: &[IntTensor], values: &[IntTensor]) -> bool {
     a.keys == keys && a.values == values
+}
+
+/// Shard 0 of a run as an M9 run and the sizes of the one-time phase on it; a run of
+/// one shard is required (T3).
+fn one_shard<P: Pcs<F, EF>>(
+    run: &TacoRun,
+    checkpoint: &super::taco::Checkpoint<P>,
+) -> Result<(Run, Sizes)> {
+    let view = shard_run(run, 0)?;
+    let dims = QueryDims {
+        n: view.dims.N,
+        g: view.dims.G,
+    };
+    let sizes = Sizes::of(dims, checkpoint.rate.r, checkpoint.rate.n_max)?;
+    let shard = &run.shards[0];
+    if run.shards.len() != 1 || shard.meta.K != sizes.k || run.dims.K_tot != sizes.k {
+        return Err(statement(format!(
+            "a run of {} shards and K = {}, where one shard of K = {} is expected",
+            run.shards.len(),
+            shard.meta.K,
+            sizes.k
+        )));
+    }
+    Ok((view, sizes))
+}
+
+/// The shard's training rows and its test rows, the last K with the target of its
+/// statistics, which must be the run's.
+fn rows_of(
+    g: &Params,
+    shard: &Shard,
+    stats: &Stats,
+) -> Result<((IntTensor, IntTensor), (IntTensor, IntTensor))> {
+    let train = (shard.train_features.clone(), shard.train_targets.clone());
+    let test = test_rows(g, shard, stats)?;
+    if test != (shard.test_features.clone(), shard.test_targets.clone()) {
+        return Err(TabpfnError::Witness(
+            "the run's test rows are not the shard's last K with its target".into(),
+        ));
+    }
+    Ok((train, test))
 }
 
 impl<P: Pcs<F, EF>> OneTime<P> {
@@ -465,32 +519,12 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         settings: &Settings,
     ) -> Result<Self> {
         let (g, f) = (&params.g, &params.f);
-        let start = Instant::now();
-        let view = shard_run(run, 0)?;
-        let dims = QueryDims {
-            n: view.dims.N,
-            g: view.dims.G,
-        };
-        let sizes = Sizes::of(dims, checkpoint.rate.r, checkpoint.rate.n_max)?;
-        let shard = &run.shards[0];
-        if run.shards.len() != 1 || shard.meta.K != sizes.k || run.dims.K_tot != sizes.k {
-            return Err(statement(format!(
-                "a run of {} shards and K = {}, where one shard of K = {} is expected",
-                run.shards.len(),
-                shard.meta.K,
-                sizes.k
-            )));
-        }
+        let (view, sizes) = one_shard(run, checkpoint)?;
+        let (dims, shard) = (sizes.shard, &run.shards[0]);
         let (prep_proof, prep, prep_report) = prep::prove(pcs, g, com_r, &view, settings)?;
         crate::profile::stage("the preprocessing proof");
         let pass_start = Instant::now();
-        let train = (shard.train_features.clone(), shard.train_targets.clone());
-        let test = test_rows(g, shard, &prep.stats)?;
-        if test != (shard.test_features.clone(), shard.test_targets.clone()) {
-            return Err(TabpfnError::Witness(
-                "the run's test rows are not the shard's last K with its target".into(),
-            ));
-        }
+        let (train, test) = rows_of(g, shard, &prep.stats)?;
         let src = Source::Train {
             features: &train.0,
             targets: &train.1,
@@ -536,12 +570,21 @@ impl<P: Pcs<F, EF>> OneTime<P> {
         });
         let commit = start_commit.elapsed();
         crate::profile::stage("the caches, Z and the boundaries committed");
-        let _ = start;
+        let published = OneTimeProof {
+            prep: prep_proof,
+            cuts,
+            com_kvg: com_kvg.commitment().clone(),
+            bounds_g: com_bounds_g.by_name(),
+            com_z: com_z.commitment().clone(),
+            com_kv: com_kv.commitment().clone(),
+            bounds_f: com_bounds_f.by_name(),
+            chunks: Vec::new(),
+        };
         Ok(Self {
             sizes,
             cuts,
-            prep_proof,
-            prep_report,
+            published,
+            prep_report: Some(prep_report),
             prep,
             train,
             test,
@@ -565,7 +608,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
     }
 
     pub fn hex_statement(&self) -> String {
-        self.statement.iter().map(|b| format!("{b:02x}")).collect()
+        hex(&self.statement)
     }
 
     /// The chunks of the statement, in order.
@@ -667,6 +710,16 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             bounds_f: &self.com_bounds_f.digest,
             com_kv: &self.com_kv.digest,
         });
+        self.published = OneTimeProof {
+            prep: self.published.prep.clone(),
+            cuts: self.cuts,
+            com_kvg: self.com_kvg.commitment().clone(),
+            bounds_g: self.com_bounds_g.by_name(),
+            com_z: self.com_z.commitment().clone(),
+            com_kv: self.com_kv.commitment().clone(),
+            bounds_f: self.com_bounds_f.by_name(),
+            chunks: Vec::new(),
+        };
         Ok(())
     }
 
@@ -711,11 +764,11 @@ impl<P: Pcs<F, EF>> OneTime<P> {
             Candidates {
                 wg: com_w_parts(&checkpoint.com_wg.groups),
                 wf: com_w_parts(&checkpoint.com_wf.groups),
-                com_x: &self.prep.com_x.groups[0],
-                com_s: &self.prep.com_s.groups[0],
-                com_kvg: &self.com_kvg.groups[0],
-                com_z: &self.com_z.groups[0],
-                com_kv: &self.com_kv.groups[0],
+                com_x: self.prep.com_x.groups.first(),
+                com_s: self.prep.com_s.groups.first(),
+                com_kvg: self.com_kvg.groups.first(),
+                com_z: self.com_z.groups.first(),
+                com_kv: self.com_kv.groups.first(),
                 bounds_g: &self.com_bounds_g.groups,
                 bounds_f: &self.com_bounds_f.groups,
             },
@@ -792,15 +845,373 @@ impl<P: Pcs<F, EF>> OneTime<P> {
     /// The proof of the statement from the proofs of its chunks.
     pub fn proof_of(&self, chunks: Vec<(TacoChunk, ProofOf<P>)>) -> OneTimeProofOf<P> {
         OneTimeProof {
-            prep: self.prep_proof.clone(),
-            cuts: self.cuts,
-            com_kvg: self.com_kvg.commitment().clone(),
-            bounds_g: self.com_bounds_g.by_name(),
-            com_z: self.com_z.commitment().clone(),
-            com_kv: self.com_kv.commitment().clone(),
-            bounds_f: self.com_bounds_f.by_name(),
             chunks,
+            ..self.published.clone()
         }
+    }
+}
+
+// -------------------------------------------------------------------------------------
+// the prepared statement
+// -------------------------------------------------------------------------------------
+
+const STATEMENT_FILE: &str = "statement.json";
+const CACHE_G_FILE: &str = "cache-g.bin";
+const Z_FILE: &str = "z.bin";
+const CACHE_F_FILE: &str = "cache-f.bin";
+
+/// The file of a boundary of the compressor (`g0`) or of the predictor (`f`).
+fn bound_file(net: Net, name: &str) -> String {
+    match net {
+        Net::Predictor => format!("f.{name}.bin"),
+        _ => format!("g0.{name}.bin"),
+    }
+}
+
+/// The statement of the one-time phase as `OneTime::save` writes it; the values are
+/// in files beside it.
+#[derive(Serialize, Deserialize)]
+struct Prepared<T> {
+    n: usize,
+    g: usize,
+    k: usize,
+    checkpoint: String,
+    com_r: String,
+    /// The preprocessing proof and the prover's commitments, the cuts among them.
+    published: T,
+    statement: String,
+    exported: Exported,
+}
+
+/// The first bytes of a file of integer tensors.
+const INT_MAGIC: &[u8; 8] = b"zktfm\0I1";
+
+/// Integer tensors in one file: `INT_MAGIC`, their number, then each as its rank, its
+/// shape and its values, every number in 8 bytes, least significant first.
+fn write_ints(path: &Path, ts: &[&IntTensor]) -> Result<()> {
+    let words = 1 + ts
+        .iter()
+        .map(|t| 1 + t.shape.len() + t.data.len())
+        .sum::<usize>();
+    let mut bytes = Vec::with_capacity(8 + 8 * words);
+    bytes.extend_from_slice(INT_MAGIC);
+    bytes.extend_from_slice(&(ts.len() as u64).to_le_bytes());
+    for t in ts {
+        bytes.extend_from_slice(&(t.shape.len() as u64).to_le_bytes());
+        for &d in &t.shape {
+            bytes.extend_from_slice(&(d as u64).to_le_bytes());
+        }
+        for &v in &t.data {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    std::fs::write(path, bytes).map_err(|e| io(path, e))
+}
+
+fn read_ints(path: &Path) -> Result<Vec<IntTensor>> {
+    let bytes = std::fs::read(path).map_err(|e| io(path, e))?;
+    let refuse =
+        || TabpfnError::Prepared(format!("{}: not a file of integer tensors", path.display()));
+    if bytes.len() < 16 || &bytes[..8] != INT_MAGIC || bytes.len() % 8 != 0 {
+        return Err(refuse());
+    }
+    let words: Vec<u64> = bytes[8..]
+        .chunks_exact(8)
+        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    let mut at = 0;
+    let mut next = |count: usize| -> Result<&[u64]> {
+        let out = words.get(at..at + count).ok_or_else(refuse)?;
+        at += count;
+        Ok(out)
+    };
+    let count = usize::try_from(next(1)?[0]).map_err(|_| refuse())?;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let rank = usize::try_from(next(1)?[0]).map_err(|_| refuse())?;
+        let shape: Vec<usize> = next(rank)?.iter().map(|&d| d as usize).collect();
+        let len = shape
+            .iter()
+            .try_fold(1usize, |a, &d| a.checked_mul(d))
+            .ok_or_else(refuse)?;
+        let data = next(len)?.iter().map(|&v| v as i64).collect();
+        out.push(IntTensor::new(shape, data));
+    }
+    if at != words.len() {
+        return Err(refuse());
+    }
+    Ok(out)
+}
+
+/// A cache from its file: its keys, then its values, `blocks` of each.
+fn read_cache(path: &Path, blocks: usize) -> Result<Cache> {
+    let mut ts = read_ints(path)?;
+    if ts.len() != 2 * blocks {
+        return Err(TabpfnError::Prepared(format!(
+            "{}: {} tensors for a cache of {blocks} blocks",
+            path.display(),
+            ts.len()
+        )));
+    }
+    let values = ts.split_off(blocks);
+    Ok(Cache { keys: ts, values })
+}
+
+impl<P: Pcs<F, EF>> OneTime<P> {
+    /// Write what the provers of the chunks share to `dir`, so that the preprocessing
+    /// proof, the passes and the commitments are made once for all of them: the
+    /// statement (`statement.json`, written last), i.e. the digests of the checkpoint
+    /// and of `com_R`, the sizes, the preprocessing proof, the prover's commitments and
+    /// the digest which binds them; and the values the chunks read beyond the run, the
+    /// two caches, `Z` and every boundary, one file each. `load` reads it.
+    pub fn save(
+        &self,
+        dir: &Path,
+        checkpoint: &super::taco::Checkpoint<P>,
+        com_r: &Commitments<P>,
+    ) -> Result<()> {
+        let missing = self.com_kvg.groups.is_empty()
+            || self.com_kv.groups.is_empty()
+            || self.bounds_g.len() != self.published.bounds_g.len()
+            || self.bounds_f.len() != self.published.bounds_f.len();
+        if missing {
+            return Err(TabpfnError::Prepared(
+                "the values of a cache or of some boundaries are not held".into(),
+            ));
+        }
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+        let (g, f) = (&self.cache_g, &self.cache_f);
+        let ints: [(&str, Vec<&IntTensor>); 3] = [
+            (CACHE_G_FILE, g.keys.iter().chain(&g.values).collect()),
+            (Z_FILE, vec![&self.z]),
+            (CACHE_F_FILE, f.keys.iter().chain(&f.values).collect()),
+        ];
+        ints.par_iter()
+            .try_for_each(|(file, ts)| write_ints(&dir.join(file), ts))?;
+        let bounds: Vec<(String, &Tensor<F>)> = self
+            .bounds_g
+            .iter()
+            .map(|(n, t)| (bound_file(Net::Compressor, n), t))
+            .chain(
+                self.bounds_f
+                    .iter()
+                    .map(|(n, t)| (bound_file(Net::Predictor, n), t)),
+            )
+            .collect();
+        bounds
+            .par_iter()
+            .try_for_each(|(file, t)| write_tensor(&dir.join(file), t))?;
+        let prepared = Prepared {
+            n: self.sizes.shard.n,
+            g: self.sizes.shard.g,
+            k: self.sizes.k,
+            checkpoint: hex(&checkpoint.digest),
+            com_r: hex(&com_r.digest),
+            published: &self.published,
+            statement: self.hex_statement(),
+            exported: self.exported,
+        };
+        let path = dir.join(STATEMENT_FILE);
+        let text = serde_json::to_vec(&prepared)
+            .map_err(|e| TabpfnError::Prepared(format!("{}: {e}", path.display())))?;
+        std::fs::write(&path, text).map_err(|e| io(&path, e))
+    }
+
+    /// What `save` wrote to `dir`, for a prover of the chunks of `graphs` alone, each
+    /// with its network. The statement must be that of the checkpoint, `com_R`, the
+    /// sizes of the run and the cuts, and its digest is recomputed from its
+    /// commitments, `com_X_0` and `com_S_0` among them, which are made again from the
+    /// run. `Z`, and the caches and the boundaries which the graphs read, are read and
+    /// committed again, to open them, and the commitments, which are deterministic,
+    /// must be the statement's. Nothing of the preprocessing proof or of the passes is
+    /// run: the preprocessing proof is the statement's, which the verifier accepts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load(
+        pcs: &P,
+        params: &TacoParams,
+        checkpoint: &super::taco::Checkpoint<P>,
+        com_r: &Commitments<P>,
+        run: &TacoRun,
+        cuts: Cuts,
+        dir: &Path,
+        graphs: &[(Net, &Graph)],
+    ) -> Result<Self> {
+        let start = Instant::now();
+        let (g, f) = (&params.g, &params.f);
+        let other = |what: &str| TabpfnError::Prepared(format!("{}: {what}", dir.display()));
+        let path = dir.join(STATEMENT_FILE);
+        let text = std::fs::read(&path).map_err(|e| io(&path, e))?;
+        let prepared: Prepared<OneTimeProofOf<P>> = serde_json::from_slice(&text)
+            .map_err(|e| TabpfnError::Prepared(format!("{}: {e}", path.display())))?;
+        let published = prepared.published;
+        let (view, sizes) = one_shard(run, checkpoint)?;
+        let (dims, ctx, shard) = (sizes.shard, sizes.context(), &run.shards[0]);
+        if published.cuts != cuts
+            || !published.chunks.is_empty()
+            || (prepared.n, prepared.g, prepared.k) != (dims.n, dims.g, sizes.k)
+        {
+            return Err(other("other cuts or another training set"));
+        }
+        if prepared.checkpoint != hex(&checkpoint.digest) || prepared.com_r != hex(&com_r.digest) {
+            return Err(other("another checkpoint or another com_R"));
+        }
+        let stats = prep::check_run(g, &view)?;
+        let prep = PrepCommitments::with_stats(pcs, g, &view, stats)?;
+        if prep.com_x.commitment() != &published.prep.com_x
+            || prep.com_s.commitment() != &published.prep.com_s
+        {
+            return Err(other("com_X_0 or com_S_0 is not that of the run"));
+        }
+        let (train, test) = rows_of(g, shard, &prep.stats)?;
+        let layouts_g = boundary_layouts(g, dims, cuts.g)?;
+        let layouts_f = boundary_layouts(f, ctx, cuts.f)?;
+        let bounds_g = digest_of(
+            "boundaries g0",
+            &boundary_groups(&layouts_g, &published.bounds_g)?,
+        )?;
+        let bounds_f = digest_of(
+            "boundaries f",
+            &boundary_groups(&layouts_f, &published.bounds_f)?,
+        )?;
+        let com_kvg_digest = com_kvg_digest(g, sizes, &published.com_kvg)?;
+        let com_kv_digest = com_kv_digest(f, ctx.n, ctx.columns(), &published.com_kv)?;
+        let statement = statement_digest(&Digests {
+            checkpoint: &checkpoint.digest,
+            com_r: &com_r.digest,
+            sizes,
+            rate: (checkpoint.rate.r, checkpoint.rate.n_max),
+            com_x: &prep.com_x.digest,
+            com_s: &prep.com_s.digest,
+            com_kvg: &com_kvg_digest,
+            cuts,
+            bounds_g: &bounds_g,
+            com_z: &com_z_digest(g, sizes, &published.com_z)?,
+            bounds_f: &bounds_f,
+            com_kv: &com_kv_digest,
+        });
+        if hex(&statement) != prepared.statement {
+            return Err(other("the digest is not that of the commitments"));
+        }
+        crate::profile::stage("prepared: the statement, com_X_0 and com_S_0");
+        let reads = |net: Net, name: &str| {
+            graphs
+                .iter()
+                .any(|(n, graph)| *n == net && graph.id(name).is_some())
+        };
+        let z = match read_ints(&dir.join(Z_FILE))?.as_slice() {
+            [z] => z.clone(),
+            _ => return Err(other("Z is not one tensor")),
+        };
+        let z_values = z_tensor(&z)?;
+        if z_values.layout() != &sizes.z_layout(g)? {
+            return Err(other("Z is not of the statement's sizes"));
+        }
+        let com_z = commit_z(pcs, z_values)?;
+        if com_z.commitment() != &published.com_z {
+            return Err(other("Z is not the one committed"));
+        }
+        // A cache which no graph reads is left out, and its commitment, which the
+        // statement binds, is the published one alone.
+        let cache = |net: Net, file: &str, p: &Params, layout: Layout, label: &str| {
+            let (committed, digest) = match net {
+                Net::Predictor => (&published.com_kv, com_kv_digest),
+                _ => (&published.com_kvg, com_kvg_digest),
+            };
+            if !reads(net, "cache") {
+                let none = Cache {
+                    keys: Vec::new(),
+                    values: Vec::new(),
+                };
+                let unread = Commitments {
+                    groups: Vec::new(),
+                    digest,
+                };
+                return Ok((none, Tensor::zeros(Layout::new(&[])?), unread));
+            }
+            let ints = read_cache(&dir.join(file), p.arch.L)?;
+            let values = cache_tensor(&ints.keys, &ints.values, dims.columns())?;
+            if values.layout() != &layout {
+                return Err(other(&format!("{label} is not of the statement's sizes")));
+            }
+            let named = [("cache".to_string(), values.clone())].into();
+            let com = Commitments::of(pcs, label, &named)?;
+            if com.commitment() != committed {
+                return Err(other(&format!("{label} is not the one committed")));
+            }
+            Ok((ints, values, com))
+        };
+        let (cache_g, cache_g_tensor, com_kvg) = cache(
+            Net::Compressor,
+            CACHE_G_FILE,
+            g,
+            compressor_cache_layout(g, sizes)?,
+            "com_KVg",
+        )?;
+        crate::profile::stage("prepared: Z and the compressor's cache");
+        let (cache_f, cache_f_tensor, com_kv) = cache(
+            Net::Predictor,
+            CACHE_F_FILE,
+            f,
+            cache_layout(f, ctx.n, ctx.columns())?,
+            "com_KV",
+        )?;
+        crate::profile::stage("prepared: the predictor's cache");
+        // The boundaries the graphs read, committed apart under the digest of all.
+        let bounds = |net: Net, layouts: &BTreeMap<String, Layout>, label: &str, digest| {
+            let committed = match net {
+                Net::Predictor => &published.bounds_f,
+                _ => &published.bounds_g,
+            };
+            let read: Vec<(&String, &Layout)> =
+                layouts.iter().filter(|(n, _)| reads(net, n)).collect();
+            let tensors: BTreeMap<String, Tensor<F>> = read
+                .par_iter()
+                .map(|&(n, l)| {
+                    let t = read_tensor(&dir.join(bound_file(net, n)), l.clone())?;
+                    Ok((n.clone(), t))
+                })
+                .collect::<Result<_>>()?;
+            let mut com = Commitments::apart(pcs, label, &tensors)?;
+            com.digest = digest;
+            if com
+                .by_name()
+                .iter()
+                .any(|(n, c)| committed.get(n) != Some(c))
+            {
+                return Err(other("a boundary is not the one committed"));
+            }
+            Ok((tensors, com))
+        };
+        let (bounds_g, com_bounds_g) =
+            bounds(Net::Compressor, &layouts_g, "boundaries g0", bounds_g)?;
+        let (bounds_f, com_bounds_f) =
+            bounds(Net::Predictor, &layouts_f, "boundaries f", bounds_f)?;
+        crate::profile::stage("prepared: the boundaries read, committed");
+        Ok(Self {
+            sizes,
+            cuts,
+            published,
+            prep_report: None,
+            prep,
+            train,
+            test,
+            cache_g,
+            cache_g_tensor,
+            com_kvg,
+            bounds_g,
+            com_bounds_g,
+            z,
+            com_z,
+            cache_f,
+            cache_f_tensor,
+            com_kv,
+            bounds_f,
+            com_bounds_f,
+            statement,
+            exported: prepared.exported,
+            pass: Duration::ZERO,
+            commit: start.elapsed(),
+        })
     }
 }
 
@@ -1045,11 +1456,11 @@ impl<'t, C: Clone + Serialize + PartialEq> OneTimeStatement<'t, C> {
             Candidates {
                 wg: &wg,
                 wf: &wf,
-                com_x: &com_x,
-                com_s: &com_s,
-                com_kvg: &com_kvg,
-                com_z: &com_z,
-                com_kv: &com_kv,
+                com_x: Some(&com_x),
+                com_s: Some(&com_s),
+                com_kvg: Some(&com_kvg),
+                com_z: Some(&com_z),
+                com_kv: Some(&com_kv),
                 bounds_g: &bounds_g,
                 bounds_f: &bounds_f,
             },

@@ -398,7 +398,9 @@ fn small_case_end_to_end() {
     }
     eprintln!(
         "prep {:.2?}, passes {:.2?}, commitments {:.2?}",
-        one.prep_report.prove, one.pass, one.commit
+        one.prep_report.as_ref().unwrap().prove,
+        one.pass,
+        one.commit
     );
     for r in &reports {
         eprintln!(
@@ -903,4 +905,172 @@ fn small_case_cuts_and_statement() {
     let mut other = proof.clone();
     other.com_kvg = other.com_kv.clone();
     assert!(verdict(&other, None).is_err());
+}
+
+/// A statement prepared once (`OneTime::save`) and read back by provers of one chunk
+/// each (`OneTime::load`), both networks cut by blocks: a prover holds `Z` and the
+/// caches and boundaries its chunk reads alone, its statement is the one of the
+/// passes, and its proof of the chunk is the same bytes, which the verifier accepts.
+/// A changed value of `Z`, of a cache or of a boundary the chunk reads, a changed
+/// digest or commitment of the statement, and other cuts are refused; a changed value
+/// which the chunk does not read is not read.
+#[test]
+fn small_case_prepared_statement() {
+    let Some(s) = small_case() else { return };
+    let pcs = TrivialPcs;
+    let settings = Settings::default();
+    let cuts = Cuts {
+        g: Cut::Block,
+        f: Cut::Block,
+    };
+    let one = s.one_time(cuts);
+    let dir = std::env::temp_dir().join(format!("zktfm-taco-prepared-{}", std::process::id()));
+    one.save(&dir, &s.checkpoint, &s.com_r).unwrap();
+    let trusted = s.trusted();
+    let published = one.proof_of(Vec::new());
+    let statement =
+        OneTimeStatement::new(&pcs, &s.params, &trusted, &settings, &published).unwrap();
+    let load = |c: TacoChunk, graph: &Graph, cuts: Cuts| {
+        OneTime::load(
+            &pcs,
+            &s.params,
+            &s.checkpoint,
+            &s.com_r,
+            &s.run,
+            cuts,
+            &dir,
+            &[(c.net, graph)],
+        )
+    };
+    let json = |p: &zktfm::gkr::ProofOf<TrivialPcs>| serde_json::to_vec(p).unwrap();
+    let chunks = one.chunks(&s.params);
+    let blocks = s.params.g.arch.L;
+    let (g1, rows, f1) = (chunks[1], chunks[blocks], chunks[blocks + 2]);
+    assert_eq!(rows, rows_chunk(&one));
+    let all = one.bounds_g.len() + one.bounds_f.len();
+    for c in [
+        chunks[0],
+        g1,
+        rows,
+        chunks[blocks + 1],
+        f1,
+        *chunks.last().unwrap(),
+    ] {
+        let graph = one.graph(&s.params, c, &settings).unwrap();
+        let loaded = load(c, &graph, cuts).unwrap();
+        assert_eq!(loaded.statement, one.statement);
+        assert_eq!(
+            serde_json::to_vec(&loaded.proof_of(Vec::new())).unwrap(),
+            serde_json::to_vec(&published).unwrap()
+        );
+        assert_eq!(loaded.com_kv.digest(), one.com_kv.digest());
+        let predictor = c.net == Net::Predictor;
+        assert_eq!(loaded.com_kvg.groups().is_empty(), predictor);
+        assert_eq!(loaded.com_kv.groups().is_empty(), !predictor);
+        let bounds = if predictor {
+            &one.bounds_f
+        } else {
+            &one.bounds_g
+        };
+        let read = graph
+            .nodes
+            .iter()
+            .filter(|n| bounds.contains_key(&n.name))
+            .count();
+        let held = loaded.bounds_g.len() + loaded.bounds_f.len();
+        assert_eq!(held, read, "{}", c.label());
+        assert_eq!(
+            loaded.com_bounds_g.groups().len() + loaded.com_bounds_f.groups().len(),
+            read
+        );
+        assert!(held < all);
+        let (p, _) = loaded
+            .prove_chunk(&pcs, &s.params, &s.checkpoint, c, &settings)
+            .unwrap();
+        let (q, _) = one
+            .prove_chunk(&pcs, &s.params, &s.checkpoint, c, &settings)
+            .unwrap();
+        assert_eq!(json(&p), json(&q), "{}", c.label());
+        statement
+            .verify_chunk(&pcs, &s.params, &settings, c, &p)
+            .unwrap();
+    }
+    let refused =
+        |r: Result<OneTime<TrivialPcs>, TabpfnError>| matches!(r, Err(TabpfnError::Prepared(_)));
+    let graph_g1 = one.graph(&s.params, g1, &settings).unwrap();
+    let graph_rows = one.graph(&s.params, rows, &settings).unwrap();
+    let graph_f1 = one.graph(&s.params, f1, &settings).unwrap();
+    // Other cuts.
+    for other in [
+        Cuts {
+            g: Cut::None,
+            f: Cut::Block,
+        },
+        Cuts {
+            g: Cut::Block,
+            f: Cut::None,
+        },
+    ] {
+        assert!(refused(load(g1, &graph_g1, other)));
+    }
+    // A changed value of a file the chunk reads, then of one it does not read.
+    let change = |file: &str, f: &dyn Fn() -> bool| {
+        let path = dir.join(file);
+        let kept = std::fs::read(&path).unwrap();
+        let mut changed = kept.clone();
+        let at = changed.len() - 8;
+        changed[at] ^= 1;
+        std::fs::write(&path, &changed).unwrap();
+        let verdict = f();
+        std::fs::write(&path, &kept).unwrap();
+        verdict
+    };
+    for (file, c, graph) in [
+        ("z.bin", rows, &graph_rows),
+        ("cache-g.bin", rows, &graph_rows),
+        ("cache-g.bin", g1, &graph_g1),
+        ("g0.stream1.bin", g1, &graph_g1),
+        ("cache-f.bin", f1, &graph_f1),
+        ("f.stream1.bin", f1, &graph_f1),
+    ] {
+        assert!(
+            change(file, &|| refused(load(c, graph, cuts))),
+            "{file} for {}",
+            c.label()
+        );
+    }
+    // Block 1 reads the stream into it and the one out of it.
+    let last = format!("g0.stream{}.bin", blocks - 1);
+    for (file, c, graph) in [
+        ("cache-f.bin", g1, &graph_g1),
+        ("f.stream1.bin", g1, &graph_g1),
+        (last.as_str(), g1, &graph_g1),
+        ("cache-g.bin", f1, &graph_f1),
+    ] {
+        assert!(
+            change(file, &|| load(c, graph, cuts).is_ok()),
+            "{file} for {}",
+            c.label()
+        );
+    }
+    // A changed statement: its digest, the commitment of a boundary, `com_Z`.
+    let path = dir.join("statement.json");
+    let kept = std::fs::read(&path).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&kept).unwrap();
+    let mut digest = value.clone();
+    let mut d = digest["statement"].as_str().unwrap().to_string();
+    let flipped = if d.ends_with('0') { "1" } else { "0" };
+    d.replace_range(d.len() - 1.., flipped);
+    digest["statement"] = d.into();
+    let mut bound = value.clone();
+    bound["published"]["bounds_g"]["stream1"] = value["published"]["bounds_g"]["stream2"].clone();
+    let mut com_z = value.clone();
+    com_z["published"]["com_z"] = value["published"]["com_kv"].clone();
+    for (what, v) in [("digest", digest), ("boundary", bound), ("com_Z", com_z)] {
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+        assert!(refused(load(rows, &graph_rows, cuts)), "{what}");
+    }
+    std::fs::write(&path, &kept).unwrap();
+    load(rows, &graph_rows, cuts).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

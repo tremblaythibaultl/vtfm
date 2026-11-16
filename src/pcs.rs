@@ -106,7 +106,31 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>>: Sync {
     ) -> Result<(Self::Commitment, Self::ProverData)>;
 
     /// Bind a commitment in the transcript, on both sides.
+    /// The commitment of `commit`, whose prover data may keep less than `commit`'s:
+    /// it is opened by `open_members`, which is given every member's tensor again.
+    /// The commitment and the openings are those of `commit` and `open`.
+    fn commit_lean(
+        &self,
+        members: &[(&Tensor<F>, bool)],
+    ) -> Result<(Self::Commitment, Self::ProverData)> {
+        self.commit(members)
+    }
+
     fn observe<T: Transcript<F, EF>>(&self, commitment: &Self::Commitment, t: &mut T);
+
+    /// The opening of `open` from the data of `commit_lean`, with `tensors` the
+    /// tensors of every member, in order.
+    fn open_members<T: Transcript<F, EF>>(
+        &self,
+        data: &Self::ProverData,
+        members: &[Member],
+        tensors: &[&Tensor<F>],
+        claims: &[Opened<'_, F, EF>],
+        t: &mut T,
+    ) -> Result<Self::Opening> {
+        let _ = tensors;
+        self.open(data, members, claims, t)
+    }
 
     /// One opening of the claims on the members of a commitment, in order.
     fn open<T: Transcript<F, EF>>(

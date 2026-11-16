@@ -180,7 +180,10 @@ fn training_rows_are_bounded() {
             &settings,
         )
     };
-    assert!(at(prep::MAX_ROWS).is_ok());
+    // Above GRID_ROWS the grid is one bit coarser and the divisor one bit narrower.
+    for n in [2, prep::GRID_ROWS, prep::GRID_ROWS + 1, prep::MAX_ROWS] {
+        assert!(at(n).is_ok(), "{n}");
+    }
     for n in [1, prep::MAX_ROWS + 1, 10_000] {
         assert!(matches!(at(n), Err(TabpfnError::Statement(_))), "{n}");
     }

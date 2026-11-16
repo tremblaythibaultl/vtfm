@@ -267,17 +267,30 @@ enum Command {
         out: Option<PathBuf>,
         /// Make the pass of phase A and the commitments, write the statement and the
         /// values of the cache and of the boundaries to this directory, and stop: what
-        /// the processes of `--prepared` share.
+        /// the processes of `--prepared` share. Under TACO, the statement holds the
+        /// preprocessing proof and the commitments of both networks, and the values are
+        /// the two caches, `Z` and the boundaries of both cuts.
         #[arg(long, conflicts_with_all = ["prepared", "chunk", "out"])]
         prepare: Option<PathBuf>,
         /// Prove the chunks against the statement `--prepare` wrote to this directory,
         /// without the pass of phase A: the process reads the cache and the boundaries
-        /// its chunks read, and commits to those again.
+        /// its chunks read, and commits to those again. Under TACO, without the
+        /// preprocessing proof and the passes either: the process remakes `com_X_0` and
+        /// `com_S_0` from the run, reads `Z` and the caches and boundaries its chunks
+        /// read, and commits to those again.
         #[arg(long)]
         prepared: Option<PathBuf>,
         /// Do not verify each chunk after proving it; `verify-offline` then does.
         #[arg(long)]
         no_verify: bool,
+        /// Keep the codeword and the Merkle tree of every stack of the commitment to a
+        /// chunk's advice to its opening. By default, on an advice of at least 2^26
+        /// entries (`whir::RECOMMIT_MIN`), the prover keeps the roots alone and commits
+        /// each stack again when it opens it: the same proofs, the peak of a block
+        /// chunk at N = 2048 0.58 of this one's for 2.5% more prover time
+        /// (`docs/memory.md`).
+        #[arg(long)]
+        keep_trees: bool,
         /// The commitment: `whir` or `trivial`.
         #[arg(long, default_value = "whir")]
         pcs: String,
@@ -317,13 +330,18 @@ enum Command {
 /// Run `$f` with the commitment named `$name`.
 macro_rules! with_pcs {
     ($name:expr, |$p:ident| $body:expr) => {
+        with_pcs!($name, false, |$p| $body)
+    };
+    // Under WHIR, `recommit` keeps the roots of the advice alone and commits each
+    // stack again at its opening (`WhirPcs::recommit`): the same proofs.
+    ($name:expr, $recommit:expr, |$p:ident| $body:expr) => {
         match $name.as_str() {
             "trivial" => {
                 let $p = &TrivialPcs;
                 $body
             }
             "whir" => {
-                let $p = &WhirPcs::default();
+                let $p = &WhirPcs::default().with_recommit($recommit);
                 $body
             }
             other => anyhow::bail!("unknown commitment {other}"),
@@ -442,8 +460,10 @@ fn main() -> anyhow::Result<()> {
             prepare,
             prepared,
             no_verify,
+            keep_trees,
             pcs,
         } => {
+            let recommit = !keep_trees;
             let settings = Settings {
                 policy: parse_policy(&policy)?,
                 limb_bits,
@@ -456,16 +476,8 @@ fn main() -> anyhow::Result<()> {
                 zktfm::model::export::export_dir_v2
             });
             if taco || is_taco(&dir) {
-                // The statement of TACO's one-time phase holds the preprocessing proof
-                // and the commitments of two networks, which `Offline::save` does not
-                // write.
-                anyhow::ensure!(
-                    prepare.is_none() && prepared.is_none(),
-                    "--prepare and --prepared are not implemented for TACO: \
-                     its one-time phase makes its statement in every process"
-                );
                 let cut_f = cut_f.as_deref().map(parse_cut).transpose()?;
-                let result = with_pcs!(pcs, |p| prove_offline_taco(
+                let result = with_pcs!(pcs, recommit, |p| prove_offline_taco(
                     p,
                     dir,
                     &run,
@@ -474,13 +486,13 @@ fn main() -> anyhow::Result<()> {
                     list,
                     &settings,
                     (csv, cost_csv, out.as_deref()),
-                    !no_verify,
+                    (prepare.as_deref(), prepared.as_deref(), !no_verify),
                 ));
                 zktfm::profile::stage("drop: the statement, the run and the parameters");
                 return result;
             }
             anyhow::ensure!(cut_f.is_none(), "--cut-f is TACO's");
-            let result = with_pcs!(pcs, |p| prove_offline(
+            let result = with_pcs!(pcs, recommit, |p| prove_offline(
                 p,
                 dir,
                 &run,
@@ -2245,8 +2257,9 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
     list: bool,
     settings: &Settings,
     (csv, cost_csv, out): (Option<PathBuf>, Option<PathBuf>, Option<&Path>),
-    verify: bool,
+    (prepare, prepared, verify): (Option<&Path>, Option<&Path>, bool),
 ) -> anyhow::Result<()> {
+    use tabpfn::chunk::Net;
     use tabpfn::taco_offline::{self as one_time, Cuts, OneTime, OneTimeStatement};
     zktfm::profile::stage("start");
     let start = Instant::now();
@@ -2277,8 +2290,48 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
             })
             .collect::<anyhow::Result<_>>()?
     };
-    let one = OneTime::new(pcs, &tp, &checkpoint, &com_r, &tr, cuts, settings)?;
-    zktfm::profile::stage("the statement: the preprocessing, the passes and the commitments");
+    let one = match prepared {
+        Some(dir) => {
+            let graphs: Vec<gkr::Graph> = selected
+                .iter()
+                .map(|&c| one_time::chunk_graph(&tp, sizes, cuts, c, settings))
+                .collect::<Result<_, _>>()?;
+            let read: Vec<(Net, &gkr::Graph)> =
+                selected.iter().map(|c| c.net).zip(&graphs).collect();
+            OneTime::load(pcs, &tp, &checkpoint, &com_r, &tr, cuts, dir, &read)?
+        }
+        None => OneTime::new(pcs, &tp, &checkpoint, &com_r, &tr, cuts, settings)?,
+    };
+    zktfm::profile::stage(if prepared.is_some() {
+        "the statement read, what the chunks read committed again"
+    } else {
+        "the statement: the preprocessing, the passes and the commitments"
+    });
+    if let Some(dir) = prepare {
+        let start = Instant::now();
+        one.save(dir, &checkpoint, &com_r)?;
+        zktfm::profile::stage("the statement written");
+        let r = one.prep_report.as_ref().expect("the statement made here");
+        println!(
+            "prepared {}: {name}, N = {}, K = {}, compressor cut by {}, predictor by {}, {} chunks; setup {setup:.3} s, preprocessing proof (M9) {:.3} s, the passes {:.3} s, the commitments {:.3} s, written in {:.3} s",
+            dir.display(),
+            sizes.shard.n,
+            sizes.k,
+            cuts.g.name(),
+            cuts.f.name(),
+            chunks.len(),
+            r.prove.as_secs_f64(),
+            one.pass.as_secs_f64(),
+            one.commit.as_secs_f64(),
+            start.elapsed().as_secs_f64()
+        );
+        println!("statement digest {}", one.hex_statement());
+        println!("com_KV digest {}", one.com_kv.hex_digest());
+        if let Some(mb) = peak_rss_mb() {
+            println!("peak RSS {mb:.0} MB");
+        }
+        return Ok(());
+    }
     println!(
         "TACO one-time phase under {}: {name}, N = {}, G = {}, C = {}, r = {}%, N_max = {}, one shard of K = {}, compressor cut by {}, predictor by {}, {} chunks, policy {}, {:?}, limbs of {}",
         pcs.name(),
@@ -2295,19 +2348,41 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
         settings.grouping,
         settings.limb_bits
     );
-    let r = &one.prep_report;
+    if let Some(dir) = prepared {
+        println!(
+            "prepared: checkpoint, com_R and the inputs remade from the raw rows {setup:.3} s; the statement of {} read, com_X_0, com_S_0, Z, {} cache(s) and {} of its {} boundaries committed again {:.3} s",
+            dir.display(),
+            [&one.com_kvg, &one.com_kv]
+                .iter()
+                .filter(|c| !c.groups().is_empty())
+                .count(),
+            one.com_bounds_g.groups().len() + one.com_bounds_f.groups().len(),
+            one.published.bounds_g.len() + one.published.bounds_f.len(),
+            one.commit.as_secs_f64()
+        );
+    } else {
+        let r = one.prep_report.as_ref().expect("the statement made here");
+        println!(
+            "setup: checkpoint, com_R and the inputs remade from the raw rows {setup:.3} s; preprocessing proof (M9) {:.3} s, advice {:.3} s, limbs {:.3} s, {} committed; the passes {:.3} s, the commitments {:.3} s",
+            r.prove.as_secs_f64(),
+            r.advice.as_secs_f64(),
+            r.complete.as_secs_f64(),
+            r.committed_entries,
+            one.pass.as_secs_f64(),
+            one.commit.as_secs_f64()
+        );
+    }
     println!(
-        "setup: checkpoint, com_R and the inputs remade from the raw rows {setup:.3} s; preprocessing proof (M9) {:.3} s, advice {:.3} s, limbs {:.3} s, {} committed; the passes {:.3} s, the commitments {:.3} s",
-        r.prove.as_secs_f64(),
-        r.advice.as_secs_f64(),
-        r.complete.as_secs_f64(),
-        r.committed_entries,
-        one.pass.as_secs_f64(),
-        one.commit.as_secs_f64()
-    );
-    println!(
-        "exported and equal: compressor's cache {}, Z {}, context {}, predictor's cache {}",
-        one.exported.compressor_cache, one.exported.z, one.exported.context, one.exported.cache
+        "exported and equal{}: compressor's cache {}, Z {}, context {}, predictor's cache {}",
+        if prepared.is_some() {
+            " (as prepared)"
+        } else {
+            ""
+        },
+        one.exported.compressor_cache,
+        one.exported.z,
+        one.exported.context,
+        one.exported.cache
     );
     println!("statement digest {}", one.hex_statement());
     println!("com_KV digest {}", one.com_kv.hex_digest());

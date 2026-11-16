@@ -800,6 +800,7 @@ where
     }
     let refs: Vec<_> = statements.iter().map(|(v, o)| (v, o)).collect();
     bind_statement(graph, pcs, &groups, &refs, t)?;
+    crate::profile::stage("prover: the statement bound");
     let mut proof = Proof {
         advice: None,
         steps: Vec::new(),
@@ -821,7 +822,9 @@ where
                     .map(move |&i| (&vs[i], graph.nodes[i].kind.zero_padded()))
             })
             .collect();
-        let (c, d) = pcs.commit(&tensors)?;
+        // The advice's tensors are kept to the openings, which make each stack of the
+        // commitment again from them rather than hold a copy.
+        let (c, d) = pcs.commit_lean(&tensors)?;
         crate::profile!(
             "commit group=advice members={} s={:.6}",
             tensors.len(),
@@ -839,6 +842,7 @@ where
         );
         Some(d)
     };
+    crate::profile::stage("prover: the advice committed");
 
     // 2. The lookups of all the witnesses, then the rest of 2. to 4. per witness.
     let mut claims: Vec<Claims<'_>> = values_of.iter().map(|_| Claims::new(graph)).collect();
@@ -851,10 +855,12 @@ where
         &mut timer,
         t,
     )?;
+    crate::profile::stage("prover: the lookups");
     let mut kept = Vec::with_capacity(witnesses.len());
     for (vs, c) in values_of.iter().zip(claims) {
         kept.push(prove_part(graph, vs, c, &mut proof.steps, &mut timer, t)?);
     }
+    crate::profile::stage("prover: the sweep");
 
     // 5. The openings: one per commitment which a kept claim reaches, the public
     // values being the verifier's; the advice of witness `q` is the `q`-th run of
@@ -925,9 +931,13 @@ where
                 tensor,
             })
             .collect();
+        let tensors: Vec<&Tensor<F>> = values_of
+            .iter()
+            .flat_map(|vs| advice.iter().map(move |&i| &vs[i]))
+            .collect();
         proof
             .openings
-            .push(pcs.open(d, &advice_members, &opened, t)?);
+            .push(pcs.open_members(d, &advice_members, &tensors, &opened, t)?);
         crate::profile!(
             "open group=advice first=advice members={} claims={} s={:.6}",
             advice_members.len(),
@@ -943,6 +953,7 @@ where
             false,
         );
     }
+    crate::profile::stage("prover: the openings");
     Ok(proof)
 }
 
@@ -1133,6 +1144,7 @@ where
             }
         }
     }
+    crate::profile::stage("prover: the zero-checks and the products");
     // 3. The outputs.
     for &o in &graph.outputs {
         let point = t.sample_exts(graph.nodes[o].layout.num_variables());

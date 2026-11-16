@@ -2,7 +2,10 @@
 //! each commitment and opening, of each stack of WHIR within them, and the group they
 //! belong to; and the stages of a process, each with the time since the process
 //! started and since the stage before (`stage`), with the parts of a stage summed by
-//! name (`Parts`). They change no proof and print nothing when the variable is unset.
+//! name (`Parts`). On Linux every stage also gives the resident memory of the process
+//! and its peak so far, and `ZKTFM_PROFILE_RSS=<ms>` samples the resident memory every
+//! `<ms>` milliseconds on a thread of its own (`profile rss t=<s> gb=<GB>`). They change
+//! no proof and print nothing when the variable is unset.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -42,12 +45,60 @@ pub fn stage(name: &str) {
     }
     let mut clock = clock().lock().unwrap();
     let now = Instant::now();
+    let memory = match memory() {
+        Some((rss, peak)) => format!(
+            " rss_gb={:.2} peak_gb={:.2}",
+            rss as f64 / 1e9,
+            peak as f64 / 1e9
+        ),
+        None => String::new(),
+    };
     eprintln!(
-        "profile stage {name} t={:.3} dt={:.3}",
+        "profile stage {name} t={:.3} dt={:.3}{memory}",
         (now - clock.0).as_secs_f64(),
         (now - clock.1).as_secs_f64()
     );
     clock.1 = now;
+    drop(clock);
+    sampler();
+}
+
+/// The resident memory of the process and its peak, in bytes, from
+/// `/proc/self/status` (Linux only).
+pub fn memory() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let field = |key: &str| -> Option<u64> {
+        let line = status.lines().find(|l| l.starts_with(key))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    };
+    Some((field("VmRSS:")?, field("VmHWM:")?))
+}
+
+/// The sampler of `ZKTFM_PROFILE_RSS`, started once at the first stage.
+fn sampler() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let Some(ms) = std::env::var("ZKTFM_PROFILE_RSS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        else {
+            return;
+        };
+        let start = clock().lock().unwrap().0;
+        std::thread::spawn(move || {
+            loop {
+                if let Some((rss, _)) = memory() {
+                    eprintln!(
+                        "profile rss t={:.3} gb={:.2}",
+                        start.elapsed().as_secs_f64(),
+                        rss as f64 / 1e9
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        });
+    });
 }
 
 /// Times summed by name, the parts of a stage: `add` a part, `print` them in one line
