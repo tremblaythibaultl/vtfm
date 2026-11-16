@@ -32,7 +32,7 @@ use super::{Result, TabpfnError};
 use crate::gkr::{Committed, Known};
 use crate::logup::Table;
 use crate::model::{IntTensor, Params};
-use crate::pcs::{Member, Opened, Pcs};
+use crate::pcs::{CheckGroup, Member, OpenGroup, Opened, Pcs};
 use crate::poly::{EF, F, Layout, Tensor, log2_ceil};
 use crate::sumcheck::{Claim, Transcript};
 
@@ -234,15 +234,23 @@ impl<P: Pcs<F, EF>> Commitments<P> {
         Self::from_groups(label, known)
     }
 
-    /// One commitment per tensor, for tensors which proofs open apart, e.g. the
-    /// boundaries of a cut, each read by one or two chunks.
+    /// One commitment per boundary of a cut, or per group of boundaries which the same
+    /// chunks open (`chunk::boundary_group`), in the order of the groups' names and
+    /// each group's members in name order: each boundary is read by one or two chunks.
     pub fn apart(pcs: &P, label: &str, tensors: &BTreeMap<String, Tensor<F>>) -> Result<Self> {
-        // In parallel, in name order: the 726 boundaries of the cut by columns are
-        // small, and each alone leaves most threads idle.
-        let named: Vec<(&String, &Tensor<F>)> = tensors.iter().collect();
+        let mut by_group: BTreeMap<String, Vec<(&str, &Tensor<F>)>> = BTreeMap::new();
+        for (n, t) in tensors {
+            by_group
+                .entry(super::chunk::boundary_group(n))
+                .or_default()
+                .push((n.as_str(), t));
+        }
+        // In parallel: the boundaries of the cut by columns are small, and each alone
+        // leaves most threads idle.
+        let named: Vec<&Vec<(&str, &Tensor<F>)>> = by_group.values().collect();
         let groups = named
             .par_iter()
-            .map(|&(n, t)| Known::commit(pcs, &[(n.as_str(), t)]).map_err(gkr_pcs))
+            .map(|members| Known::commit(pcs, members).map_err(gkr_pcs))
             .collect::<Result<Vec<_>>>()?;
         Self::from_groups(label, groups)
     }
@@ -272,7 +280,8 @@ impl<P: Pcs<F, EF>> Commitments<P> {
             .collect()
     }
 
-    /// The commitment of every tensor committed apart, by name.
+    /// The commitment of every tensor committed apart, by name: the commitment of its
+    /// group for a member of a group.
     pub fn by_name(&self) -> BTreeMap<String, P::Commitment> {
         self.groups
             .iter()
@@ -680,8 +689,8 @@ impl<C> ComW<C> {
 }
 
 /// The proof that the views of `com_W` commit to the same tensors: the value of
-/// every tensor at a point which the digest draws, and one opening of the whole and
-/// one of each part at those points and values. Under unique decoding a commitment
+/// every tensor at a point which the digest draws, and the openings of the whole and
+/// of each part at those points and values, together (`Pcs::open_batch`). Under unique decoding a commitment
 /// is to one polynomial per tensor, so that two views of different tensors agree at
 /// the point of a tensor with probability at most its variables over 2^128.
 #[derive(Clone, Debug)]
@@ -751,22 +760,40 @@ pub(crate) fn prove_views_of<P: Pcs<F, EF>>(
         .map(|((name, _), p)| tensors[name].eval(p))
         .collect();
     t.observe_exts(&values);
-    let mut openings = Vec::with_capacity(groups.len());
-    for (g, known) in groups.iter().zip(&com_w.groups) {
-        let claims = views_claims(g, whole, &points, &values)?;
-        let opened: Vec<Opened<'_, F, EF>> = claims
-            .iter()
-            .map(|(j, c)| Opened {
-                member: *j,
-                claim: c,
-                tensor: &tensors[&g.members[*j].0],
-            })
-            .collect();
-        openings.push(
-            pcs.open(&known.data, &g.member_layouts(), &opened, &mut t)
-                .map_err(|e| TabpfnError::Gkr(e.into()))?,
-        );
-    }
+    let claims: Vec<Vec<(usize, Claim<EF>)>> = groups
+        .iter()
+        .map(|g| views_claims(g, whole, &points, &values))
+        .collect::<Result<_>>()?;
+    let opened: Vec<Vec<Opened<'_, F, EF>>> = groups
+        .iter()
+        .zip(&claims)
+        .map(|(g, claims)| {
+            claims
+                .iter()
+                .map(|(j, c)| Opened {
+                    member: *j,
+                    claim: c,
+                    tensor: &tensors[&g.members[*j].0],
+                })
+                .collect()
+        })
+        .collect();
+    let members: Vec<Vec<Member>> = groups.iter().map(|g| g.member_layouts()).collect();
+    let open: Vec<OpenGroup<'_, P::ProverData, Tensor<F>, F, EF>> = com_w
+        .groups
+        .iter()
+        .zip(&members)
+        .zip(&opened)
+        .map(|((known, members), claims)| OpenGroup {
+            data: &known.data,
+            members,
+            tensors: None,
+            claims,
+        })
+        .collect();
+    let openings = pcs
+        .open_batch(&open, &mut t)
+        .map_err(|e| TabpfnError::Gkr(e.into()))?;
     Ok(ViewsProof { values, openings })
 }
 
@@ -780,7 +807,7 @@ pub(crate) fn verify_views_of<P: Pcs<F, EF>>(
     let mut t = pcs.transcript(b"zktfm com_W views");
     let points = views_points(pcs, groups, digest, &mut t);
     let whole = &groups[0].members;
-    if proof.values.len() != whole.len() || proof.openings.len() != groups.len() {
+    if proof.values.len() != whole.len() {
         return Err(TabpfnError::Statement(
             "a views proof of another shape than com_W".into(),
         ));
@@ -794,12 +821,27 @@ pub(crate) fn verify_views_of<P: Pcs<F, EF>>(
         ));
     }
     t.observe_exts(&proof.values);
-    for (g, opening) in groups.iter().zip(&proof.openings) {
-        let claims = views_claims(g, whole, &points, &proof.values)?;
-        let refs: Vec<(usize, &Claim<EF>)> = claims.iter().map(|(j, c)| (*j, c)).collect();
-        pcs.verify(&g.member_layouts(), &g.commitment, &refs, opening, &mut t)
-            .map_err(|e| TabpfnError::Statement(format!("the views of com_W: {e}")))?;
-    }
+    let claims: Vec<Vec<(usize, Claim<EF>)>> = groups
+        .iter()
+        .map(|g| views_claims(g, whole, &points, &proof.values))
+        .collect::<Result<_>>()?;
+    let refs: Vec<Vec<(usize, &Claim<EF>)>> = claims
+        .iter()
+        .map(|c| c.iter().map(|(j, c)| (*j, c)).collect())
+        .collect();
+    let members: Vec<Vec<Member>> = groups.iter().map(|g| g.member_layouts()).collect();
+    let checks: Vec<CheckGroup<'_, P::Commitment, EF>> = groups
+        .iter()
+        .zip(&members)
+        .zip(&refs)
+        .map(|((g, members), claims)| CheckGroup {
+            members,
+            commitment: &g.commitment,
+            claims,
+        })
+        .collect();
+    pcs.verify_batch(&checks, &proof.openings, &mut t)
+        .map_err(|e| TabpfnError::Statement(format!("the views of com_W: {e}")))?;
     Ok(())
 }
 

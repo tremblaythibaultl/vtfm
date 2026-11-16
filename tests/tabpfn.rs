@@ -990,13 +990,14 @@ fn queries_under_whir() {
             size.messages,
             size.openings
         );
-        // The first opening is that of com_W, the parameters: a value of a box is
-        // refused by the sum, a grinding witness of its WHIR proof by WHIR alone.
+        // The first stacks of the opening are those of com_W, the parameters: a value
+        // of a box is refused by the sum, a grinding witness of a WHIR proof by WHIR
+        // alone.
         let mut bad = proof.clone();
-        bad.openings[0].0[0].stacks[0].values[0] += EF::ONE;
+        bad.openings[0].stacks[0][0].values[0] += EF::ONE;
         assert!(verdict(&bad, &trusted).is_err());
         let mut bad = proof.clone();
-        bad.openings[0].0[0].proof.whir_mut().final_pow_witness += F::ONE;
+        bad.openings[0].proofs[0].whir_mut().final_pow_witness += F::ONE;
         assert!(matches!(
             verdict(&bad, &trusted),
             Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("WHIR")
@@ -1108,7 +1109,9 @@ fn batched_queries() {
         &mut new_transcript(b"zktfm-query"),
     )
     .unwrap();
-    assert_eq!(proof.openings.len(), 3);
+    // One opening of com_W, com_KV and the advice of both rows.
+    assert_eq!(proof.openings.len(), 1);
+    assert_eq!(proof.openings[0].stacks.len(), 3);
     let verdict = |qs: &[Query]| {
         tabpfn::verify_rows(
             &pcs,
@@ -1130,8 +1133,9 @@ fn batched_queries() {
 
 /// The union bound of whole proofs (M8, `docs/m8.md`): for a query alone and in
 /// batches, each block chunk and the whole one-time phase at N = 1024, the error of
-/// every WHIR opening, one per tree of stacks, as `p3-whir` composes it, with the
-/// combination of the stacks of a tree of several, `2^(nv + 1) / p^2`, and of
+/// every WHIR proof, one per size of tree over the commitments a proof opens, as
+/// `p3-whir` composes it, with the combination of the stacks of a proof of several,
+/// `2^(nv + 1) / p^2`, and of
 /// every LogUp instance at its challenge α, `2 · leaves / p^2` divided by its grinding,
 /// at 100 and 110 bits per WHIR term and per LogUp instance. Graphs and layouts only,
 /// no proof; it prints the bits.
@@ -1166,10 +1170,9 @@ fn security_budget() {
                 advice.push(Member::new(n.layout.clone(), n.kind.zero_padded()));
             }
         }
-        let mut stacks = Vec::new();
-        for g in groups.iter().chain([&advice]) {
-            stacks.extend(pcs[0].tree_vars(g).unwrap());
-        }
+        let mut all: Vec<Vec<Member>> = groups.to_vec();
+        all.push(advice);
+        let stacks = pcs[0].class_vars(&all).unwrap();
         let mut out = [[0f64; 2]; 2];
         for (w, pcs) in pcs.iter().enumerate() {
             for &(nv, k) in &stacks {
@@ -1202,7 +1205,7 @@ fn security_budget() {
     let report = |name: &str, s: usize, i: usize, e: [[f64; 2]; 2], pows: &[Vec<usize>; 2]| {
         let total = |w: usize, l: usize| bits(e[w][0] + e[l][1] + rounds);
         eprintln!(
-            "{name}: {s} trees, {i} instances; WHIR alone {:.1} / {:.1} bits, LogUp alone {:.1} / {:.1}; \
+            "{name}: {s} WHIR proofs, {i} instances; WHIR alone {:.1} / {:.1} bits, LogUp alone {:.1} / {:.1}; \
              union at (100, 100) {:.1}, (110, 100) {:.1}, (110, 110) {:.1}; \
              grinding bits at 100: max {}, sum {}; at 110: max {}, sum {}",
             bits(e[0][0]),
@@ -1231,7 +1234,7 @@ fn security_budget() {
             let (s, i, e, pows) = errors(&graph, &[groups_of(&com_w[0]), cache.clone()], k);
             report(&format!("{name} N = 1024, {k} queries"), s, i, e, &pows);
         }
-        for cut in [Cut::Block, Cut::None] {
+        for cut in [Cut::Block, Cut::Column, Cut::None] {
             let boundaries = chunk::boundary_layouts(&params, dims, cut).unwrap();
             let com_x = chunk::com_x_layouts(&params, dims).unwrap();
             let mut all = [[0f64; 2]; 2];
@@ -1251,13 +1254,24 @@ fn security_budget() {
                 if reads(&com_x) {
                     groups.push(groups_of(&com_x));
                 }
+                // The commitments of the boundaries the chunk reads, every member of
+                // each (`boundary_group`).
+                let read: std::collections::BTreeSet<String> = boundaries
+                    .keys()
+                    .filter(|b| {
+                        graph.id(b).is_some()
+                            && matches!(graph.nodes[graph.id(b).unwrap()].kind, Kind::Input)
+                    })
+                    .map(|b| chunk::boundary_group(b))
+                    .collect();
+                let mut by_group: BTreeMap<String, Vec<Member>> = BTreeMap::new();
                 for (b, l) in &boundaries {
-                    if graph.id(b).is_some()
-                        && matches!(graph.nodes[graph.id(b).unwrap()].kind, Kind::Input)
-                    {
-                        groups.push(vec![member(l)]);
+                    let key = chunk::boundary_group(b);
+                    if read.contains(&key) {
+                        by_group.entry(key).or_default().push(member(l));
                     }
                 }
+                groups.extend(by_group.into_values());
                 let (s, i, e, pows) = errors(&graph, &groups, 1);
                 if cut == Cut::Block {
                     report(&format!("{name} N = 1024, {}", c.label()), s, i, e, &pows);

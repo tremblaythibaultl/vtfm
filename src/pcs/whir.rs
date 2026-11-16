@@ -7,9 +7,11 @@
 //! on a box is a claim on the stack at a point with Boolean leading coordinates. The
 //! claims on a stack are batched into one by the `batch` driver. The stacks of a
 //! group of more than one take one size and share Merkle trees (`tree`), whose leaf at
-//! a row chains the rows of its stacks there; each tree with a claim is opened by one
-//! WHIR proof, of its stack at the batch's point for a tree of one, of a combination
-//! of its stacks at one point otherwise. A tensor which must be
+//! a row chains the rows of its stacks there. The trees with a claim of every
+//! commitment an opening reads are opened by one WHIR proof (`open_batch`), of the
+//! stack at the batch's point when there is one stack with a claim, of a combination
+//! of the stacks at one point otherwise, each stack embedded in the variables of the
+//! largest, its own first and the others zero. A tensor which must be
 //! zero off its real positions is committed on those
 //! only: its real box, the product over its axes of `[0, size)`, is the disjoint
 //! union of aligned boxes of power-of-two sides, one per choice of a set bit of each
@@ -39,7 +41,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use p3_commit::MultilinearPcs;
+use p3_commit::{Mmcs as _, MultilinearPcs};
 use p3_dft::Radix2DFTSmallBatch;
 use p3_field::{Field, PrimeCharacteristicRing};
 use p3_matrix::dense::RowMajorMatrix;
@@ -53,7 +55,7 @@ use p3_whir::{
     WhirProver, WhirProverData,
 };
 
-use super::{Member, Opened, Pcs, PcsError, Result};
+use super::{CheckGroup, Member, OpenGroup, Opened, Pcs, PcsError, Result};
 use crate::hash::{LeafHash, NodeHash};
 use crate::poly::{EF, Evals, F, Layout, Tensor, log2_ceil, restrict_vars};
 use crate::sumcheck::batch::BatchProof;
@@ -96,6 +98,10 @@ pub struct WhirParams {
     /// the rows of its stacks there, and which one WHIR proof opens (`tree`): a tree
     /// of one stack is WHIR's own commitment.
     pub tree: usize,
+    /// Whether the trees of an opening, over all the commitments it opens and of any
+    /// sizes, are opened by one WHIR proof (`docs/whir.md`, "Commitments opened
+    /// together"), rather than each tree by its own.
+    pub batch: bool,
 }
 
 impl Default for WhirParams {
@@ -109,6 +115,7 @@ impl Default for WhirParams {
             max_stack: MAX_STACK,
             rate_step: 2,
             tree: MAX_TREE,
+            batch: true,
         }
     }
 }
@@ -137,7 +144,7 @@ impl WhirParams {
     /// statements bind.
     pub fn describe(&self) -> String {
         format!(
-            "WHIR {} bits per term, {:?}, rate 2^-{} and 2^-{} more per round, folding 2^{}, {} bits of grinding, stacks of 2^{} in trees of at most {}, hash {}",
+            "WHIR {} bits per term, {:?}, rate 2^-{} and 2^-{} more per round, folding 2^{}, {} bits of grinding, stacks of 2^{} in trees of at most {}, {}, hash {}",
             self.security_level,
             self.assumption,
             self.starting_log_inv_rate,
@@ -146,6 +153,11 @@ impl WhirParams {
             self.pow_bits,
             self.max_stack,
             self.tree,
+            if self.batch {
+                "the trees of an opening opened together"
+            } else {
+                "each tree opened apart"
+            },
             crate::hash::NAME,
         )
     }
@@ -323,106 +335,107 @@ impl WhirPcs {
         Ok((roots, Arc::new(WhirData { trees, roots: None })))
     }
 
-    /// The opening of `open`, each stack and WHIR's data of it taken from `data` or,
-    /// when `data` lacks them, made again from the members' `tensors`.
-    fn open_parts<T: Transcript<F, EF>>(
+    /// The opening of the claims on the members of several commitments, `shares`: the
+    /// batch of the claims on every stack with a claim, commitment by commitment, then
+    /// one WHIR proof per class of trees (`classes`). Each stack and WHIR's data of it
+    /// are taken from the commitment's data or, when it lacks them, made again from its
+    /// members' tensors, one stack at a time.
+    fn open_groups<T: Transcript<F, EF>, V: Evals<F>>(
         &self,
-        data: &WhirData,
-        members: &[Member],
-        tensors: Option<&[&impl Evals<F>]>,
-        claims: &[Opened<'_, F, EF>],
+        groups: &[OpenGroup<'_, Arc<WhirData>, V, F, EF>],
         t: &mut T,
     ) -> Result<WhirOpening> {
-        let plan = Plan::new(members, &self.params)?;
-        if plan.trees.len() != data.trees.len() {
-            return Err(PcsError::Commit("the members of another commitment".into()));
+        let mut shares = Vec::with_capacity(groups.len());
+        for g in groups {
+            let plan = Plan::new(g.members, &self.params)?;
+            if plan.trees.len() != g.data.trees.len() {
+                return Err(PcsError::Commit("the members of another commitment".into()));
+            }
+            if let Some(ts) = g.tensors
+                && ts.len() != g.members.len()
+            {
+                return Err(PcsError::Commit(format!(
+                    "{} tensors for {} members",
+                    ts.len(),
+                    g.members.len()
+                )));
+            }
+            shares.push(Share {
+                data: g.data.as_ref(),
+                plan,
+                tensors: g.tensors,
+                claims: g.claims,
+            });
         }
-        if let Some(ts) = tensors
-            && ts.len() != members.len()
-        {
-            return Err(PcsError::Commit(format!(
-                "{} tensors for {} members",
-                ts.len(),
-                members.len()
-            )));
+        let orders: Vec<Vec<Claimed>> = shares
+            .iter()
+            .map(|s| {
+                let on: Vec<usize> = s.claims.iter().map(|c| c.member).collect();
+                s.plan.order(&on)
+            })
+            .collect();
+        let plans: Vec<&Plan> = shares.iter().map(|s| &s.plan).collect();
+        let trees = claimed_trees(&plans, orders);
+        let classes = classes(&trees, self.params.batch);
+        // The variables of the class of each tree when its class has more than one
+        // stack with a claim, whose claims are then moved to one point.
+        let mut moved = vec![None; trees.len()];
+        for class in &classes {
+            let claimed: usize = class.iter().map(|&i| trees[i].stacks.len()).sum();
+            let n = class_vars(class, &trees);
+            class
+                .iter()
+                .for_each(|&i| moved[i] = (claimed > 1).then_some(n));
         }
-        let missing = || PcsError::Commit("a stack opened without its members".into());
-        // The stack `part`, the `k`-th of the tree `tree`.
-        let stack_of = |tree: usize, k: usize, part: usize| -> Result<Cow<'_, Tensor<F>>> {
-            let kept = match &data.trees[tree] {
-                Tree::One(p) => p.stack.as_ref(),
-                Tree::Many(s) => s.stacks.as_ref().map(|v| &v[k]),
-            };
-            match kept {
-                Some(s) => Ok(Cow::Borrowed(s)),
-                None => {
-                    let ts = tensors.ok_or_else(missing)?;
-                    let nv = plan.parts[part].1;
-                    let layout = Layout::new(&[("stack", 1 << nv)])
-                        .map_err(|e| PcsError::Commit(e.to_string()))?;
-                    let stack = Tensor::new(layout, plan.stack(part, ts))
-                        .map_err(|e| PcsError::Commit(e.to_string()))?;
-                    if stack.num_variables() != nv {
-                        return Err(PcsError::Commit("the members of another commitment".into()));
-                    }
-                    Ok(Cow::Owned(stack))
+        // 1. The batch of the claims on each stack, commitment by commitment.
+        let mut stacks: Vec<Vec<StackOpening>> = vec![Vec::new(); shares.len()];
+        let mut batched: Vec<Vec<Claim<EF>>> = vec![Vec::new(); trees.len()];
+        let mut halves: Vec<Vec<Vec<EF>>> = vec![Vec::new(); trees.len()];
+        for (i, c) in trees.iter().enumerate() {
+            let share = &shares[c.group];
+            for (part, entries) in &c.stacks {
+                let stack = share.stack(c.tree, part - c.parts.start, *part)?;
+                let (values, batch, claim) =
+                    batch_stack(&share.plan, *part, entries, &stack, share.claims, t)?;
+                if let Some(n) = moved[i] {
+                    halves[i].push(tree::first_half_in(stack.evals(), n, &claim.point));
                 }
+                stacks[c.group].push(StackOpening { values, batch });
+                batched[i].push(claim);
             }
-        };
-        let on: Vec<usize> = claims.iter().map(|c| c.member).collect();
-        let order = plan.order(&on);
-        let mut out = Vec::new();
-        for (tree, parts) in plan.trees.iter().enumerate() {
-            let claimed: Vec<&(usize, Vec<(usize, usize)>)> =
-                order.iter().filter(|(p, _)| parts.contains(p)).collect();
-            if claimed.is_empty() {
-                continue;
-            }
+        }
+        // 2. One WHIR proof per class.
+        let mut proofs = Vec::with_capacity(classes.len());
+        for class in &classes {
             let t0 = std::time::Instant::now();
-            let nv = plan.parts[parts.start].1;
-            let mut stacks = Vec::with_capacity(claimed.len());
-            let mut batched = Vec::with_capacity(claimed.len());
-            let mut halves = Vec::with_capacity(claimed.len());
-            let mut whir = None;
-            for (part, entries) in claimed.iter().map(|c| (c.0, &c.1)) {
-                let stack = stack_of(tree, part - parts.start, part)?;
-                let (values, batch, claim) = batch_stack(&plan, part, entries, &stack, claims, t)?;
-                stacks.push(StackOpening { values, batch });
-                match &data.trees[tree] {
-                    Tree::One(p) => {
-                        whir = Some(self.open_one(p, data, tree, nv, stack, &claim, t)?)
-                    }
-                    Tree::Many(_) => halves.push(tree::first_half(stack.evals(), &claim.point)),
+            let first = &trees[class[0]];
+            let proof = if lone(class, &trees) {
+                let share = &shares[first.group];
+                let Tree::One(p) = &share.data.trees[first.tree] else {
+                    unreachable!("a tree of one stack is WHIR's own")
+                };
+                let stack = share.stack(first.tree, 0, first.parts.start)?;
+                let claim = &batched[class[0]][0];
+                TreeProof::One(self.open_one(p, share.data, first.tree, first.nv, stack, claim, t)?)
+            } else {
+                let (mut claims, mut tables) = (Vec::new(), Vec::new());
+                for &i in class {
+                    claims.append(&mut batched[i]);
+                    tables.append(&mut halves[i]);
                 }
-                batched.push(claim);
-            }
-            let proof = match (&data.trees[tree], whir) {
-                (Tree::One(_), Some(w)) => TreeProof::One(w),
-                (Tree::Many(shared), _) => {
-                    let positions: Vec<usize> = claimed.iter().map(|c| c.0 - parts.start).collect();
-                    let root = data.roots.as_ref().map(|r| &r[tree]);
-                    self.open_many(
-                        shared,
-                        root,
-                        &plan,
-                        parts.clone(),
-                        &positions,
-                        &batched,
-                        halves,
-                        |k| stack_of(tree, k, parts.start + k),
-                        t,
-                    )?
-                }
-                _ => unreachable!("a tree of one stack opens it"),
+                let members: Vec<&ClaimedTree> = class.iter().map(|&i| &trees[i]).collect();
+                self.open_class(&shares, &members, claims, tables, t)?
             };
             crate::profile!(
-                "whir-open-tree parts={parts:?} nv={nv} claimed={} s={:.6}",
-                claimed.len(),
+                "whir-open-class trees={} nv={} stacks={} s={:.6}",
+                class.len(),
+                first.nv,
+                class.iter().map(|&i| trees[i].stacks.len()).sum::<usize>(),
                 t0.elapsed().as_secs_f64()
             );
-            out.push(TreeOpening { stacks, proof });
+            proofs.push(proof);
         }
-        Ok(WhirOpening(out))
+        Ok(WhirOpening { stacks, proofs })
     }
 
     /// WHIR's opening of the stack of a tree of one, at its batched claim.
@@ -471,27 +484,38 @@ impl WhirPcs {
             .map_err(|e| PcsError::Commit(format!("{e:?}")))
     }
 
-    /// The opening of a tree of several stacks, after the batches of its stacks with
-    /// a claim (at `positions` in the tree, with the batched claims `batched` and the
-    /// tables of `tree::first_half`): their claims moved to one point, a coefficient
-    /// per stack, and WHIR on the combination. `stack(k)` is the `k`-th stack, read
-    /// three times more: for the second half of the move, for the combination and for
-    /// its codeword, unless the tree keeps the codewords.
-    #[allow(clippy::too_many_arguments)]
-    fn open_many<'s, T: Transcript<F, EF>>(
+    /// The WHIR proof of a class of trees, after the batches of their stacks with a
+    /// claim (`batched`, tree by tree and stack by stack, with the tables of
+    /// `tree::first_half_in` when there are several): their claims moved to one point
+    /// of the variables of the class, each stack embedded in them, a coefficient per
+    /// stack, and WHIR on the combination, whose first oracle's queries every tree
+    /// answers at its own rows. Each stack with a claim is read three times more: for
+    /// the second half of the move, for the combination and for its codeword, unless
+    /// its tree keeps the codewords.
+    fn open_class<T: Transcript<F, EF>, V: Evals<F>>(
         &self,
-        shared: &Shared,
-        root: Option<&Root>,
-        plan: &Plan,
-        parts: std::ops::Range<usize>,
-        positions: &[usize],
-        batched: &[Claim<EF>],
+        shares: &[Share<'_, V>],
+        trees: &[&ClaimedTree],
+        batched: Vec<Claim<EF>>,
         halves: Vec<Vec<EF>>,
-        stack: impl Fn(usize) -> Result<Cow<'s, Tensor<F>>>,
         t: &mut T,
     ) -> Result<TreeProof> {
-        let nv = plan.parts[parts.start].1;
-        let width = 1 << self.params.folding;
+        let n = trees.iter().map(|c| c.nv).max().unwrap_or(0);
+        let (folding, rate) = (self.params.folding, self.params.starting_log_inv_rate);
+        let width = 1 << folding;
+        // The stacks with a claim, as their tree in the class and their part.
+        let claimed: Vec<(usize, usize)> = trees
+            .iter()
+            .enumerate()
+            .flat_map(|(j, c)| c.stacks.iter().map(move |(p, _)| (j, *p)))
+            .collect();
+        let total: usize = trees.iter().map(|c| c.parts.len()).sum();
+        let stack = |i: usize| -> Result<Cow<'_, Tensor<F>>> {
+            let (j, part) = claimed[i];
+            let c = trees[j];
+            shares[c.group].stack(c.tree, part - c.parts.start, part)
+        };
+        let batched: Vec<Claim<EF>> = batched.iter().map(|c| lifted(c, n)).collect();
         let values: Vec<EF> = batched.iter().map(|c| c.value).collect();
         t.observe_exts(&values);
         let t0 = std::time::Instant::now();
@@ -499,12 +523,9 @@ impl WhirPcs {
             (None, batched[0].point.clone())
         } else {
             let (u, rho) = tree::unify_prove(
-                batched,
+                &batched,
                 halves,
-                |i, rho| {
-                    let s = stack(positions[i])?;
-                    Ok(restrict_vars(s.evals(), nv, 0..rho.len(), rho))
-                },
+                |i, rho| Ok(tree::second_half_in(stack(i)?.evals(), n, rho)),
                 t,
             )?;
             (Some(u), rho)
@@ -512,40 +533,120 @@ impl WhirPcs {
         let at_rho = unify.as_ref().map_or(values, |u| u.values.clone());
         let gamma = t.sample_exts(batched.len());
         let t1 = std::time::Instant::now();
-        let mut g = EF::zero_vec(1 << nv);
-        for (&k, &c) in positions.iter().zip(&gamma) {
-            let s = stack(k)?;
-            g.par_iter_mut()
+        let mut g = EF::zero_vec(1 << n);
+        for (i, &c) in gamma.iter().enumerate() {
+            let s = stack(i)?;
+            let spread = 1 << (n - trees[claimed[i].0].nv);
+            g.par_chunks_mut(spread)
                 .zip(s.evals().par_iter())
                 .with_min_len(1 << 12)
-                .for_each(|(x, &f)| *x += c * f);
+                .for_each(|(x, &f)| x[0] += c * f);
         }
         let value: EF = gamma.iter().zip(&at_rho).map(|(&c, &v)| c * v).sum();
-        let coefficients: Vec<(usize, EF)> = positions.iter().copied().zip(gamma).collect();
+        // The coefficients of each tree's stacks with a claim, by place in the tree.
+        let mut coefficients: Vec<Vec<(usize, EF)>> = vec![Vec::new(); trees.len()];
+        for (&(j, part), c) in claimed.iter().zip(gamma) {
+            coefficients[j].push((part - trees[j].parts.start, c));
+        }
         let t2 = std::time::Instant::now();
-        let config = WhirConfig::<EF, F, T>::new(nv, self.params.protocol(nv))
-            .map_err(|e| PcsError::Commit(format!("WHIR at 2^{nv}: {e:?}")))?;
-        let (folding, rate) = (self.params.folding, self.params.starting_log_inv_rate);
-        let whir = tree::whir_prove(
+        let config = WhirConfig::<EF, F, T>::new(n, self.params.protocol(n))
+            .map_err(|e| PcsError::Commit(format!("WHIR at 2^{n}: {e:?}")))?;
+        let (whir, answers) = tree::whir_prove(
             &config,
             &self.dft,
             &self.mmcs,
-            parts.len(),
+            total,
             g,
             &rho,
             value,
             |indices, point| {
                 let t3 = std::time::Instant::now();
-                let mut rows = vec![Vec::with_capacity(parts.len() * width); indices.len()];
+                let mut answers = Vec::with_capacity(trees.len());
+                for c in trees {
+                    let rows = 1 << (c.nv + rate - folding);
+                    let at = tree::tree_indices(indices, rows);
+                    answers.push(self.tree_rows(&shares[c.group], c, &at)?);
+                }
+                let answered: Vec<tree::Answered<'_>> = trees
+                    .iter()
+                    .zip(&answers)
+                    .zip(&coefficients)
+                    .map(|((c, a), k)| {
+                        (
+                            1 << (c.nv + rate - folding),
+                            a.rows.as_slice(),
+                            k.as_slice(),
+                        )
+                    })
+                    .collect();
+                let folds = tree::fold_queries(indices, &answered, width, point);
+                crate::profile!(
+                    "whir-tree-rows trees={} stacks={total} s={:.6}",
+                    trees.len(),
+                    t3.elapsed().as_secs_f64()
+                );
+                Ok((answers, folds))
+            },
+            t,
+        )?;
+        crate::profile!(
+            "whir-open-many trees={} nv={n} unify_s={:.6} combine_s={:.6} whir_s={:.6}",
+            trees.len(),
+            (t1 - t0).as_secs_f64(),
+            (t2 - t1).as_secs_f64(),
+            t2.elapsed().as_secs_f64()
+        );
+        Ok(TreeProof::Many {
+            unify,
+            whir,
+            trees: answers,
+        })
+    }
+
+    /// The rows of every stack of a tree at its rows `indices`, back to back, and the
+    /// proof of its leaves there: from the codewords and the Merkle tree its
+    /// commitment kept, or made again from its stacks, one at a time, against its root.
+    fn tree_rows<V: Evals<F>>(
+        &self,
+        share: &Share<'_, V>,
+        c: &ClaimedTree,
+        indices: &[usize],
+    ) -> Result<tree::TreeRows> {
+        let (folding, rate) = (self.params.folding, self.params.starting_log_inv_rate);
+        let width = 1 << folding;
+        let root = share.data.roots.as_ref().map(|r| &r[c.tree]);
+        let again = || PcsError::Commit("a tree committed again to another root".into());
+        match &share.data.trees[c.tree] {
+            Tree::One(p) => {
+                let made;
+                let merkle = match &p.data {
+                    Some(d) => &d.merkle_data,
+                    None => {
+                        let stack = share.stack(c.tree, 0, c.parts.start)?;
+                        let (r, d) = self.commit_stack(c.nv, stack.into_owned().into_evals())?;
+                        if root.is_some_and(|own| *own != r) {
+                            return Err(again());
+                        }
+                        made = d;
+                        &made.merkle_data
+                    }
+                };
+                let (values, proof) = self.mmcs.open_multi_batch(indices, merkle.as_ref());
+                let rows = values.into_iter().map(|mut v| v.swap_remove(0)).collect();
+                Ok(tree::TreeRows { rows, proof })
+            }
+            Tree::Many(shared) => {
+                let mut rows = vec![Vec::with_capacity(c.parts.len() * width); indices.len()];
                 let mut leaves = shared
                     .tree
                     .is_none()
-                    .then(|| tree::Leaves::new(1 << (nv + rate - folding)));
-                for k in 0..parts.len() {
+                    .then(|| tree::Leaves::new(1 << (c.nv + rate - folding)));
+                for k in 0..c.parts.len() {
                     let codeword = match &shared.codewords {
-                        Some(c) => Cow::Borrowed(&c[k]),
+                        Some(cw) => Cow::Borrowed(&cw[k]),
                         None => {
-                            Cow::Owned(tree::encode(&self.dft, stack(k)?.evals(), folding, rate))
+                            let s = share.stack(c.tree, k, c.parts.start + k)?;
+                            Cow::Owned(tree::encode(&self.dft, s.evals(), folding, rate))
                         }
                     };
                     if let Some(l) = &mut leaves {
@@ -559,41 +660,19 @@ impl WhirPcs {
                 let leaf_tree = match (&shared.tree, leaves) {
                     (Some(lt), _) => lt.as_ref(),
                     (None, Some(l)) => {
-                        let (again, lt) = l.commit(&self.mmcs);
-                        if root.is_some_and(|r| *r != again) {
-                            return Err(PcsError::Commit(
-                                "a tree committed again to another root".into(),
-                            ));
+                        let (r, lt) = l.commit(&self.mmcs);
+                        if root.is_some_and(|own| *own != r) {
+                            return Err(again());
                         }
                         made = lt;
                         &made
                     }
                     (None, None) => unreachable!("the leaves are made again without the tree"),
                 };
-                let out = tree::tree_rows(
-                    &self.mmcs,
-                    leaf_tree,
-                    rows,
-                    indices,
-                    width,
-                    &coefficients,
-                    point,
-                );
-                crate::profile!(
-                    "whir-tree-rows parts={parts:?} s={:.6}",
-                    t3.elapsed().as_secs_f64()
-                );
-                Ok(out)
-            },
-            t,
-        )?;
-        crate::profile!(
-            "whir-open-many parts={parts:?} nv={nv} unify_s={:.6} combine_s={:.6} whir_s={:.6}",
-            (t1 - t0).as_secs_f64(),
-            (t2 - t1).as_secs_f64(),
-            t2.elapsed().as_secs_f64()
-        );
-        Ok(TreeProof::Many { unify, whir })
+                let proof = tree::leaves_proof(&self.mmcs, leaf_tree, indices);
+                Ok(tree::TreeRows { rows, proof })
+            }
+        }
     }
 
     fn prover<T: Transcript<F, EF>>(&self, num_variables: usize) -> Result<Prover<T>> {
@@ -605,6 +684,140 @@ impl WhirPcs {
 }
 
 impl WhirPcs {
+    /// The verifier of `open_groups`: the claims on the members of the commitments
+    /// `groups`, in order, against their opening.
+    fn verify_groups<T: Transcript<F, EF>>(
+        &self,
+        groups: &[CheckGroup<'_, WhirCommitment, EF>],
+        opening: &WhirOpening,
+        t: &mut T,
+    ) -> Result<()> {
+        if opening.stacks.len() != groups.len() {
+            return Err(PcsError::Rejected(format!(
+                "the openings of {} commitments for {}",
+                opening.stacks.len(),
+                groups.len()
+            )));
+        }
+        let mut plans = Vec::with_capacity(groups.len());
+        let mut orders = Vec::with_capacity(groups.len());
+        for (g, stacks) in groups.iter().zip(&opening.stacks) {
+            let plan = Plan::new(g.members, &self.params)?;
+            orders.push(check_claims(
+                &plan,
+                g.members,
+                g.commitment,
+                g.claims,
+                stacks,
+            )?);
+            plans.push(plan);
+        }
+        let refs: Vec<&Plan> = plans.iter().collect();
+        let trees = claimed_trees(&refs, orders);
+        let classes = classes(&trees, self.params.batch);
+        // 1. The batch of the claims on each stack, commitment by commitment.
+        let mut next = vec![0usize; groups.len()];
+        let mut batched: Vec<Vec<Claim<EF>>> = vec![Vec::new(); trees.len()];
+        for (i, c) in trees.iter().enumerate() {
+            for (part, entries) in &c.stacks {
+                let o = &opening.stacks[c.group][next[c.group]];
+                next[c.group] += 1;
+                let claims = groups[c.group].claims;
+                batched[i].push(check_batch(&plans[c.group], *part, entries, o, claims, t)?);
+            }
+        }
+        // 2. One WHIR proof per class.
+        if opening.proofs.len() != classes.len() {
+            return Err(PcsError::Rejected(format!(
+                "{} proofs for {} classes of trees with claims",
+                opening.proofs.len(),
+                classes.len()
+            )));
+        }
+        for (class, proof) in classes.iter().zip(&opening.proofs) {
+            let first = &trees[class[0]];
+            let nv = class_vars(class, &trees);
+            match proof {
+                TreeProof::One(proof) if lone(class, &trees) => {
+                    let claim = &batched[class[0]][0];
+                    let root = &groups[first.group].commitment[first.tree];
+                    let evals = self
+                        .prover::<T>(nv)?
+                        .verify_at(
+                            root,
+                            proof,
+                            &one_claim(nv),
+                            &[Point::new(claim.point.clone())],
+                            t,
+                        )
+                        .map_err(|e| PcsError::Rejected(format!("WHIR: {e:?}")))?;
+                    if evals.len() != 1 || evals[0].current() != [claim.value] {
+                        return Err(PcsError::Rejected(
+                            "WHIR: the stack's value is not the batched claim".into(),
+                        ));
+                    }
+                }
+                TreeProof::Many {
+                    unify,
+                    whir,
+                    trees: answers,
+                } if !lone(class, &trees) => {
+                    let claims: Vec<Claim<EF>> = class
+                        .iter()
+                        .flat_map(|&i| batched[i].iter().map(|c| lifted(c, nv)))
+                        .collect();
+                    let values: Vec<EF> = claims.iter().map(|c| c.value).collect();
+                    t.observe_exts(&values);
+                    let (rho, at_rho) = match (unify, claims.len()) {
+                        (None, 1) => (claims[0].point.clone(), values),
+                        (Some(u), n) if n > 1 => {
+                            (tree::unify_verify(&claims, u, t)?, u.values.clone())
+                        }
+                        _ => {
+                            return Err(PcsError::Rejected(
+                                "the move of the claims of trees to one point is missing or extra"
+                                    .into(),
+                            ));
+                        }
+                    };
+                    let gamma = t.sample_exts(claims.len());
+                    let value: EF = gamma.iter().zip(&at_rho).map(|(&c, &v)| c * v).sum();
+                    let mut gamma = gamma.into_iter();
+                    let oracles: Vec<tree::Oracle<'_>> = class
+                        .iter()
+                        .map(|&i| {
+                            let c = &trees[i];
+                            tree::Oracle {
+                                root: &groups[c.group].commitment[c.tree],
+                                stacks: c.parts.len(),
+                                chained: c.parts.len() > 1,
+                                shift: nv - c.nv,
+                                coefficients: c
+                                    .stacks
+                                    .iter()
+                                    .map(|(p, _)| {
+                                        (p - c.parts.start, gamma.next().expect("one per stack"))
+                                    })
+                                    .collect(),
+                            }
+                        })
+                        .collect();
+                    let config = WhirConfig::<EF, F, T>::new(nv, self.params.protocol(nv))
+                        .map_err(|e| PcsError::Rejected(format!("WHIR at 2^{nv}: {e:?}")))?;
+                    tree::whir_verify(
+                        &config, &self.dft, &self.mmcs, &oracles, &rho, value, whir, answers, t,
+                    )?;
+                }
+                _ => {
+                    return Err(PcsError::Rejected(
+                        "the proof of a class is not of its trees".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The variables of each stack of a commitment to `members`.
     pub fn stack_vars(&self, members: &[Member]) -> Result<Vec<usize>> {
         Ok(Plan::new(members, &self.params)?
@@ -622,6 +835,31 @@ impl WhirPcs {
             .trees
             .iter()
             .map(|r| (plan.parts[r.start].1, r.len()))
+            .collect())
+    }
+
+    /// The variables and the number of stacks of each WHIR proof of an opening with a
+    /// claim on every tree of the commitments to `groups`: one of every tree, at the
+    /// variables of the largest, or one per tree when the trees are opened apart
+    /// (`WhirParams::batch`).
+    pub fn class_vars(&self, groups: &[Vec<Member>]) -> Result<Vec<(usize, usize)>> {
+        let mut plans = Vec::with_capacity(groups.len());
+        for g in groups {
+            plans.push(Plan::new(g, &self.params)?);
+        }
+        let orders: Vec<Vec<Claimed>> = plans
+            .iter()
+            .zip(groups)
+            .map(|(p, g)| p.order(&(0..g.len()).collect::<Vec<_>>()))
+            .collect();
+        let refs: Vec<&Plan> = plans.iter().collect();
+        let trees = claimed_trees(&refs, orders);
+        Ok(classes(&trees, self.params.batch)
+            .iter()
+            .map(|c| {
+                let stacks = c.iter().map(|&i| trees[i].parts.len()).sum();
+                (class_vars(c, &trees), stacks)
+            })
             .collect())
     }
 
@@ -916,6 +1154,105 @@ impl Plan {
     }
 }
 
+/// A commitment's share of an opening on the prover's side, with the plan of its
+/// stacks.
+struct Share<'a, V> {
+    data: &'a WhirData,
+    plan: Plan,
+    tensors: Option<&'a [&'a V]>,
+    claims: &'a [Opened<'a, F, EF>],
+}
+
+impl<V: Evals<F>> Share<'_, V> {
+    /// The stack `part`, the `k`-th of the tree `tree`: kept by the commitment, or
+    /// made again from the members' tensors.
+    fn stack(&self, tree: usize, k: usize, part: usize) -> Result<Cow<'_, Tensor<F>>> {
+        let kept = match &self.data.trees[tree] {
+            Tree::One(p) => p.stack.as_ref(),
+            Tree::Many(s) => s.stacks.as_ref().map(|v| &v[k]),
+        };
+        if let Some(s) = kept {
+            return Ok(Cow::Borrowed(s));
+        }
+        let ts = self
+            .tensors
+            .ok_or_else(|| PcsError::Commit("a stack opened without its members".into()))?;
+        let nv = self.plan.parts[part].1;
+        let layout =
+            Layout::new(&[("stack", 1 << nv)]).map_err(|e| PcsError::Commit(e.to_string()))?;
+        let stack = Tensor::new(layout, self.plan.stack(part, ts))
+            .map_err(|e| PcsError::Commit(e.to_string()))?;
+        Ok(Cow::Owned(stack))
+    }
+}
+
+/// A tree with a claim of an opening: its commitment among those opened, its index
+/// there, its stacks and their variables, and its stacks with a claim with their
+/// entries, as `Plan::order` gives them.
+struct ClaimedTree {
+    group: usize,
+    tree: usize,
+    parts: std::ops::Range<usize>,
+    nv: usize,
+    stacks: Vec<Claimed>,
+}
+
+/// The trees with a claim of the commitments of an opening, commitment by commitment
+/// and tree by tree, from the plan of each and its stacks with a claim (`Plan::order`).
+fn claimed_trees(plans: &[&Plan], orders: Vec<Vec<Claimed>>) -> Vec<ClaimedTree> {
+    let mut out = Vec::new();
+    for (group, (plan, order)) in plans.iter().zip(orders).enumerate() {
+        let mut order = order.into_iter().peekable();
+        for (tree, parts) in plan.trees.iter().enumerate() {
+            let mut stacks = Vec::new();
+            while let Some(c) = order.next_if(|(p, _)| parts.contains(p)) {
+                stacks.push(c);
+            }
+            if !stacks.is_empty() {
+                out.push(ClaimedTree {
+                    group,
+                    tree,
+                    parts: parts.clone(),
+                    nv: plan.parts[parts.start].1,
+                    stacks,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The classes of the trees with a claim, each opened by one WHIR proof, as indices
+/// into `trees`: every tree in one class when `batch`, else each tree alone. Both
+/// sides derive them from the members and the claims alone.
+fn classes(trees: &[ClaimedTree], batch: bool) -> Vec<Vec<usize>> {
+    match (batch, trees.is_empty()) {
+        (_, true) => Vec::new(),
+        (true, false) => vec![(0..trees.len()).collect()],
+        (false, false) => (0..trees.len()).map(|i| vec![i]).collect(),
+    }
+}
+
+/// The variables of the WHIR proof of a class: those of its largest tree, in which
+/// the stacks of the others are embedded, their own variables first and the others
+/// zero (`tree::first_half_in`).
+fn class_vars(class: &[usize], trees: &[ClaimedTree]) -> usize {
+    class.iter().map(|&i| trees[i].nv).max().unwrap_or(0)
+}
+
+/// A claim on a stack of `m` variables as a claim on its embedding in `n`: its point
+/// followed by zeros, at the same value.
+fn lifted(claim: &Claim<EF>, n: usize) -> Claim<EF> {
+    let mut point = claim.point.clone();
+    point.resize(n, EF::ZERO);
+    Claim::new(&claim.tensor, point, claim.value)
+}
+
+/// Whether a class is one tree of one stack, which WHIR's own opening proves.
+fn lone(class: &[usize], trees: &[ClaimedTree]) -> bool {
+    class.len() == 1 && trees[class[0]].parts.len() == 1
+}
+
 /// `eq_B(r)`, the equality of the fixed bits of a box with the claim's point.
 fn eq_fixed(b: &SubBox, point: &[EF]) -> EF {
     b.fixed
@@ -982,15 +1319,18 @@ pub struct StackOpening {
     pub batch: BatchProof<F, EF>,
 }
 
-/// The WHIR proof of a tree: of its stack at its batched claim for a tree of one, or
-/// for a tree of several the move of the batched claims of its stacks to one point,
-/// for more than one stack with a claim, and the proof of their combination there.
+/// The WHIR proof of a class of trees: of its stack at its batched claim for a tree
+/// of one stack alone, or else the move of the batched claims of the stacks of every
+/// tree of the class to one point, for more than one stack with a claim, the proof of
+/// their combination there, and the rows of every tree at its queried rows with the
+/// proof of its leaves, which WHIR's first oracle reads.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum TreeProof {
     One(PcsProof<F, EF, Mmcs>),
     Many {
         unify: Option<tree::Unify>,
         whir: WhirProof<F, EF, Mmcs>,
+        trees: Vec<tree::TreeRows>,
     },
 }
 
@@ -1004,22 +1344,22 @@ impl TreeProof {
     }
 }
 
-/// The opening of a tree with a claim: its stacks with a claim, in order, and its
-/// WHIR proof.
+/// The opening of the claims on several commitments: the stacks with a claim of each
+/// commitment, in order, and the WHIR proof of each class of trees with a claim.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct TreeOpening {
-    pub stacks: Vec<StackOpening>,
-    pub proof: TreeProof,
+pub struct WhirOpening {
+    pub stacks: Vec<Vec<StackOpening>>,
+    pub proofs: Vec<TreeProof>,
 }
-
-/// The openings of the trees with a claim, in order.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct WhirOpening(pub Vec<TreeOpening>);
 
 impl std::fmt::Debug for WhirOpening {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "WhirOpening({} trees)", self.0.len())
+        write!(
+            f,
+            "WhirOpening({} commitments, {} proofs)",
+            self.stacks.len(),
+            self.proofs.len()
+        )
     }
 }
 
@@ -1092,7 +1432,13 @@ impl Pcs<F, EF> for WhirPcs {
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
     ) -> Result<WhirOpening> {
-        self.open_parts(data, members, None::<&[&Tensor<F>]>, claims, t)
+        let group = OpenGroup {
+            data,
+            members,
+            tensors: None::<&[&Tensor<F>]>,
+            claims,
+        };
+        self.open_groups(&[group], t)
     }
 
     fn open_members<T: Transcript<F, EF>>(
@@ -1103,7 +1449,25 @@ impl Pcs<F, EF> for WhirPcs {
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
     ) -> Result<WhirOpening> {
-        self.open_parts(data, members, Some(tensors), claims, t)
+        let group = OpenGroup {
+            data,
+            members,
+            tensors: Some(tensors),
+            claims,
+        };
+        self.open_groups(&[group], t)
+    }
+
+    /// One opening of every commitment, whose trees share a WHIR proof.
+    fn open_batch<T: Transcript<F, EF>, V: Evals<F>>(
+        &self,
+        groups: &[OpenGroup<'_, Arc<WhirData>, V, F, EF>],
+        t: &mut T,
+    ) -> Result<Vec<WhirOpening>> {
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![self.open_groups(groups, t)?])
     }
 
     fn verify<T: Transcript<F, EF>>(
@@ -1114,98 +1478,29 @@ impl Pcs<F, EF> for WhirPcs {
         opening: &WhirOpening,
         t: &mut T,
     ) -> Result<()> {
-        let plan = Plan::new(members, &self.params)?;
-        let order = check_claims(&plan, members, commitment, claims, opening)?;
-        let mut next = order.iter().peekable();
-        let mut trees = opening.0.iter();
-        for (tree, parts) in plan.trees.iter().enumerate() {
-            let mut claimed = Vec::new();
-            while let Some(c) = next.next_if(|(p, _)| parts.contains(p)) {
-                claimed.push(c);
-            }
-            if claimed.is_empty() {
-                continue;
-            }
-            let opened = trees.next().ok_or_else(|| {
-                PcsError::Rejected("fewer openings than trees with claims".into())
-            })?;
-            if opened.stacks.len() != claimed.len() {
-                return Err(PcsError::Rejected(format!(
-                    "{} stacks opened in a tree of {} with claims",
-                    opened.stacks.len(),
-                    claimed.len()
-                )));
-            }
-            let nv = plan.parts[parts.start].1;
-            let batched: Vec<Claim<EF>> = claimed
-                .iter()
-                .zip(&opened.stacks)
-                .map(|((part, entries), o)| check_batch(&plan, *part, entries, o, claims, t))
-                .collect::<Result<_>>()?;
-            match (&opened.proof, parts.len()) {
-                (TreeProof::One(proof), 1) => {
-                    let claim = &batched[0];
-                    let evals = self
-                        .prover::<T>(nv)?
-                        .verify_at(
-                            &commitment[tree],
-                            proof,
-                            &one_claim(nv),
-                            &[Point::new(claim.point.clone())],
-                            t,
-                        )
-                        .map_err(|e| PcsError::Rejected(format!("WHIR: {e:?}")))?;
-                    if evals.len() != 1 || evals[0].current() != [claim.value] {
-                        return Err(PcsError::Rejected(
-                            "WHIR: the stack's value is not the batched claim".into(),
-                        ));
-                    }
-                }
-                (TreeProof::Many { unify, whir }, k) if k > 1 => {
-                    let values: Vec<EF> = batched.iter().map(|c| c.value).collect();
-                    t.observe_exts(&values);
-                    let (rho, at_rho) = match (unify, batched.len()) {
-                        (None, 1) => (batched[0].point.clone(), values),
-                        (Some(u), n) if n > 1 => {
-                            (tree::unify_verify(&batched, u, t)?, u.values.clone())
-                        }
-                        _ => {
-                            return Err(PcsError::Rejected(
-                                "the move of a tree's claims to one point is missing or extra"
-                                    .into(),
-                            ));
-                        }
-                    };
-                    let gamma = t.sample_exts(batched.len());
-                    let value: EF = gamma.iter().zip(&at_rho).map(|(&c, &v)| c * v).sum();
-                    let coefficients: Vec<(usize, EF)> = claimed
-                        .iter()
-                        .map(|(p, _)| p - parts.start)
-                        .zip(gamma)
-                        .collect();
-                    let config = WhirConfig::<EF, F, T>::new(nv, self.params.protocol(nv))
-                        .map_err(|e| PcsError::Rejected(format!("WHIR at 2^{nv}: {e:?}")))?;
-                    tree::whir_verify(
-                        &config,
-                        &self.dft,
-                        &self.mmcs,
-                        &commitment[tree],
-                        k,
-                        &coefficients,
-                        &rho,
-                        value,
-                        whir,
-                        t,
-                    )?;
-                }
-                _ => {
-                    return Err(PcsError::Rejected(
-                        "the proof of a tree is not of its number of stacks".into(),
-                    ));
-                }
-            }
+        let group = CheckGroup {
+            members,
+            commitment,
+            claims,
+        };
+        self.verify_groups(&[group], opening, t)
+    }
+
+    fn verify_batch<T: Transcript<F, EF>>(
+        &self,
+        groups: &[CheckGroup<'_, WhirCommitment, EF>],
+        openings: &[WhirOpening],
+        t: &mut T,
+    ) -> Result<()> {
+        match (groups.is_empty(), openings) {
+            (true, []) => Ok(()),
+            (false, [opening]) => self.verify_groups(groups, opening, t),
+            _ => Err(PcsError::Rejected(format!(
+                "{} openings of {} commitments with claims, for one",
+                openings.len(),
+                groups.len()
+            ))),
         }
-        Ok(())
     }
 
     fn commitment_bytes(&self, commitment: &WhirCommitment) -> usize {
@@ -1280,15 +1575,16 @@ fn batch_stack<T: Transcript<F, EF>>(
     Ok((values, batch, claim))
 }
 
-/// The verifier's checks before the trees: one root per tree, every claim on a member
-/// of its point and the sum of its boxes' values, and one value per box and claim.
-/// The stacks with a claim and their entries, as `Plan::order` gives them.
+/// The verifier's checks of a commitment before its trees: one root per tree, every
+/// claim on a member of its point, one opened stack per stack with a claim, one value
+/// per box and claim, and every claim the sum of its boxes' values. The stacks with a
+/// claim and their entries, as `Plan::order` gives them.
 fn check_claims(
     plan: &Plan,
     members: &[Member],
     commitment: &WhirCommitment,
     claims: &[(usize, &Claim<EF>)],
-    opening: &WhirOpening,
+    stacks: &[StackOpening],
 ) -> Result<Vec<Claimed>> {
     if commitment.len() != plan.trees.len() {
         return Err(PcsError::Rejected(format!(
@@ -1307,18 +1603,6 @@ fn check_claims(
     }
     let on: Vec<usize> = claims.iter().map(|&(m, _)| m).collect();
     let order = plan.order(&on);
-    let with_claims = plan
-        .trees
-        .iter()
-        .filter(|r| order.iter().any(|(p, _)| r.contains(p)))
-        .count();
-    if opening.0.len() != with_claims {
-        return Err(PcsError::Rejected(format!(
-            "{} openings for {with_claims} trees with claims",
-            opening.0.len()
-        )));
-    }
-    let stacks: Vec<&StackOpening> = opening.0.iter().flat_map(|o| &o.stacks).collect();
     if stacks.len() != order.len() {
         return Err(PcsError::Rejected(format!(
             "{} stacks opened for {} with claims",
@@ -1330,7 +1614,7 @@ fn check_claims(
     // weighted by the equality of the box's fixed bits; a member of no real
     // position has no box, and its claims must be zero.
     let mut sums = vec![EF::ZERO; claims.len()];
-    for ((_, entries), o) in order.iter().zip(&stacks) {
+    for ((_, entries), o) in order.iter().zip(stacks) {
         if o.values.len() != entries.len() {
             return Err(PcsError::Rejected(
                 "the openings are not one value per box and claim".into(),
@@ -1380,6 +1664,20 @@ mod tests {
 
     use super::*;
     use crate::sumcheck::new_transcript;
+
+    /// A stack of `2^m` entries in `n ≥ m` variables, its own first and the others zero:
+    /// its entries at the indices whose last `n − m` bits are zero.
+    fn embedded(stack: &[F], n: usize) -> Vec<F> {
+        let shift = n - log2_ceil(stack.len());
+        let mut out = F::zero_vec(stack.len() << shift);
+        for (i, &v) in stack.iter().enumerate() {
+            out[i << shift] = v;
+        }
+        out
+    }
+
+    /// A claim on a member with the member's tensor.
+    type OwnedClaim = (usize, Claim<EF>, Tensor<F>);
 
     fn rand_ext(rng: &mut SmallRng) -> EF {
         EF::from_basis_coefficients_fn(|_| rng.random::<F>())
@@ -1831,7 +2129,7 @@ mod tests {
         // An opened value of a box changed, and the claim moved with it: the sum
         // holds, the batch of the stack's claims does not.
         let mut changed = opening.clone();
-        changed.0[0].stacks[0].values[0] += EF::ONE;
+        changed.stacks[0][0].values[0] += EF::ONE;
         let plan = Plan::new(&members, &WhirParams::default()).unwrap();
         let (slot, c0) = plan.order(&[0, 1, 2, 3, 1])[0].1[0];
         let shifted = Claim::new(
@@ -1844,7 +2142,7 @@ mod tests {
         assert!(batch(verdict(&bad, &changed, b"whir")));
         // A message of the WHIR proof changed: its last grinding witness.
         let mut changed = opening.clone();
-        let TreeProof::One(proof) = &mut changed.0[0].proof else {
+        let TreeProof::One(proof) = &mut changed.proofs[0] else {
             panic!("a tree of one stack")
         };
         proof.whir.final_pow_witness += F::ONE;
@@ -1911,13 +2209,15 @@ mod tests {
         let refs_c: Vec<(usize, &Claim<EF>)> = claims.iter().map(|(j, cl)| (*j, cl)).collect();
         pcs.verify(&members, &c, &refs_c, &opening, &mut new_transcript(b"s"))
             .unwrap();
+        // The stacks of the trees of one stack, all of 2^10, share one WHIR proof.
+        assert_eq!(opening.proofs.len(), 1);
         // One stack's opening dropped, and one value of a stack dropped.
         let mut short = opening.clone();
-        short.0.pop();
+        short.stacks[0].pop();
         let r = pcs.verify(&members, &c, &refs_c, &short, &mut new_transcript(b"s"));
-        assert!(matches!(r, Err(PcsError::Rejected(m)) if m.contains("openings for")));
+        assert!(matches!(r, Err(PcsError::Rejected(m)) if m.contains("stacks opened for")));
         let mut short = opening.clone();
-        short.0[0].stacks[0].values.pop();
+        short.stacks[0][0].values.pop();
         let r = pcs.verify(&members, &c, &refs_c, &short, &mut new_transcript(b"s"));
         assert!(matches!(r, Err(PcsError::Rejected(m)) if m.contains("one value per box")));
         // A claim on the second member only opens its stacks.
@@ -1925,7 +2225,7 @@ mod tests {
         let opening = pcs
             .open(&data, &members, &one, &mut new_transcript(b"s"))
             .unwrap();
-        assert!(opening.0.len() < plan.parts.len());
+        assert!(opening.stacks[0].len() < plan.parts.len());
         pcs.verify(
             &members,
             &c,
@@ -1956,6 +2256,35 @@ mod tests {
         let p = &pcs.params;
         let codeword = tree::encode(&pcs.dft, &stack, p.folding, p.starting_log_inv_rate);
         assert_eq!(p3_commit::Mmcs::commit_matrix(&pcs.mmcs, codeword).0, root);
+    }
+
+    /// A stack of 2^m embedded in 2^n variables, its own variables first and the
+    /// others zero: its codeword's row `j` is the stack's row `j` modulo the stack's
+    /// rows, and its polynomial at `(r, 0)` is the stack's at `r`.
+    #[test]
+    fn tree_codeword_embeds() {
+        let mut rng = SmallRng::seed_from_u64(37);
+        let pcs = WhirPcs::default();
+        let p = &pcs.params;
+        let (m, n) = (10, 13);
+        let stack: Vec<F> = (0..1 << m).map(|_| rng.random::<F>()).collect();
+        let big = embedded(&stack, n);
+        let small = tree::encode(&pcs.dft, &stack, p.folding, p.starting_log_inv_rate);
+        let large = tree::encode(&pcs.dft, &big, p.folding, p.starting_log_inv_rate);
+        let w = small.width;
+        let rows = small.values.len() / w;
+        assert_eq!(large.values.len() / w, rows << (n - m));
+        for j in 0..large.values.len() / w {
+            let r = j % rows;
+            assert_eq!(
+                large.values[j * w..(j + 1) * w],
+                small.values[r * w..(r + 1) * w]
+            );
+        }
+        let r: Vec<EF> = (0..m).map(|_| rand_ext(&mut rng)).collect();
+        let mut at = r.clone();
+        at.resize(n, EF::ZERO);
+        assert_eq!(eval_slice(&big, &at), eval_slice(&stack, &r));
     }
 
     /// The members of `split_stacks` in stacks of 2^10, in trees of at most three
@@ -2027,8 +2356,11 @@ mod tests {
             pcs.verify(&members, c, &refs_c, o, &mut new_transcript(b"t"))
         };
         verdict(&pcs, &c, &opening).unwrap();
-        // One proof per stack, the protocol of trees of one: more bytes.
-        let single = WhirPcs::new(params(1));
+        // One proof per stack, the protocol of trees of one opened apart: more bytes.
+        let single = WhirPcs::new(WhirParams {
+            batch: false,
+            ..params(1)
+        });
         let (c1, d1) = single.commit(&refs).unwrap();
         let o1 = single
             .open(&d1, &members, &opened, &mut new_transcript(b"t"))
@@ -2055,28 +2387,18 @@ mod tests {
                 serde_json::to_vec(&opening).unwrap()
             );
         }
-        let many = opening
-            .0
-            .iter()
-            .position(|o| matches!(o.proof, TreeProof::Many { .. }))
-            .unwrap();
+        // The trees, all of 2^10, share one WHIR proof.
+        assert_eq!(opening.proofs.len(), 1);
+        let many = 0;
         let rejected = |r: Result<()>, what: &str| {
             assert!(matches!(&r, Err(PcsError::Rejected(_))), "{what}: {r:?}");
         };
         // A changed row of one stack.
         let mut bad = opening.clone();
-        let TreeProof::Many { whir, .. } = &mut bad.0[many].proof else {
+        let TreeProof::Many { trees, .. } = &mut bad.proofs[many] else {
             unreachable!()
         };
-        let first = match whir.rounds.first_mut() {
-            Some(r) => &mut r.openings,
-            None => &mut whir.final_openings,
-        };
-        let rows = match first {
-            p3_whir::QueryOpenings::Base(o) => &mut o.rows,
-            _ => panic!("the tree's rows"),
-        };
-        rows[0][17] += F::ONE;
+        trees[0].rows[0][17] += F::ONE;
         let r = verdict(&pcs, &c, &bad);
         assert!(
             matches!(&r, Err(PcsError::Rejected(m)) if m.contains("leaves")),
@@ -2086,7 +2408,7 @@ mod tests {
         // the move.
         for k in 0..2 {
             let mut bad = opening.clone();
-            let TreeProof::Many { unify, .. } = &mut bad.0[many].proof else {
+            let TreeProof::Many { unify, .. } = &mut bad.proofs[many] else {
                 unreachable!()
             };
             let u = unify.as_mut().unwrap();
@@ -2103,7 +2425,7 @@ mod tests {
         }
         // A stack's opening dropped from a tree.
         let mut bad = opening.clone();
-        bad.0[many].stacks.pop();
+        bad.stacks[0].pop();
         rejected(verdict(&pcs, &c, &bad), "a stack dropped");
         // The roots of two trees of three swapped.
         let threes: Vec<usize> = plan
@@ -2168,6 +2490,328 @@ mod tests {
         assert!(
             matches!(&r, Err(PcsError::Rejected(m)) if m.starts_with("WHIR")),
             "{r:?}"
+        );
+    }
+
+    /// Five commitments opened together, under stacks of at most 2^12 in trees of at
+    /// most three: `a`, one stack of 2^12; `b`, three stacks of 2^12 in one tree,
+    /// committed lean; `c` and `d`, one stack of 2^10 each, of the same layout; and
+    /// `e`, one stack of 2^11. The five trees share one WHIR proof at 2^12, in which the
+    /// smaller stacks are embedded. The opening is accepted, smaller than with each
+    /// tree opened apart, and the same bytes from the data kept or made again. A forged
+    /// value, the roots of `c` and `d` swapped, a commitment dropped by the verifier or
+    /// by the prover, a claim moved to another commitment, also by a prover which opens
+    /// `c` with the data of `d`, and a prover whose stacks of `b` are not the committed
+    /// ones, are refused.
+    #[test]
+    fn commitments_open_together() {
+        let mut rng = SmallRng::seed_from_u64(31);
+        let params = WhirParams {
+            max_stack: 12,
+            tree: 3,
+            ..WhirParams::default()
+        };
+        let pcs = WhirPcs::new(params.clone());
+        let tensors: Vec<Vec<Tensor<F>>> = vec![
+            vec![rand_tensor(&mut rng, &[("y", 3000)], true)],
+            (0..3)
+                .map(|_| rand_tensor(&mut rng, &[("k", 1 << 12)], true))
+                .collect(),
+            vec![rand_tensor(&mut rng, &[("x", 700)], true)],
+            vec![rand_tensor(&mut rng, &[("x", 700)], true)],
+            vec![rand_tensor(&mut rng, &[("w", 1500)], true)],
+        ];
+        let members: Vec<Vec<Member>> = tensors
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|t| Member::new(t.layout().clone(), true))
+                    .collect()
+            })
+            .collect();
+        let refs: Vec<Vec<(&Tensor<F>, bool)>> = tensors
+            .iter()
+            .map(|g| g.iter().map(|t| (t, true)).collect())
+            .collect();
+        let all: Vec<Vec<&Tensor<F>>> = tensors.iter().map(|g| g.iter().collect()).collect();
+        let mut commitments = Vec::new();
+        let mut datas = Vec::new();
+        for (g, r) in refs.iter().enumerate() {
+            let (c, d) = if g == 1 {
+                pcs.commit_lean(r).unwrap()
+            } else {
+                pcs.commit(r).unwrap()
+            };
+            commitments.push(c);
+            datas.push(d);
+        }
+        // Two claims on `a`, one on each member of `b` and of the others.
+        let claim_on = |t: &Tensor<F>, rng: &mut SmallRng| {
+            let p: Vec<EF> = (0..t.num_variables()).map(|_| rand_ext(rng)).collect();
+            Claim::new("t", p.clone(), t.eval(&p))
+        };
+        let claims: Vec<Vec<(usize, Claim<EF>)>> = tensors
+            .iter()
+            .enumerate()
+            .map(|(g, ts)| {
+                let mut out: Vec<(usize, Claim<EF>)> = ts
+                    .iter()
+                    .enumerate()
+                    .map(|(j, t)| (j, claim_on(t, &mut rng)))
+                    .collect();
+                if g == 0 {
+                    out.push((0, claim_on(&ts[0], &mut rng)));
+                }
+                out
+            })
+            .collect();
+        let opened_of = |claims: &[Vec<(usize, Claim<EF>)>], tensors: &[Vec<Tensor<F>>]| {
+            claims
+                .iter()
+                .zip(tensors)
+                .map(|(cs, ts)| {
+                    cs.iter()
+                        .map(|(j, c)| (*j, c.clone(), ts[*j].clone()))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let owned = opened_of(&claims, &tensors);
+        let opened: Vec<Vec<Opened<'_, F, EF>>> = owned
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|(j, claim, tensor)| Opened {
+                        member: *j,
+                        claim,
+                        tensor,
+                    })
+                    .collect()
+            })
+            .collect();
+        let open_with = |pcs: &WhirPcs,
+                         datas: &[Arc<WhirData>],
+                         which: &[usize],
+                         opened: &[Vec<Opened<'_, F, EF>>]|
+         -> Result<Vec<WhirOpening>> {
+            let groups: Vec<OpenGroup<'_, Arc<WhirData>, Tensor<F>, F, EF>> = which
+                .iter()
+                .map(|&g| OpenGroup {
+                    data: &datas[g],
+                    members: &members[g],
+                    tensors: Some(&all[g]),
+                    claims: &opened[g],
+                })
+                .collect();
+            pcs.open_batch(&groups, &mut new_transcript(b"together"))
+        };
+        let refs_c: Vec<Vec<(usize, &Claim<EF>)>> = claims
+            .iter()
+            .map(|g| g.iter().map(|(j, c)| (*j, c)).collect())
+            .collect();
+        let verify_with = |pcs: &WhirPcs,
+                           which: &[usize],
+                           commitments: &[WhirCommitment],
+                           claims: &[Vec<(usize, &Claim<EF>)>],
+                           openings: &[WhirOpening]|
+         -> Result<()> {
+            let groups: Vec<CheckGroup<'_, WhirCommitment, EF>> = which
+                .iter()
+                .map(|&g| CheckGroup {
+                    members: &members[g],
+                    commitment: &commitments[g],
+                    claims: &claims[g],
+                })
+                .collect();
+            pcs.verify_batch(&groups, openings, &mut new_transcript(b"together"))
+        };
+        let every = [0, 1, 2, 3, 4];
+        let o = open_with(&pcs, &datas, &every, &opened).unwrap();
+        verify_with(&pcs, &every, &commitments, &refs_c, &o).unwrap();
+        assert_eq!(o.len(), 1);
+        assert_eq!(pcs.class_vars(&members).unwrap(), [(12, 7)]);
+        assert!(matches!(&o[0].proofs[..], [TreeProof::Many { trees, .. }] if trees.len() == 5));
+        // Each tree opened apart: more bytes, and its own proof per tree.
+        let apart = WhirPcs::new(WhirParams {
+            batch: false,
+            ..params.clone()
+        });
+        let mut apart_datas = Vec::new();
+        for r in &refs {
+            apart_datas.push(apart.commit(r).unwrap().1);
+        }
+        let oa = open_with(&apart, &apart_datas, &every, &opened).unwrap();
+        verify_with(&apart, &every, &commitments, &refs_c, &oa).unwrap();
+        assert_eq!(oa[0].proofs.len(), 5);
+        println!(
+            "five commitments: {} B together, {} B apart",
+            pcs.opening_bytes(&o[0]),
+            apart.opening_bytes(&oa[0])
+        );
+        assert!(pcs.opening_bytes(&o[0]) < apart.opening_bytes(&oa[0]));
+        // The data kept or made again: the same bytes.
+        let bytes = |o: &WhirOpening| serde_json::to_vec(o).unwrap();
+        for min in [0, usize::MAX] {
+            let lean = WhirPcs::new(params.clone()).with_recommit_min(min);
+            let ds: Vec<Arc<WhirData>> = refs
+                .iter()
+                .map(|r| lean.commit_lean(r).unwrap().1)
+                .collect();
+            let ol = open_with(&lean, &ds, &every, &opened).unwrap();
+            assert_eq!(bytes(&ol[0]), bytes(&o[0]), "recommit from {min}");
+        }
+        let refused = |r: Result<()>, what: &str, why: &str| {
+            assert!(
+                matches!(&r, Err(PcsError::Rejected(m)) if m.contains(why)),
+                "{what}: {r:?}"
+            );
+        };
+        // A forged value: a claim on `d` of another value.
+        let wrong = Claim::new(
+            "t",
+            claims[3][0].1.point.clone(),
+            claims[3][0].1.value + EF::ONE,
+        );
+        let mut bad = refs_c.clone();
+        bad[3][0].1 = &wrong;
+        refused(
+            verify_with(&pcs, &every, &commitments, &bad, &o),
+            "a forged value",
+            "not the committed",
+        );
+        // The roots of `c` and `d` swapped.
+        let mut swapped = commitments.clone();
+        swapped.swap(2, 3);
+        refused(
+            verify_with(&pcs, &every, &swapped, &refs_c, &o),
+            "roots swapped",
+            "WHIR",
+        );
+        // A commitment dropped by the verifier, and by the prover.
+        let four = [0, 1, 2, 4];
+        refused(
+            verify_with(&pcs, &four, &commitments, &refs_c, &o),
+            "dropped by the verifier",
+            "commitments for",
+        );
+        let o4 = open_with(&pcs, &datas, &four, &opened).unwrap();
+        refused(
+            verify_with(&pcs, &every, &commitments, &refs_c, &o4),
+            "dropped by the prover",
+            "commitments for",
+        );
+        // A claim on `d` moved to `c`: the verifier refuses it at the shape of the
+        // opening, and at the values of `c`'s boxes when the prover moves it too.
+        let mut moved = refs_c.clone();
+        let on_d = moved[3].pop().unwrap();
+        moved[2].push(on_d);
+        refused(
+            verify_with(&pcs, &every, &commitments, &moved, &o),
+            "a claim moved",
+            "one value per box",
+        );
+        let mut moved_owned = owned.clone();
+        let on_d = moved_owned[3].pop().unwrap();
+        moved_owned[2].push(on_d);
+        let moved_opened: Vec<Vec<Opened<'_, F, EF>>> = moved_owned
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|(j, claim, tensor)| Opened {
+                        member: *j,
+                        claim,
+                        tensor,
+                    })
+                    .collect()
+            })
+            .collect();
+        let om = open_with(&pcs, &datas, &every, &moved_opened).unwrap();
+        refused(
+            verify_with(&pcs, &every, &commitments, &moved, &om),
+            "a claim moved by the prover",
+            "not the committed",
+        );
+        // A prover which opens `c` with the data of `d`, so that the claim on `d` is
+        // `c`'s too: the sums and the batches hold, and WHIR refuses `d`'s rows under
+        // `c`'s root.
+        let mut forged = datas.clone();
+        forged[2] = datas[3].clone();
+        let both: Vec<Vec<OwnedClaim>> = vec![
+            owned[0].clone(),
+            owned[1].clone(),
+            owned[3].clone(),
+            owned[3].clone(),
+            owned[4].clone(),
+        ];
+        let both_opened: Vec<Vec<Opened<'_, F, EF>>> = both
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|(j, claim, tensor)| Opened {
+                        member: *j,
+                        claim,
+                        tensor,
+                    })
+                    .collect()
+            })
+            .collect();
+        let of = open_with(&pcs, &forged, &every, &both_opened).unwrap();
+        let mut as_c = refs_c.clone();
+        as_c[2] = refs_c[3].clone();
+        refused(
+            verify_with(&pcs, &every, &commitments, &as_c, &of),
+            "c opened with the data of d",
+            "WHIR",
+        );
+        // A prover whose stacks of `b`, made again from its members, are not the
+        // committed ones: the claims, the batches and the move hold on the changed
+        // stacks, and WHIR refuses, at the committed codewords' rows.
+        let mut changed = tensors.clone();
+        changed[1][2].evals_mut()[7] += F::ONE;
+        let changed_claims: Vec<Vec<(usize, Claim<EF>)>> = changed
+            .iter()
+            .map(|ts| {
+                ts.iter()
+                    .enumerate()
+                    .map(|(j, t)| (j, claim_on(t, &mut rng)))
+                    .collect()
+            })
+            .collect();
+        let changed_owned = opened_of(&changed_claims, &changed);
+        let changed_opened: Vec<Vec<Opened<'_, F, EF>>> = changed_owned
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|(j, claim, tensor)| Opened {
+                        member: *j,
+                        claim,
+                        tensor,
+                    })
+                    .collect()
+            })
+            .collect();
+        let changed_all: Vec<Vec<&Tensor<F>>> =
+            changed.iter().map(|g| g.iter().collect()).collect();
+        let groups: Vec<OpenGroup<'_, Arc<WhirData>, Tensor<F>, F, EF>> = every
+            .iter()
+            .map(|&g| OpenGroup {
+                data: &datas[g],
+                members: &members[g],
+                tensors: Some(&changed_all[g]),
+                claims: &changed_opened[g],
+            })
+            .collect();
+        let oc = pcs
+            .open_batch(&groups, &mut new_transcript(b"together"))
+            .unwrap();
+        let changed_refs: Vec<Vec<(usize, &Claim<EF>)>> = changed_claims
+            .iter()
+            .map(|g| g.iter().map(|(j, c)| (*j, c)).collect())
+            .collect();
+        refused(
+            verify_with(&pcs, &every, &commitments, &changed_refs, &oc),
+            "the stacks of b changed",
+            "WHIR",
         );
     }
 

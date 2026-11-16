@@ -12,6 +12,15 @@
 //! verifier computes at every queried row from the rows of every stack the tree's
 //! leaf authenticates; every later round is WHIR's own. The prover encodes each
 //! stack again when it answers the queries, one stack at a time.
+//!
+//! The same run opens the trees of several commitments, of any sizes (`docs/whir.md`,
+//! "Commitments opened together"): a stack of `2^m` entries in a run of `2^n` is the
+//! polynomial of `n` variables equal to the stack on its first `m` and zero unless the
+//! others are, whose codeword's row `j` is the stack's row `j mod 2^(m + 1 − 4)`. The
+//! first oracle is then the combination of the stacks of every tree, each query
+//! answered by every tree at its own row, with a proof of its leaves under that tree's
+//! root. A tree of one stack is WHIR's own commitment, whose leaf is the hash of the
+//! stack's row rather than a chain.
 
 use p3_commit::{Encoder, ExtensionMmcs, Mmcs as _};
 use p3_field::{Field, PrimeCharacteristicRing};
@@ -41,7 +50,7 @@ use crate::sumcheck::{Claim, Transcript};
 
 type ExtMmcs = ExtensionMmcs<F, EF, Mmcs>;
 type ExtData = <Mmcs as p3_commit::Mmcs<F>>::ProverData<FlatMatrixView<F, EF, DenseMatrix<EF>>>;
-type MultiProof = <Mmcs as p3_commit::Mmcs<F>>::MultiProof;
+pub(super) type MultiProof = <Mmcs as p3_commit::Mmcs<F>>::MultiProof;
 /// The Merkle tree over the leaves of a tree of stacks.
 pub(super) type LeafTree = <Mmcs as p3_commit::Mmcs<F>>::ProverData<RowMajorMatrix<F>>;
 /// The rows of the stacks of a tree at the queried positions, each row the rows of
@@ -116,15 +125,43 @@ fn quadratic(h0: EF, h1: EF, h2: EF, x: EF) -> EF {
     h0 * x1 * x2 * half - h1 * x * x2 + h2 * x * x1 * half
 }
 
-/// The table of a stack over its first `h` variables with the others at the batched
-/// point's: what the first half of `unify` reads, made while the batch holds the stack.
-pub(super) fn first_half(stack: &[F], point: &[EF]) -> Vec<EF> {
-    let n = point.len();
+/// The table of a stack of `m` variables in a run of `n ≥ m` over the first `n / 2`
+/// variables, with the others at its batched point of `m` coordinates followed by
+/// zeros: of the stack embedded in `n` variables, its own first and the others zero.
+/// What the first half of `unify` reads, made while the batch holds the stack.
+pub(super) fn first_half_in(stack: &[F], n: usize, point: &[EF]) -> Vec<EF> {
+    let m = point.len();
     let h = n / 2;
-    restrict_vars(stack, n, h..n, &point[h..])
+    if m >= h {
+        return restrict_vars(stack, m, h..m, &point[h..]);
+    }
+    let mut out = EF::zero_vec(1 << h);
+    for (i, &v) in stack.iter().enumerate() {
+        out[i << (h - m)] = v.into();
+    }
+    out
 }
 
-/// The prover of `unify`, on the claims `claims` with the tables of `first_half`, and
+/// The second half of `unify` of a stack of `m` variables in a run of `n ≥ m`: the
+/// table of the stack embedded in `n` variables over its last `n − h` variables, its
+/// first `h` at `rho`.
+pub(super) fn second_half_in(stack: &[F], n: usize, rho: &[EF]) -> Vec<EF> {
+    let m = crate::poly::log2_ceil(stack.len());
+    let h = rho.len();
+    let mut out = EF::zero_vec(1 << (n - h));
+    if m > h {
+        let rest = restrict_vars(stack, m, 0..h, rho);
+        for (i, v) in rest.into_iter().enumerate() {
+            out[i << (n - m)] = v;
+        }
+    } else {
+        let at: EF = restrict_vars(stack, m, 0..m, &rho[..m])[0];
+        out[0] = at * rho[m..].iter().map(|&r| EF::ONE - r).product::<EF>();
+    }
+    out
+}
+
+/// The prover of `unify`, on the claims `claims` with the tables of `first_half_in`, and
 /// `second_half(i, ρ_A)` the table of the `i`-th stack over its last variables with
 /// its first ones at `ρ_A`, which reads the stack again. The point `ρ` and the values.
 pub(super) fn unify_prove<T: Transcript<F, EF>>(
@@ -229,8 +266,8 @@ pub(super) fn unify_verify<T: Transcript<F, EF>>(
     Ok(rho)
 }
 
-/// The shape of a WHIR run on a tree of `stacks` stacks: WHIR's for one claim, its
-/// committed row `stacks` rows wide, which the run's domain separator binds.
+/// The shape of a WHIR run on trees of `stacks` stacks in all: WHIR's for one claim,
+/// its committed row `stacks` rows wide, which the run's domain separator binds.
 fn shape<T: Transcript<F, EF>>(config: &WhirConfig<EF, F, T>, stacks: usize) -> WhirShape {
     let mut shape = WhirShape::new(config, 1);
     shape.commitment_row_width = stacks << config.round_folding_factor(0);
@@ -277,10 +314,27 @@ fn select(
     statement
 }
 
-/// WHIR's prover on the combination `g` of the stacks of a tree of `stacks` stacks,
-/// at the claim `g(point) = value`, as `p3-whir`'s `prove` with one claim, except that
-/// the first oracle's queries are answered by `open_tree(indices, folding point)`:
-/// the rows of every stack and their folded combination at each index.
+/// The rows a tree of `rows` rows answers at the queries `indices` of a run whose
+/// first oracle has as many rows or more, by a power of two: the distinct indices
+/// modulo its rows, in order.
+pub(super) fn tree_indices(indices: &[usize], rows: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = indices.iter().map(|&j| j % rows).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The answer of the trees of a run to the queries of its first oracle: the rows of
+/// each tree at its indices (`tree_indices`), every stack's row back to back, with
+/// the proof of its leaves there; and the folded combination of the stacks at every
+/// query.
+pub(super) type Answers = (Vec<TreeRows>, Vec<EF>);
+
+/// WHIR's prover on the combination `g` of the stacks of trees of `stacks` stacks in
+/// all, at the claim `g(point) = value`, as `p3-whir`'s `prove` with one claim, except
+/// that the first oracle's queries are answered by `open_trees(indices, folding
+/// point)`, whose rows and proofs are returned beside the proof; WHIR's place of the
+/// first oracle's openings is left empty.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn whir_prove<T: Transcript<F, EF>>(
     config: &WhirConfig<EF, F, T>,
@@ -290,9 +344,15 @@ pub(super) fn whir_prove<T: Transcript<F, EF>>(
     g: Vec<EF>,
     point: &[EF],
     value: EF,
-    mut open_tree: impl FnMut(&[usize], &Point<EF>) -> Result<(TreeRows, Vec<EF>)>,
+    mut open_trees: impl FnMut(&[usize], &Point<EF>) -> Result<Answers>,
     t: &mut T,
-) -> Result<WhirProof<F, EF, Mmcs>> {
+) -> Result<(WhirProof<F, EF, Mmcs>, Vec<TreeRows>)> {
+    let mut trees = Vec::new();
+    let mut open_tree = |indices: &[usize], point: &Point<EF>| -> Result<(TreeRows, Vec<EF>)> {
+        let (answers, folds) = open_trees(indices, point)?;
+        trees = answers;
+        Ok((empty_rows(), folds))
+    };
     if config.commitment_ood_samples() != 0 {
         return Err(PcsError::Commit(
             "a tree of stacks under a regime of samples out of the domain".into(),
@@ -395,7 +455,7 @@ pub(super) fn whir_prove<T: Transcript<F, EF>>(
         data
     });
     transcript.finish();
-    Ok(WhirProof {
+    let proof = WhirProof {
         initial_ood_answers: Vec::new(),
         initial_sumcheck,
         rounds,
@@ -403,7 +463,19 @@ pub(super) fn whir_prove<T: Transcript<F, EF>>(
         final_pow_witness,
         final_openings,
         final_sumcheck,
-    })
+    };
+    Ok((proof, trees))
+}
+
+/// WHIR's place of the first oracle's openings in a run on trees, whose rows and
+/// proofs travel beside it.
+fn empty_rows() -> TreeRows {
+    SharedProofOpening {
+        rows: Vec::new(),
+        proof: p3_merkle_tree::PrunedMerklePaths {
+            sibling_hashes: Vec::new(),
+        },
+    }
 }
 
 /// The error of a run the prover gives up, whose transcript the error discards: the
@@ -441,28 +513,49 @@ fn open_round(
     }
 }
 
-/// The rows of every stack of a tree at `indices`, from the stacks' codewords in
-/// order (`codeword(k)`), the proof of their leaves from `tree`, and their combination
-/// by `coefficients` (the stack and its coefficient, for the stacks with a claim)
-/// folded at `folding`.
-pub(super) fn tree_rows(
-    mmcs: &Mmcs,
-    tree: &LeafTree,
-    rows: Vec<Vec<F>>,
-    indices: &[usize],
-    row_width: usize,
-    coefficients: &[(usize, EF)],
-    folding: &Point<EF>,
-) -> (TreeRows, Vec<EF>) {
-    let (_, proof) = mmcs.open_multi_batch(indices, tree);
-    let folds = rows
-        .par_iter()
-        .map(|row| fold_row(row, row_width, coefficients, folding))
-        .collect();
-    (SharedProofOpening { rows, proof }, folds)
+/// The proof of the leaves of a tree at `indices`.
+pub(super) fn leaves_proof(mmcs: &Mmcs, tree: &LeafTree, indices: &[usize]) -> MultiProof {
+    mmcs.open_multi_batch(indices, tree).1
 }
 
-/// `Σ_k c_k · fold(row_k)` of the rows of a tree at one index.
+/// A tree's answer to the queries of a run as `fold_queries` reads it: its rows, its
+/// rows at its indices and the coefficients of its stacks with a claim.
+pub(super) type Answered<'a> = (usize, &'a [Vec<F>], &'a [(usize, EF)]);
+
+/// The folded combination of the stacks at every query `indices`: for each tree, of
+/// `rows` rows, its rows at its indices (`tree_indices`) and the coefficients of its
+/// stacks with a claim (a stack's place in the tree and its coefficient).
+pub(super) fn fold_queries(
+    indices: &[usize],
+    trees: &[Answered<'_>],
+    row_width: usize,
+    folding: &Point<EF>,
+) -> Vec<EF> {
+    let folded: Vec<(usize, Vec<usize>, Vec<EF>)> = trees
+        .iter()
+        .map(|&(rows, answered, coefficients)| {
+            let at = tree_indices(indices, rows);
+            let folds = answered
+                .par_iter()
+                .map(|row| fold_row(row, row_width, coefficients, folding))
+                .collect();
+            (rows, at, folds)
+        })
+        .collect();
+    indices
+        .iter()
+        .map(|&j| {
+            folded
+                .iter()
+                .map(|(rows, at, folds)| {
+                    folds[at.binary_search(&(j % rows)).expect("a queried row")]
+                })
+                .sum()
+        })
+        .collect()
+}
+
+/// `Σ_k c_k · fold(row_k)` of the rows of the stacks of a tree at one index.
 fn fold_row(row: &[F], row_width: usize, coefficients: &[(usize, EF)], folding: &Point<EF>) -> EF {
     coefficients
         .iter()
@@ -472,22 +565,34 @@ fn fold_row(row: &[F], row_width: usize, coefficients: &[(usize, EF)], folding: 
         .sum()
 }
 
-/// WHIR's verifier on a tree of `stacks` stacks under `root`, at the claim
-/// `Σ_k c_k f_k(point) = value` of the combination by `coefficients`: `p3-whir`'s
-/// `verify` with one claim, except that the first oracle's answers are the rows of
-/// every stack, which the leaves of the tree authenticate and the coefficients
-/// combine.
+/// A tree of a run as the verifier knows it: its root, its number of stacks, whether
+/// its leaf chains the rows of its stacks (a tree of several) or hashes the row of its
+/// one stack (WHIR's own commitment), by how many variables its stacks are smaller
+/// than the run's, and the coefficients of its stacks with a claim (a stack's place in
+/// the tree and its coefficient).
+pub(super) struct Oracle<'a> {
+    pub root: &'a super::Root,
+    pub stacks: usize,
+    pub chained: bool,
+    pub shift: usize,
+    pub coefficients: Vec<(usize, EF)>,
+}
+
+/// WHIR's verifier on the trees `oracles`, at the claim `Σ_k c_k g_k(point) = value`
+/// of the combination of their stacks, each embedded in the run's variables, by their
+/// coefficients: `p3-whir`'s `verify` with one claim, except that the first oracle's
+/// answers are the rows of every tree at its own indices, `trees`, which its leaves
+/// authenticate under its root and the coefficients combine.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn whir_verify<T: Transcript<F, EF>>(
     config: &WhirConfig<EF, F, T>,
     dft: &Dft,
     mmcs: &Mmcs,
-    root: &super::Root,
-    stacks: usize,
-    coefficients: &[(usize, EF)],
+    oracles: &[Oracle<'_>],
     point: &[EF],
     value: EF,
     proof: &WhirProof<F, EF, Mmcs>,
+    trees: &[TreeRows],
     t: &mut T,
 ) -> Result<()> {
     let reject = |m: String| PcsError::Rejected(format!("WHIR: {m}"));
@@ -516,17 +621,24 @@ pub(super) fn whir_verify<T: Transcript<F, EF>>(
     if config.final_sumcheck_rounds() == 0 && proof.final_sumcheck.is_some() {
         return Err(reject("an unexpected final sumcheck".into()));
     }
+    if oracles.is_empty() || trees.len() != oracles.len() {
+        return Err(reject(format!(
+            "the rows of {} trees for {}",
+            trees.len(),
+            oracles.len()
+        )));
+    }
+    let stacks = oracles.iter().map(|o| o.stacks).sum();
     let mut transcript = WhirVerifierTranscript::<T, F, EF>::new(t, shape(config, stacks));
     let result = replay(
         config,
         dft,
         mmcs,
-        root,
-        stacks,
-        coefficients,
+        oracles,
         point,
         value,
         proof,
+        trees,
         &mut transcript,
     );
     match result {
@@ -546,12 +658,11 @@ fn replay<T: Transcript<F, EF>>(
     config: &WhirConfig<EF, F, T>,
     dft: &Dft,
     mmcs: &Mmcs,
-    root: &super::Root,
-    stacks: usize,
-    coefficients: &[(usize, EF)],
+    oracles: &[Oracle<'_>],
     point: &[EF],
     value: EF,
     proof: &WhirProof<F, EF, Mmcs>,
+    trees: &[TreeRows],
     transcript: &mut WhirVerifierTranscript<'_, T, F, EF>,
 ) -> Result<()> {
     let reject = |m: String| PcsError::Rejected(format!("WHIR: {m}"));
@@ -604,10 +715,9 @@ fn replay<T: Transcript<F, EF>>(
         let folds = check_round(
             mmcs,
             &ext,
-            root,
+            oracles,
+            trees,
             previous,
-            stacks,
-            coefficients,
             params.domain_size >> params.folding_factor,
             1 << params.folding_factor,
             &indices,
@@ -658,10 +768,9 @@ fn replay<T: Transcript<F, EF>>(
     let folds = check_round(
         mmcs,
         &ext,
-        root,
+        oracles,
+        trees,
         previous,
-        stacks,
-        coefficients,
         last.domain_size >> last.folding_factor,
         1 << last.folding_factor,
         &indices,
@@ -711,16 +820,15 @@ fn replay<T: Transcript<F, EF>>(
     Ok(())
 }
 
-/// The folds of a round's queries on the previous oracle, the tree when there is none,
-/// after their proof.
+/// The folds of a round's queries on the previous oracle, the trees when there is
+/// none, after their proofs.
 #[allow(clippy::too_many_arguments)]
 fn check_round(
     mmcs: &Mmcs,
     ext: &ExtMmcs,
-    root: &super::Root,
+    oracles: &[Oracle<'_>],
+    trees: &[TreeRows],
     previous: Option<&super::Root>,
-    stacks: usize,
-    coefficients: &[(usize, EF)],
     height: usize,
     width: usize,
     indices: &[usize],
@@ -730,25 +838,50 @@ fn check_round(
     let reject = |m: &str| PcsError::Rejected(format!("WHIR: {m}"));
     match (previous, openings) {
         (None, QueryOpenings::Base(o)) => {
-            if o.rows.len() != indices.len() || o.rows.iter().any(|r| r.len() != stacks * width) {
-                return Err(reject(
-                    "the rows of the tree are not one per query and stack",
-                ));
+            if !o.rows.is_empty() || !o.proof.sibling_hashes.is_empty() {
+                return Err(reject("the rows of the trees in WHIR's place"));
             }
-            let leaves: Vec<Vec<[F; 4]>> =
-                o.rows.par_iter().map(|r| vec![leaf(r, width)]).collect();
-            mmcs.verify_multi_batch(
-                root,
-                &[Dimensions { height, width: 4 }],
-                indices,
-                &leaves,
-                &o.proof,
-            )
-            .map_err(|_| reject("the rows of the stacks are not the tree's leaves"))?;
-            Ok(o.rows
-                .par_iter()
-                .map(|r| fold_row(r, width, coefficients, folding))
-                .collect())
+            let mut answered = Vec::with_capacity(oracles.len());
+            for (oracle, tree) in oracles.iter().zip(trees) {
+                let rows = height >> oracle.shift;
+                let at = tree_indices(indices, rows);
+                let span = oracle.stacks * width;
+                if tree.rows.len() != at.len() || tree.rows.iter().any(|r| r.len() != span) {
+                    return Err(reject(
+                        "the rows of a tree are not one per queried row and stack",
+                    ));
+                }
+                let checked = if oracle.chained {
+                    let leaves: Vec<Vec<[F; 4]>> =
+                        tree.rows.par_iter().map(|r| vec![leaf(r, width)]).collect();
+                    mmcs.verify_multi_batch(
+                        oracle.root,
+                        &[Dimensions {
+                            height: rows,
+                            width: 4,
+                        }],
+                        &at,
+                        &leaves,
+                        &tree.proof,
+                    )
+                } else {
+                    let opened: Vec<Vec<&[F]>> =
+                        tree.rows.iter().map(|r| vec![r.as_slice()]).collect();
+                    mmcs.verify_multi_batch(
+                        oracle.root,
+                        &[Dimensions {
+                            height: rows,
+                            width: span,
+                        }],
+                        &at,
+                        &opened,
+                        &tree.proof,
+                    )
+                };
+                checked.map_err(|_| reject("the rows of the stacks are not the tree's leaves"))?;
+                answered.push((rows, tree.rows.as_slice(), oracle.coefficients.as_slice()));
+            }
+            Ok(fold_queries(indices, &answered, width, folding))
         }
         (Some(root), QueryOpenings::Extension(o)) => {
             if o.rows.len() != indices.len() {

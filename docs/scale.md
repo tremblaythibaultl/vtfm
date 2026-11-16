@@ -5,7 +5,8 @@ N = 8192, one shard each (`N_max` = N, r = 1%), on PhishingWebsites, seed 0 of t
 split of the earlier TACO study. Section 1 gives the changes the measurement needed,
 Section 2 the one-time phase, Section 3 the queries, Section 4 the stacks of a
 commitment opened together, Section 5 the values of the nodes held narrow, Section 6
-the cut by columns and Section 7 what follows. Every phase below is accepted by `verify-offline --taco`. The runs are on
+the cut by columns, Section 7 the commitments of a chunk opened together and Section 8
+what follows. Every phase below is accepted by `verify-offline --taco`. The runs are on
 Rorqual CPU nodes (2 × AMD EPYC 9654, 768 GB) with the binary of the working tree of
 2026-11-16 (`scripts/scale/`, the outputs in `~/zktfm-mem/runs/` on Rorqual).
 
@@ -171,14 +172,73 @@ not the commitments of a chunk, so that these openings are about 300 MB of the 5
 (estimate, fitted from the sizes of the openings). The verifier accepts the phase and
 returns the `com_KV` of the cut by blocks. We did not run N = 8192 under this cut.
 
-## 7. What follows
+## 7. The commitments of a chunk opened together
+
+A proof now opens every commitment it reads or makes by one WHIR proof, its stacks of
+every size embedded in the variables of the largest (`whir.md`, "Commitments opened
+together"). A tree in this proof still sends the proof of its own leaves, about 55 KB
+at 2^20 (estimate), where a stack of a shared tree sends none. As such, the four
+boundaries of a column under the cut by columns, its queries, keys, values and
+attention output, are now one commitment of one stack, which the part before the item
+attention, the column and the part after open. A block then opens 56 boundary
+commitments rather than 136: 20 in the part before, one in each column and 20 in the
+part after. The same layout as Table 5 measures it at N = 4096 (job 26946851, the
+binary of the working tree after f81885d, built by job 26945567).
+
+**Table 6: the cut by columns at N = 4096 with the commitments of a chunk opened
+together, against Table 5. The cut by blocks was not run again.**
+
+| Cut | Latency | Largest peak | Proofs, binary / JSON | Prover, summed | `verify-offline` |
+|---|---|---|---|---|---|
+| blocks, Table 5 | 256 s | 129 GiB | 138 MB / 0.43 GB | about 2,200 s | 0.7 s to read, 1.0 s |
+| columns, Table 5 | 190 s | 31.1 GiB | 518 MB / 2.07 GB | 2,968 s | 7.3 s to read, 1.23 s |
+| columns, together | 186 s | 28.3 GiB | 257 MB / 1.11 GB | 2,842 s | 3.2 s to read, 1.20 s |
+
+We observe that the proofs of the cut by columns are halved, 257 MB against 518 MB,
+i.e. 1.86 times those of the cut by blocks of Table 5, for the same latency and a
+peak 9% lower. More precisely, the part before the item attention of a block is of
+4.1 to 4.3 MB rather than 13.3, a column of 0.89 MB rather than 1.63, and the part
+after of 3.4 to 3.5 MB rather than 5.9; a block costs about 22 MB of proof against
+45.2 MB. The prover of a column takes 11.6 to 13.6 s, as before, and the statement
+prepared on each node 40 s. The verifier accepts the phase and returns the `com_KV`
+of Table 5, `6e945b43…c752`. The proofs of the cut by blocks shrink too, the commitments
+of a block chunk other than its advice now sharing its proof, so that the ratio
+against them would be about 2.1 (estimate, from the 32% that the cut by blocks loses
+at N = 128 in Table 7, scaled to a block chunk whose advice is 260 stacks).
+
+**Table 7: TACO's one-time phase of `cmc_s0_N128_r1_m4096`, a query of it and
+PhishingWebsites at N = 128 cut by blocks, before (f81885d) and after, on the
+development machine, one run each. Peaks vary by up to 1.6 GB between runs of one
+binary here (3.0 to 4.6 GB for the cut by blocks before).**
+
+| Run | Proofs: messages, openings, total (MB) | Prover | Verifier | Peak |
+|---|---|---|---|---|
+| TACO, blocks, before | 8.60, 22.79, 31.39 | 39.0 s | 1.04 s | 3.0 to 4.6 GB |
+| TACO, blocks, after | 8.60, 12.72, 21.32 | 34.9 to 42.1 s | 0.94 s | 2.5 to 4.7 GB |
+| TACO, columns, before | 15.72, 121.13, 136.86 | 91.3 s | 2.36 s | 3.8 GB |
+| TACO, columns, after | 15.72, 54.24, 69.97 | 87.3 s | 1.95 s | 3.9 GB |
+| TACO query, before | 0.76, 0.89, 1.65 | 1.04 s | 0.08 s | 3.5 GB |
+| TACO query, after | 0.76, 0.71, 1.48 | 1.00 s | 0.08 s | 3.8 GB |
+| v2 PhishingWebsites, blocks, before | 6.43, 16.76, 23.20 | 65.6 s | 0.88 s | 4.5 GB |
+| v2 PhishingWebsites, blocks, after | 6.43, 9.47, 15.90 | 48.9 s | 0.66 s | 4.1 GB |
+
+We observe that every proof shrinks, the cut by blocks by 32%, the cut by columns by
+49% and a query by 11%, the sumcheck messages unchanged. At N = 128
+the cut by columns stays 3.3 times the cut by blocks: its 91 chunks each pay one WHIR
+proof of their advice, about 0.3 MB at 2^23, against 14 for the cut by blocks. The
+column chunk is of 0.40 MB of openings here; the part after the item attention of a
+block grows from 0.93 to 1.01 MB, since it opens the stack of a column for its
+attention output alone.
+
+## 8. What follows
 
 TACO now proves a shard of 8192 rows, at a one-time phase of 12 minutes on 6 nodes
-with proofs of 343 MB, and queries of 1.6 s. Two levers remain. Opening together the
-commitments a chunk reads would bring the cut by columns to about twice the proofs
-of the cut by blocks (estimate), with chunks of 31 GiB that fill the cores of a node.
-And the fraction trees of the lookups are now the peak of a block chunk, about 64
-bytes per leaf (`memory.md`, Section 4).
+with proofs of 343 MB, and queries of 1.6 s. The cut by columns at N = 4096 is now of
+257 MB, with chunks of 28 GiB that fill the cores of a node, so that it is a candidate
+default where memory per chunk binds; we did not run it at N = 8192. Its remaining
+excess over the cut by blocks is one WHIR proof per chunk, 201 against 14, and the
+proof of the leaves of each boundary commitment. The fraction trees of the lookups are
+the peak of a block chunk, about 64 bytes per leaf (`memory.md`, Section 4).
 
 ## Reproducing
 

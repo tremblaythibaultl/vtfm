@@ -181,6 +181,23 @@ fn column_name(i: usize, part: &str, c: usize) -> String {
     format!("block{i}.item.{part}.c{c}")
 }
 
+/// The commitment of the statement a boundary is a member of, by name. Under the cut
+/// by columns, the queries, the keys, the values and the attention output of a column
+/// are one commitment, `block<i>.item.c<c>`, which the chunk before the item attention
+/// of block `i`, the column's chunk and the chunk after open (`docs/scale.md`, Section
+/// 7): one stack of the four, whose rows an opening pays once. Every other boundary is
+/// a commitment of its own, under its name.
+pub fn boundary_group(name: &str) -> String {
+    let column = name.strip_prefix("block").and_then(|rest| {
+        let (i, tail) = rest.split_once(".item.")?;
+        let (part, c) = tail.split_once(".c")?;
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(i) && digits(c) && ["q", "k", "v", "y"].contains(&part))
+            .then(|| format!("block{i}.item.c{c}"))
+    });
+    column.unwrap_or_else(|| name.to_string())
+}
+
 /// The layouts of the boundaries of a cut, by name.
 pub fn boundary_layouts(
     params: &Params,

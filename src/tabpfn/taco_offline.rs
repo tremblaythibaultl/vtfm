@@ -39,7 +39,8 @@ use super::chunk_advice::{
     Source, column_selection, net_pass, net_witness, rows_witness, test_target_tensor, z_tensor,
 };
 use super::offline::{
-    ChunkReport, boundary_groups, com_x_committed, hex, io, pairs, read_tensor, write_tensor,
+    ChunkReport, boundary_groups, com_x_committed, hex, io, pairs, read_groups, read_tensor,
+    write_tensor,
 };
 use super::prep::{self, PrepCommitments, PrepProof, PrepReport, Stats, TrustedRaw, TrustedStats};
 use super::query::QueryDims;
@@ -1162,8 +1163,7 @@ impl<P: Pcs<F, EF>> OneTime<P> {
                 Net::Predictor => &published.bounds_f,
                 _ => &published.bounds_g,
             };
-            let read: Vec<(&String, &Layout)> =
-                layouts.iter().filter(|(n, _)| reads(net, n)).collect();
+            let read = read_groups(layouts, |n| reads(net, n));
             let tensors: BTreeMap<String, Tensor<F>> = read
                 .par_iter()
                 .map(|&(n, l)| {

@@ -29,7 +29,7 @@ use rayon::prelude::*;
 use crate::hash::ByteHash;
 use p3_symmetric::CryptographicHasher;
 
-use super::chunk::{Chunk, ChunkGraph, Cut, boundary_layouts, com_x_layouts, plan};
+use super::chunk::{Chunk, ChunkGraph, Cut, boundary_group, boundary_layouts, com_x_layouts, plan};
 use super::chunk_advice::{
     chunk_witness, column_selection, input_tensors, phase_a_pass, train_dims,
 };
@@ -78,9 +78,10 @@ pub fn com_x_digest<C: serde::Serialize + Clone>(
     digest_of("com_X", &[com_x_committed(params, dims, commitment)?])
 }
 
-/// The boundaries of a cut as the verifier holds them, one commitment each, in name
-/// order.
-pub(super) fn boundary_groups<C: Clone>(
+/// The boundaries of a cut as the verifier holds them, from the commitment of each by
+/// name: one commitment per group of `chunk::boundary_group`, in the order of the
+/// groups' names, its members in name order, which must all name the same commitment.
+pub(super) fn boundary_groups<C: Clone + PartialEq>(
     layouts: &BTreeMap<String, Layout>,
     commitments: &BTreeMap<String, C>,
 ) -> Result<Vec<Committed<C>>> {
@@ -89,14 +90,44 @@ pub(super) fn boundary_groups<C: Clone>(
             "the commitments and their layouts name different tensors".into(),
         ));
     }
-    Ok(layouts
+    let mut groups: BTreeMap<String, Committed<C>> = BTreeMap::new();
+    for ((n, l), c) in layouts.iter().zip(commitments.values()) {
+        let member = (n.clone(), Member::new(l.clone(), true));
+        match groups.entry(boundary_group(n)) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(Committed {
+                    commitment: c.clone(),
+                    members: vec![member],
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut e) => {
+                if &e.get().commitment != c {
+                    return Err(TabpfnError::Statement(format!(
+                        "{n} is not under the commitment of its group"
+                    )));
+                }
+                e.get_mut().members.push(member);
+            }
+        }
+    }
+    Ok(groups.into_values().collect())
+}
+
+/// The boundaries among `layouts` which a commitment shares with one that `read`
+/// accepts: those a prover of the chunks which read the latter commits again.
+pub(super) fn read_groups(
+    layouts: &BTreeMap<String, Layout>,
+    read: impl Fn(&str) -> bool,
+) -> Vec<(&String, &Layout)> {
+    let groups: std::collections::BTreeSet<String> = layouts
+        .keys()
+        .filter(|n| read(n))
+        .map(|n| boundary_group(n))
+        .collect();
+    layouts
         .iter()
-        .zip(commitments.values())
-        .map(|((n, l), c)| Committed {
-            commitment: c.clone(),
-            members: vec![(n.clone(), Member::new(l.clone(), true))],
-        })
-        .collect())
+        .filter(|(n, _)| groups.contains(&boundary_group(n)))
+        .collect()
 }
 
 /// What the prover of a cut holds after the pass of phase A: the cache and the
@@ -318,10 +349,7 @@ impl<P: Pcs<F, EF>> Offline<P> {
             return Err(other("the digest is not that of the commitments"));
         }
         crate::profile::stage("prepared: the statement and com_KV");
-        let read: Vec<(&String, &Layout)> = layouts
-            .iter()
-            .filter(|(n, _)| graphs.iter().any(|g| g.id(n).is_some()))
-            .collect();
+        let read = read_groups(&layouts, |n| graphs.iter().any(|g| g.id(n).is_some()));
         let tensors: BTreeMap<String, Tensor<F>> = read
             .par_iter()
             .map(|&(n, l)| {
@@ -760,7 +788,7 @@ pub struct Statement<'t, C> {
     pub com_kv_digest: [u8; 32],
 }
 
-impl<'t, C: Clone + serde::Serialize> Statement<'t, C> {
+impl<'t, C: Clone + PartialEq + serde::Serialize> Statement<'t, C> {
     pub fn new<P: Pcs<F, EF, Commitment = C>>(
         pcs: &P,
         params: &Params,

@@ -383,15 +383,19 @@ fn small_toy_under_whir() {
         verify(&graph, &pcs, &public, p, &mut new_transcript(label))
     };
     verdict(&proof, b"toy").unwrap();
-    let last = proof.openings.len() - 1;
+    // One opening of every commitment, the advice's stacks last.
+    assert_eq!(proof.openings.len(), 1);
+    let last = proof.openings[0].stacks.len() - 1;
     let mut bad = proof.clone();
-    bad.openings[last].0[0].stacks[0].values[0] += EF::ONE;
+    bad.openings[0].stacks[last][0].values[0] += EF::ONE;
     assert!(verdict(&bad, b"toy").is_err());
     let mut bad = proof.clone();
-    bad.openings[last].0[0].proof.whir_mut().final_pow_witness += F::ONE;
+    let proofs = &mut bad.openings[0].proofs;
+    proofs.last_mut().unwrap().whir_mut().final_pow_witness += F::ONE;
     assert!(rejected_by_pcs(&verdict(&bad, b"toy"), "WHIR"));
-    // The advice's opening of the proof of another statement, here another label,
-    // which is valid there: replayed here, its values are those of other points.
+    // The opening of the proof of another statement, here another label, which is
+    // valid there: replayed here, its values are those of other points.
+    let last = 0;
     let other = prove_on(b"other toy");
     verify(
         &graph,

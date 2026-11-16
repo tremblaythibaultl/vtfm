@@ -16,8 +16,8 @@
 //!    opened and reduced through; a committed node which no edge defines keeps all
 //!    its claims unbatched, since its opening batches them (M8); a claim on a mask
 //!    is evaluated by the verifier;
-//! 5. open the kept claims, one opening per commitment they reach, the claims on a
-//!    public value being evaluated by the verifier.
+//! 5. open the kept claims on every commitment they reach, together (`open_batch`),
+//!    the claims on a public value being evaluated by the verifier.
 //!
 //! Since a node's consumers come after it, the sweep reaches a node once all its
 //! claims are known. The prover times every step and adds it to the cost sheet.
@@ -35,7 +35,7 @@ use super::graph::{Constraint, Edge, Graph, Id, Kind, Node};
 use super::witness::{Witness, evaluate};
 use super::{GkrError, Result};
 use crate::logup::instance::{self as lookup, InstanceProof};
-use crate::pcs::{Member, Opened, Pcs};
+use crate::pcs::{CheckGroup, Member, OpenGroup, Opened, Pcs};
 use crate::poly::{Axis, EF, Evals, F, Layout, Tensor, Values, eq_eval};
 use crate::sumcheck::batch::{self, BatchProof};
 use crate::sumcheck::hadamard::{self, HadamardProof, HadamardShape};
@@ -100,8 +100,9 @@ pub struct Proof<C, O> {
     /// when the graph has advice.
     pub advice: Option<C>,
     pub steps: Vec<Step>,
-    /// One opening per commitment which a kept claim reaches, the statement's
-    /// commitments in their order and the advice last.
+    /// The openings of the commitments which a kept claim reaches, the statement's
+    /// commitments in their order and the advice last, as the scheme's `open_batch`
+    /// makes them: one per commitment, or one of all of them.
     pub openings: Vec<O>,
 }
 
@@ -888,72 +889,79 @@ where
             }
         }
     }
-    for (g, claims) in on_group.iter().enumerate() {
-        if claims.is_empty() {
-            continue;
-        }
-        let s = Instant::now();
-        let opened: Vec<Opened<'_, F, EF>> = claims
-            .iter()
-            .map(|(j, tensor, c)| Opened {
-                member: *j,
-                claim: c,
-                tensor: *tensor,
-            })
-            .collect();
-        proof
-            .openings
-            .push(pcs.open(datas[g], &groups[g].member_layouts(), &opened, t)?);
-        crate::profile!(
-            "open group={g} first={} members={} claims={} s={:.6}",
-            groups[g].members.first().map_or("", |(n, _)| n.as_str()),
-            groups[g].members.len(),
-            opened.len(),
-            s.elapsed().as_secs_f64()
-        );
-        spread(
-            &mut timer,
-            graph,
-            &opened_ids[g],
-            "open",
-            s.elapsed().as_secs_f64(),
-            false,
-        );
-    }
+    // Every commitment with a claim, in order, then the advice, opened together: the
+    // scheme may share its proofs between them.
+    let s = Instant::now();
+    let with_claims: Vec<usize> = (0..groups.len())
+        .filter(|&g| !on_group[g].is_empty())
+        .collect();
+    let members: Vec<Vec<Member>> = with_claims
+        .iter()
+        .map(|&g| groups[g].member_layouts())
+        .collect();
+    let opened: Vec<Vec<Opened<'_, F, EF>>> = with_claims
+        .iter()
+        .map(|&g| to_opened(&on_group[g]))
+        .collect();
+    let advice_tensors: Vec<&Values> = values_of
+        .iter()
+        .flat_map(|vs| advice.iter().map(move |&i| &vs[i]))
+        .collect();
+    let advice_opened = to_opened(&on_advice);
+    let mut open: Vec<OpenGroup<'_, P::ProverData, Values, F, EF>> = with_claims
+        .iter()
+        .zip(&members)
+        .zip(&opened)
+        .map(|((&g, members), claims)| OpenGroup {
+            data: datas[g],
+            members,
+            tensors: None,
+            claims,
+        })
+        .collect();
     if let Some(d) = &advice_data {
-        let s = Instant::now();
-        let opened: Vec<Opened<'_, F, EF>> = on_advice
-            .iter()
-            .map(|(j, tensor, c)| Opened {
-                member: *j,
-                claim: c,
-                tensor: *tensor,
-            })
-            .collect();
-        let tensors: Vec<&Values> = values_of
-            .iter()
-            .flat_map(|vs| advice.iter().map(move |&i| &vs[i]))
-            .collect();
-        proof
-            .openings
-            .push(pcs.open_members(d, &advice_members, &tensors, &opened, t)?);
-        crate::profile!(
-            "open group=advice first=advice members={} claims={} s={:.6}",
-            advice_members.len(),
-            opened.len(),
-            s.elapsed().as_secs_f64()
-        );
-        spread(
-            &mut timer,
-            graph,
-            &advice_ids,
-            "open",
-            s.elapsed().as_secs_f64(),
-            false,
-        );
+        open.push(OpenGroup {
+            data: d,
+            members: &advice_members,
+            tensors: Some(&advice_tensors),
+            claims: &advice_opened,
+        });
     }
+    proof.openings = pcs.open_batch(&open, t)?;
+    crate::profile!(
+        "open groups={} claims={} openings={} s={:.6}",
+        open.len(),
+        open.iter().map(|g| g.claims.len()).sum::<usize>(),
+        proof.openings.len(),
+        s.elapsed().as_secs_f64()
+    );
+    let ids: Vec<Id> = with_claims
+        .iter()
+        .flat_map(|&g| opened_ids[g].iter().copied())
+        .chain(advice_ids.iter().copied())
+        .collect();
+    spread(
+        &mut timer,
+        graph,
+        &ids,
+        "open",
+        s.elapsed().as_secs_f64(),
+        false,
+    );
     crate::profile::stage("prover: the openings");
     Ok(proof)
+}
+
+/// The claims on the members of a commitment as its opening takes them.
+fn to_opened<'a>(claims: &'a [(usize, &'a Values, Claim<EF>)]) -> Vec<Opened<'a, F, EF>> {
+    claims
+        .iter()
+        .map(|(j, tensor, c)| Opened {
+            member: *j,
+            claim: c,
+            tensor: *tensor,
+        })
+        .collect()
 }
 
 /// The members of the commitment to the advice of `k` witnesses: the advice nodes in
@@ -1430,26 +1438,30 @@ where
         }
     }
     let advice_members = advice_members(graph, &advice, statements.len());
-    type Check<'c, C> = (Vec<Member>, &'c C, &'c [(usize, &'c Claim<EF>)]);
-    let mut checks: Vec<Check<'_, P::Commitment>> = Vec::new();
-    for (g, claims) in on_group.iter().enumerate() {
-        if !claims.is_empty() {
-            checks.push((groups[g].member_layouts(), &groups[g].commitment, claims));
-        }
-    }
+    let with_claims: Vec<usize> = (0..groups.len())
+        .filter(|&g| !on_group[g].is_empty())
+        .collect();
+    let members: Vec<Vec<Member>> = with_claims
+        .iter()
+        .map(|&g| groups[g].member_layouts())
+        .collect();
+    let mut checks: Vec<CheckGroup<'_, P::Commitment, EF>> = with_claims
+        .iter()
+        .zip(&members)
+        .map(|(&g, members)| CheckGroup {
+            members,
+            commitment: &groups[g].commitment,
+            claims: &on_group[g],
+        })
+        .collect();
     if let Some(c) = &proof.advice {
-        checks.push((advice_members, c, &on_advice));
+        checks.push(CheckGroup {
+            members: &advice_members,
+            commitment: c,
+            claims: &on_advice,
+        });
     }
-    if checks.len() != proof.openings.len() {
-        return Err(GkrError::Rejected(format!(
-            "{} openings for {} commitments with claims",
-            proof.openings.len(),
-            checks.len()
-        )));
-    }
-    for ((members, c, claims), opening) in checks.iter().zip(&proof.openings) {
-        pcs.verify(members, c, claims, opening, t)?;
-    }
+    pcs.verify_batch(&checks, &proof.openings, t)?;
     // Every committed tensor of the graph is opened, the advice for every witness and
     // a member of a shared commitment for one at least: a commitment no claim
     // reaches binds nothing.
@@ -2040,8 +2052,10 @@ mod tests {
         let refs: Vec<&Witness> = ws.iter().collect();
         let proof = prove_of(&refs);
         verdict(&proof, &[0, 1, 2]).unwrap();
-        // One opening of the weights and one of the advice of the three witnesses.
-        assert_eq!(proof.openings.len(), 2);
+        // One opening of the weights and one of the advice of the three witnesses,
+        // which WHIR makes one opening of both.
+        let together = usize::from(pcs.name() == "whir");
+        assert_eq!(proof.openings.len(), 2 - together);
         assert!(verdict(&proof, &[1, 0, 2]).is_err());
         assert!(verdict(&proof, &[0, 1]).is_err());
         // The split of the claim on the multiplicities: shares of another sum are

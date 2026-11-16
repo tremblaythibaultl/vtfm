@@ -1081,14 +1081,13 @@ fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
     assert_eq!(digest, off.com_kv.digest());
     let last = proof.chunks.len() - 1;
     let mut bad = proof.clone();
-    bad.chunks[last].1.openings[0].0[0].stacks[0].values[0] += EF::ONE;
+    bad.chunks[last].1.openings[0].stacks[0][0].values[0] += EF::ONE;
     assert!(matches!(
         verdict(&bad),
         Err(TabpfnError::Gkr(GkrError::Pcs(_)))
     ));
     let mut bad = proof.clone();
-    bad.chunks[0].1.openings[0].0[0]
-        .proof
+    bad.chunks[0].1.openings[0].proofs[0]
         .whir_mut()
         .final_pow_witness += F::ONE;
     assert!(matches!(
@@ -1180,6 +1179,72 @@ fn cuts_under_whir() {
     if let Some((params, run)) = load("cmc_s0_N128") {
         chunks_under_whir(&params, &run, Cut::Block, &[Chunk::Block(3)]);
     }
+}
+
+/// The commitments a chunk reads, opened together under WHIR: column 1 of block 0 of
+/// the small case under the cut by columns reads the queries, the keys and the values
+/// of its column and writes its attention output, the four boundaries of one
+/// commitment (`chunk::boundary_group`), with the parts of `com_W` and its advice, and
+/// the proof has one opening of all of them and one WHIR proof. A prover which proves
+/// column 1 from the four boundaries of column 2, so that every relation of the chunk
+/// holds, is refused at the claims on column 1's boundaries in the opening.
+#[test]
+#[ignore]
+fn boundaries_open_together() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    let pcs = WhirPcs::default();
+    let settings = Settings::default();
+    let com_w = commit_params(&pcs, &params).unwrap();
+    let com_x = commit_inputs(&pcs, &run).unwrap();
+    let trusted = TrustedTraining::of(&com_w, &com_x, train_dims(&run));
+    let honest = Offline::new(&pcs, &params, &com_w, &com_x, &run, Cut::Column).unwrap();
+    assert!(train_dims(&run).columns() > 3);
+    let statement = Statement::new(
+        &pcs,
+        &params,
+        &trusted,
+        Cut::Column,
+        honest.com_kv.commitment(),
+        &honest.boundaries.by_name(),
+    )
+    .unwrap();
+    let chunk = Chunk::Column(0, 1);
+    let (proof, _) = offline::prove_chunk(
+        &pcs, &params, &com_w, &com_x, &honest, &run, chunk, &settings,
+    )
+    .unwrap();
+    statement
+        .verify_chunk(&pcs, &params, &settings, chunk, &proof)
+        .unwrap();
+    assert_eq!(proof.openings.len(), 1);
+    let opening = &proof.openings[0];
+    eprintln!(
+        "column 1 of block 0: {} commitments opened by {} WHIR proof, {} B",
+        opening.stacks.len(),
+        opening.proofs.len(),
+        proof.size(&pcs).openings
+    );
+    assert!(opening.stacks.len() >= 3);
+    assert_eq!(opening.proofs.len(), 1);
+    let mut forged = Offline::new(&pcs, &params, &com_w, &com_x, &run, Cut::Column).unwrap();
+    for part in ["q", "k", "v", "y"] {
+        let other = honest.tensors[&format!("block0.item.{part}.c2")].clone();
+        forged
+            .tensors
+            .insert(format!("block0.item.{part}.c1"), other);
+    }
+    let (bad, _) = offline::prove_chunk(
+        &pcs, &params, &com_w, &com_x, &forged, &run, chunk, &settings,
+    )
+    .unwrap();
+    let result = statement.verify_chunk(&pcs, &params, &settings, chunk, &bad);
+    assert!(
+        matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e)))
+            if e.to_string().contains(".c1: the claim is not the committed")),
+        "{result:?}"
+    );
 }
 
 /// The whole cut by columns of the small case and the whole cut by blocks at N = 128

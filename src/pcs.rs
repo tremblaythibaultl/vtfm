@@ -7,7 +7,8 @@
 //! over its padded layout, so that WHIR pays its fixed cost once per group rather
 //! than once per tensor: the parameters under `com_W` are one group, the advice of a
 //! proof is another. An opening answers every claim on the members of one group at
-//! once. The relations of the graph prover read the padded positions, e.g. a sum
+//! once, and `open_batch` the claims on every group a proof opens, which WHIR answers
+//! by one proof (`docs/whir.md`, "Commitments opened together"). The relations of the graph prover read the padded positions, e.g. a sum
 //! over the lanes of a LayerNorm or the contraction of a product, while the lookups
 //! read the real positions only, so that a value there would be free advice. As such,
 //! a committed tensor which no edge defines must be zero off its real positions; the
@@ -71,6 +72,23 @@ pub struct Opened<'a, F, EF> {
     pub member: usize,
     pub claim: &'a Claim<EF>,
     pub tensor: &'a dyn Widen<F>,
+}
+
+/// A commitment's share of a batched opening, on the prover's side: what `commit` or
+/// `commit_lean` kept of it, its members, the tensor of every member when the data
+/// is `commit_lean`'s (`None` for `commit`'s), and the claims on its members.
+pub struct OpenGroup<'a, D, V, F, EF> {
+    pub data: &'a D,
+    pub members: &'a [Member],
+    pub tensors: Option<&'a [&'a V]>,
+    pub claims: &'a [Opened<'a, F, EF>],
+}
+
+/// A commitment's share of a batched opening, on the verifier's side.
+pub struct CheckGroup<'a, C, EF> {
+    pub members: &'a [Member],
+    pub commitment: &'a C,
+    pub claims: &'a [(usize, &'a Claim<EF>)],
 }
 
 /// A commitment to groups of tensors of the base field, opened at points of the
@@ -150,6 +168,44 @@ pub trait Pcs<F: Field, EF: ExtensionField<F>>: Sync {
         opening: &Self::Opening,
         t: &mut T,
     ) -> Result<()>;
+
+    /// The openings of the claims on several commitments, in order, after every claim
+    /// they open is bound: one per commitment by default, in turn, which a scheme may
+    /// replace by fewer openings of all of them together.
+    fn open_batch<T: Transcript<F, EF>, V: Evals<F>>(
+        &self,
+        groups: &[OpenGroup<'_, Self::ProverData, V, F, EF>],
+        t: &mut T,
+    ) -> Result<Vec<Self::Opening>> {
+        let mut out = Vec::with_capacity(groups.len());
+        for g in groups {
+            out.push(match g.tensors {
+                Some(ts) => self.open_members(g.data, g.members, ts, g.claims, t)?,
+                None => self.open(g.data, g.members, g.claims, t)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Accept the openings of `open_batch` of the claims on several commitments.
+    fn verify_batch<T: Transcript<F, EF>>(
+        &self,
+        groups: &[CheckGroup<'_, Self::Commitment, EF>],
+        openings: &[Self::Opening],
+        t: &mut T,
+    ) -> Result<()> {
+        if openings.len() != groups.len() {
+            return Err(PcsError::Rejected(format!(
+                "{} openings for {} commitments with claims",
+                openings.len(),
+                groups.len()
+            )));
+        }
+        for (g, o) in groups.iter().zip(openings) {
+            self.verify(g.members, g.commitment, g.claims, o, t)?;
+        }
+        Ok(())
+    }
 
     /// Bytes of a commitment and of an opening, for the proof size.
     fn commitment_bytes(&self, commitment: &Self::Commitment) -> usize;
