@@ -1,14 +1,21 @@
-# Part 5. Commitments, Fiat-Shamir and the soundness budget
+# Part 8. Commitments, Fiat-Shamir and the soundness budget
 
 This part describes how the leaves of the graph are committed and opened, how the
-proof is made non-interactive, and what soundness a whole proof reaches. It plays the
+proof is made non-interactive, and what soundness a whole proof reaches. It assumes
+Part 6 for the graph, its committed nodes and its claims, and the notion of a
+Reed-Solomon proximity test; the model enters only through the shapes of the tensors.
+It defines four constructions of zktfm: the *boxes* of a tensor (its real positions as
+aligned power-of-two blocks), the *stacks* (boxes packed into one table of at most
+`2^24` entries), the *trees of stacks* (many stacks under one Merkle tree with chained
+leaves) and the *joint opening* (every commitment of a proof opened by one WHIR run).
+It plays the
 role of DeepProve's Sections 4.1 ("Model commitment") and 4.2 ("Witness commitment"),
 of its Appendix A.6, and of the choice of BaseFold or HyperKZG in its Section 5. We
 use WHIR over Goldilocks, a hash-based multilinear commitment with no trusted setup,
 under unique decoding. Most of this part is about making one WHIR opening serve
 thousands of tensors.
 
-## 5.1 The commitment trait
+## 8.1 The commitment trait
 
 A commitment is to a *group* of tensors, its members, each a multilinear polynomial
 over its padded layout with a flag which says whether it is zero off its real
@@ -35,7 +42,7 @@ Two implementations exist:
    per eight values, and lets a proof measure the sumchecks and lookups alone;
 2. *WHIR* (`src/pcs/whir.rs`), the default of every command (`--pcs whir`).
 
-## 5.2 WHIR and its parameters
+## 8.2 WHIR and its parameters
 
 WHIR (Arnon, Chiesa, Fenzi and Yogev) is a Reed-Solomon proximity test with
 out-of-domain and shift queries which proves an evaluation claim on a multilinear
@@ -76,9 +83,9 @@ divided by 4 per round and the later rounds take more queries on smaller trees, 
 error term keeping its 100 bits. `docs/speed.md`, Table 12, measures 9% off a query
 and 6% off a chunk, for proofs 3 to 6% smaller.
 
-## 5.3 Real positions: boxes
+## 8.3 Real positions: boxes
 
-A committed tensor which no edge defines must be zero off its real positions (Part 3).
+A committed tensor which no edge defines must be zero off its real positions (Part 6).
 WHIR does not see the values, so the adapter commits the real positions only
 (`src/pcs/whir.rs:14-24`). The real box of a tensor, the product over its axes of
 `[0, size)`, is the disjoint union of aligned boxes of power-of-two sides, one per
@@ -101,7 +108,7 @@ This plays the role of DeepProve's padding of `d/h` to a power of two (Section 4
 "Handling the case when d/h is not a power of two"), with one difference: DeepProve
 proves the padding by a product with a padding matrix, while we never commit it.
 
-## 5.4 Stacks
+## 8.4 Stacks
 
 The boxes of a group are laid out in *stacks* of at most `2^24` entries, in the order of
 the members, a box larger than a stack being split along its leading free variables
@@ -109,13 +116,13 @@ the members, a box larger than a stack being split along its leading free variab
 that every box is an aligned slice: the stack at a point whose leading coordinates are
 the box's selector. Both sides derive the stacks from the members alone. A claim on a
 box is then a claim on its stack at a point with Boolean leading coordinates, and the
-claims on one stack are batched into one by the `batch` driver of Part 3
+claims on one stack are batched into one by the `batch` driver of Part 6
 (`batch_stack`, `src/pcs/whir.rs:1514`), whose weights fill only the slice of each
 claim. An opening is therefore linear in the number of boxes: an earlier adapter which
 gave WHIR one table and one claim per box grew with the square of the claims, 9.2 s to
 open 4096 claims (`docs/whir.md`, "Openings").
 
-## 5.5 Trees of stacks
+## 8.5 Trees of stacks
 
 A stack opened by a WHIR proof of its own costs about 320 KB at `2^24`. The advice of a
 block chunk at `N = 4096` is about 260 stacks, i.e. 85 MB of openings against 1.9 MB of
@@ -171,7 +178,7 @@ proof of its own. `docs/scale.md`, Table 3, measures the one-time phase of TACO 
 times smaller at `N = 4096` and 9.5 times smaller at `N = 8192` for the same prover
 time.
 
-## 5.6 All the commitments of a proof opened together
+## 8.6 All the commitments of a proof opened together
 
 A chunk opens every commitment it reads or makes: the parts of `com_W`, `com_X`, the
 caches, the boundaries and its advice. Each paid a WHIR proof of its own until
@@ -183,7 +190,7 @@ caches, the boundaries and its advice. Each paid a WHIR proof of its own until
    A stack `f_i` of `m_i ≤ n` variables enters as
    `g_i(x) = f_i(x_1, …, x_m) · eq(0, x_{m+1}, …, x_n)`, its own variables first, so
    that its claim is `g̃_i(r_i, 0) = v_i`;
-3. the move of Section 5.5 brings every claim to one point `ρ`, the verifier draws one
+3. the move of Section 8.5 brings every claim to one point `ρ`, the verifier draws one
    `γ_i` per stack, and WHIR proves the combination. At each query of the first
    oracle, every tree sends the rows of its stacks at its own row, with the proof of
    its leaves under its own root.
@@ -205,10 +212,10 @@ blocks and 49% under the cut by columns (`docs/scale.md`, Table 7).
   com_W part ─┐   com_X ─┐   com_KV ─┐   boundary ─┐   advice (k stacks, one tree)
    (1 tree)   │  (1 tree)│  (1 tree) │   (1 tree)  │
               ▼          ▼           ▼             ▼
-   per stack: box values ─► batch claims to f_i(r_i)=v_i      (Section 5.4)
+   per stack: box values ─► batch claims to f_i(r_i)=v_i      (Section 8.4)
               ───────────────────────────────────────────────
-   unify:     degree-2 sumcheck ─► one point ρ, values u_i     (Section 5.5, step 2)
-   combine:   g = Σ γ_i g_i (stacks embedded in n variables)  (Section 5.6)
+   unify:     degree-2 sumcheck ─► one point ρ, values u_i     (Section 8.5, step 2)
+   combine:   g = Σ γ_i g_i (stacks embedded in n variables)  (Section 8.6)
    WHIR:      one proof of g(ρ); first-oracle rows from every tree, each under its root
 ```
 
@@ -217,7 +224,7 @@ evaluation proof of the PCS (Section 4.3), and with HyperKZG combines homomorphi
 before opening. We do the same with a hash-based scheme, where the combination happens
 on the codewords at the queried rows.
 
-## 5.7 Lean commitments of the advice
+## 8.7 Lean commitments of the advice
 
 Every stack of a commitment is a deterministic WHIR commitment, so that the prover
 needs to keep its root only, provided it can make the rest again when it opens. The
@@ -232,7 +239,7 @@ prover's choice and changes no proof. The peak of a block chunk at `N = 2048` fa
 from 104.6 to 42.2 GB for the same prover time (`docs/memory.md`, Table 2). The
 commitments of the statement are made in the ordinary way.
 
-## 5.8 The commitments of the statement
+## 8.8 The commitments of the statement
 
 *`com_W`* commits every integer the setup fixes (`src/tabpfn/setup.rs:545-580`): the
 pre-shifted weights `(out, in)` and the biases of the 124 linear layers, the column
@@ -273,8 +280,8 @@ the target column only, stored at column `C − 1`, the other columns of that bl
 Its digest binds `N` and `C` (`com_kv_digest`, `src/tabpfn/setup.rs:532`). *`com_X`* is
 one group of two tensors, the features `(row, group, feature)` and the targets
 `(row, target)` (`src/tabpfn/offline.rs:54-79`); *`com_R`* and *`com_S`* are those of the
-preprocessing (Part 6). Each boundary of a cut is a group of its own, except that the
-four boundaries of one column under the cut by columns are one group
+preprocessing (Part 4, Section 4.6). Each boundary of a cut is a group of its own,
+except that the four boundaries of one column under the cut by columns are one group
 (`boundary_group`, `src/tabpfn/chunk.rs:190`).
 
 *Public inputs* are not committed. The verifier holds them, binds their digest in the
@@ -283,7 +290,7 @@ statement, checks their zero padding and evaluates them at their claims
 inputs or raw row, the one-hot of its target column and the selection of the column
 embeddings.
 
-## 5.9 The hash and the transcript
+## 8.9 The hash and the transcript
 
 *One hash.* The crate has one hash, BLAKE2s-256 through `blake2s_simd`, which hashes
 eight messages at once on AVX2 (`src/hash.rs:1-30`). It serves the Merkle trees of WHIR
@@ -316,13 +323,13 @@ TACO (`src/tabpfn/taco_offline.rs:353`), and `zktfm com_W views` for the views p
 raw row, `com_S` before the graph's own binding (`observe_digests`,
 `src/tabpfn.rs:557`).
 
-*Grinding.* The grinding of WHIR (16 bits per round) and of LogUp (Part 4) searches for
+*Grinding.* The grinding of WHIR (16 bits per round) and of LogUp (Part 7) searches for
 the smallest valid witness rather than the first one a thread meets
 (`grind_smallest`, `src/sumcheck/grind.rs:26`). The witness is observed, so that a
 search by `find_map_any` made proofs depend on the thread count; the smallest witness is
 a function of the transcript alone, and the protocol is unchanged.
 
-## 5.10 The soundness budget
+## 8.10 The soundness budget
 
 For Fiat-Shamir the figure which matters is round by round: the probability that one
 challenge, given what precedes it, lets a false claim through. Every round reaches 100
@@ -335,7 +342,7 @@ bits at least (`docs/whir.md`, "Soundness of a proof"):
    grinding brings each instance to 100 bits; the tuple compression by `β` errs below
    `w / p²` for `w` columns;
 3. each error term of WHIR is of 100 bits at least by `p3-whir`'s configuration, and the
-   moves and combinations of Sections 5.5 and 5.6 add below `2^-103`.
+   moves and combinations of Sections 8.5 and 8.6 add below `2^-103`.
 
 The union bound over a whole proof is lower, since a proof has many rounds, and the
 openings dominate it. `tests/tabpfn.rs::security_budget` computes it from the graphs

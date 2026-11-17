@@ -1,15 +1,20 @@
-# Part 4. Non-linearities: LogUp-GKR, tables, range checks and clamps
+# Part 7. Non-linearities: LogUp-GKR, tables, range checks and clamps
 
 This part describes how zktfm proves everything which is not a sum or a product: the
 lookups, the range checks of the rescales, the softmax with its exponential table and
-deferred division, the LayerNorm, GELU, and the clamps. It plays the role of Sections
+deferred division, the LayerNorm, GELU, and the clamps. It assumes Part 2 for the
+integer tools and why each relation pins its integer, Part 3 for the model operations
+with their worked examples, and Part 6 for the graph, its nodes and its sumcheck
+drivers. Where Parts 2 and 3 say which relation is checked, this part says how: which
+nodes are committed, which tables are looked up, and what the verifier evaluates
+itself. It plays the role of Sections
 4.3.2 to 4.3.5 of DeepProve and of its Appendices A.3, B.2, B.6, B.7 and C. The overall
 pattern is DeepProve's: a non-linear map is either a lookup into a public table or an
 advice value checked by a few range checks and a polynomial identity. The differences
 are in the details. We prove the integer function exactly, with no tolerance on the
-softmax or the LayerNorm, and every check ends as a claim in the same graph of Part 3.
+softmax or the LayerNorm, and every check ends as a claim in the same graph of Part 6.
 
-## 4.1 The LogUp identity
+## 7.1 The LogUp identity
 
 A *site* is a set of lookups of one layout: tuple columns `v_0, …, v_k`, each a named
 tensor with a public scale `c_i`, looked up against the index and the `k` value
@@ -54,10 +59,10 @@ the verifier evaluates in `O(log size)` operations, as a mask
 merged at the end (`src/logup/instance.rs:392`). A tuple which is not a row has no
 honest multiplicity and is an error at this step.
 
-## 4.2 The fraction trees, stacked and lean
+## 7.2 The fraction trees, stacked and lean
 
 Each side of the identity is a binary tree of fractions `(p, q)`, reduced from the root
-to the leaves by the fraction layer of Part 3, one sumcheck of degree 3 per layer. This
+to the leaves by the fraction layer of Part 6, one sumcheck of degree 3 per layer. This
 is LogUp-GKR, as in DeepProve (Appendix A.3, "we use the lookup PIOP proposed by
 [PH23]"), with three choices of our own.
 
@@ -73,7 +78,7 @@ leaves as
     q(r) = Σ_s eq(sel_s, r_hi) · (α − Σ_i β^i c_i ṽ_{s,i}(r_lo)) + (1 − Σ_s eq(sel_s, r_hi)),
     p(r) = Σ_s eq(sel_s, r_hi) · mask_s(r_lo),
 
-as the boxes of WHIR are recombined (Part 5). The table is one more tree over its rows,
+as the boxes of WHIR are recombined (Part 8). The table is one more tree over its rows,
 whose numerators are the multiplicities and whose leaves the verifier checks against
 `α − index(r) − Σ_i β^i T̃_i(r)`. The reduction returns a claim on every tuple column,
 which enters the graph like any other claim, one on the multiplicities, and one on
@@ -87,9 +92,9 @@ challenges of an earlier tree is no freer for it, since its own reduction, whose
 challenges follow it, binds it to its leaves. As such, the prover holds the largest
 stack of an instance and not their sum.
 
-*Trees above their leaves* (`src/sumcheck/fraction.rs:25`,
-`src/sumcheck/fraction.rs:351`). The leaves of a stack are never materialised in the
-extension. A leaf is computed from the narrow columns of its site when it is needed,
+*Trees above their leaves*, which the code and the notes call *lean* fraction trees
+(`src/sumcheck/fraction.rs:25`, `prove_lean` at `src/sumcheck/fraction.rs:351`). The
+leaves of a stack are never materialised in the extension. A leaf is computed from the narrow columns of its site when it is needed,
 the first layer is built from them directly, and the last sumcheck of the reduction
 reads the leaves through the columns until its first fold (`docs/memory.md`, Section
 5). This saves 11 GB on a block chunk of TACO at N = 4096 and makes the lookups 11%
@@ -114,7 +119,7 @@ per table (the default), per table and site, or per table and chunk
 instance per table pays fewest table rows. The instances are proven one after the
 other, in the order of their first site.
 
-## 4.3 Range checks, limbs and narrow tables
+## 7.3 Range checks, limbs and narrow tables
 
 A range check of `b` bits is done by `RangeCheck` (`src/logup/range.rs:32`) through the
 builder's `range_check` (`src/gkr/graph.rs:898`). It works as follows:
@@ -133,7 +138,7 @@ builder's `range_check` (`src/gkr/graph.rs:898`). It works as follows:
 
 `limb_bits` is a setting bound by the graph's description: 18 for a query, 22 for the
 one-time phase, 20 by default in the library (`src/tabpfn.rs:249-251`,
-`src/logup/range.rs:27`). Part 8 gives the measurements behind these choices.
+`src/logup/range.rs:27`). Part 11 gives the measurements behind these choices.
 
 *Why the top limb gets its own table.* The plan first checked a value `v` of `w < 20`
 bits by one lookup of `v · 2^(20 − w)` into `[0, 2^20)`. This proves only that
@@ -152,7 +157,7 @@ indexed by `s / 2` at offset `−8` (`src/tabpfn/setup.rs:108`). The site looks 
 with the public scale `1/2`. This also proves `s` even: an odd `s` is
 `s · 2^(−1) mod p`, which is no index of `[−8, 6]`.
 
-## 4.4 The rescale
+## 7.4 The rescale
 
 Every linear layer and every LayerNorm output ends in a rescale (DeepProve's
 "requantization", Section 4.3.2). The relation is
@@ -171,17 +176,19 @@ clamp below.
 The shift of a layer is one number. The quantization exports per-channel power-of-two
 weight scales, and the export brings every channel to the largest exponent of its layer
 by multiplying its integer weights by `2^(g_max − g_c)` (`docs/plan.md`, Section 4,
-item 1; Part 2). The quotients are identical, since
+item 1; Part 3, Section 3.2). The quotients are identical, since
 `⌊a · 2^d / 2^(s+d)⌋ = ⌊a / 2^s⌋`, and a single shift removes the variable-width
-remainder which per-channel shifts would need.
+remainder which per-channel shifts would need. Part 2, Section 2.3, gives a worked
+rescale and why the quotient must be bounded for the relation to pin it.
 
-## 4.5 The proven clamp
+## 7.5 The proven clamp
 
 The model saturates the quotient of every linear layer and of every attention output
 to the calibrated width of its site. Until `docs/clamps.md`, the graphs range-checked
 these quotients instead, so that a row on which a clamp clips had no witness. The
 clamp is now proven, after DeepProve's Appendix C, by `Arith::saturate`
-(`src/tabpfn/arith.rs:188-224`). The clamp of `x` to the signed range
+(`src/tabpfn/arith.rs:188-224`); Part 2, Section 2.5, gives the calibration of the
+widths and a table of three worked cases. The clamp of `x` to the signed range
 `[L, H] = [−2^(b−1), 2^(b−1) − 1]` works as follows:
 
 1. the prover commits the high part `u` of `x`, and the graph takes
@@ -216,15 +223,15 @@ item 3; `docs/clamps.md`, "What remains"). The model clamps them, but the calibr
 clamps never clip on the 216 evaluation runs or the exported runs. For an honest
 prover a clip there shows as a missing witness; against a malicious prover the
 statement is the function without these clamps. Their values stay bounded below the
-field in every case (Section 4.8), so that this is a matter of completeness, not of
+field in every case (Section 7.8), so that this is a matter of completeness, not of
 soundness. `docs/clamps.md`, Table 1, shows that a row with every other input at 32
 standard deviations clips the scores of `block0.feature` and has no witness.
 
-## 4.6 The softmax and the deferred division
+## 7.6 The softmax and the deferred division
 
-The attention of the integer semantics v2 (Part 2) is the most expensive relation of
-the one-time phase, since it is paid per pair `(query row, key)`. Its arithmetisation
-works as follows (`Arith::softmax` and `Arith::division`,
+The attention of the integer semantics v2 (Part 3, Section 3.5, which follows one row
+of three keys through it) is the most expensive relation of the one-time phase, since it
+is paid per pair `(query row, key)`. Its arithmetisation works as follows (`Arith::softmax` and `Arith::division`,
 `src/tabpfn/arith.rs:339-467`).
 
 *Scores.* The queries and keys leave their linear layers at `k` fractional bits, 8 in
@@ -295,10 +302,11 @@ phase a function of the training rows, entry by entry, which every verifier of a
 expects. The price is the division per output, which the deferral makes
 `N / 32` times cheaper than a division per pair.
 
-## 4.7 The LayerNorm and GELU
+## 7.7 The LayerNorm and GELU
 
-*LayerNorm* (`Arith::layernorm`, `src/tabpfn/arith.rs:527-655`). On a token of `E = 192`
-values `x_i` (lanes padded to 256), the model computes the floor mean, the floor
+*LayerNorm* (`Arith::layernorm`, `src/tabpfn/arith.rs:527-655`; the model and a worked
+example on four values are in Part 3, Section 3.6). On a token of `E = 192` values
+`x_i` (lanes padded to 256), the model computes the floor mean, the floor
 variance plus `ε = 168`, writes the variance as `m · 2^s` with `s` even and
 `2^22 ≤ m < 2^24`, takes the exact reciprocal square root `r = ⌊2^t / √m⌋` with
 `t = 31`, and outputs `⌊(x_i − μ) · r / 2^(t + s/2 − f)⌋` for `f = 12`
@@ -353,7 +361,7 @@ and the comment of `Arith::mlp` (`src/tabpfn/arith.rs:657-658`) still say that a
 input has no clamp; since `docs/clamps.md`, `Arith::linear` clamps every linear layer,
 a GELU's input included (`src/tabpfn/arith.rs:238-240`, `src/tabpfn/arith.rs:324`).
 
-## 4.8 The integers stay below the field
+## 7.8 The integers stay below the field
 
 Every relation is checked modulo `p` and holds over the integers provided its terms
 are below `2^63` in absolute value (`FIELD_BITS`, `src/tabpfn/bounds.rs:31`). Range
@@ -367,14 +375,14 @@ of `n` inputs and `w`-bit weights then accumulates at most `⌈log2 n⌉ + w + x
 when the graph is built. The widest honest integers are the attention accumulator at
 41 bits and the LayerNorm product at 40 bits for v2 (`docs/plan.md`, Section 4), and
 the 46-bit differences of the reciprocal square root. The preprocessing has constant
-assertions of its own (Part 6, `src/tabpfn/prep.rs:94-100`).
+assertions of its own (Part 4, Section 4.6, `src/tabpfn/prep.rs:94-100`).
 
-## 4.9 The tables of a proof
+## 7.9 The tables of a proof
 
-Table 4.1 lists the tables the graphs of the model register, with where their value
+Table 7.1 lists the tables the graphs of the model register, with where their value
 columns live.
 
-**Table 4.1: the tables of the model's graphs.**
+**Table 7.1: the tables of the model's graphs.**
 
 | Table | Rows | Columns | Where | Code |
 |---|---|---|---|---|

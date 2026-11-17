@@ -1,12 +1,13 @@
-# Part 9. The flow of a whole proof, step by step
+# Part 12. The flow of a whole proof, step by step
 
 This part follows a query and a one-time phase of TabPFN v2 through the code, from the
-command line to the last opening, naming the function at each step. It is the
+command line to the last opening, naming the function at each step. It assumes Parts 5
+to 10, which say what each step does; here we only say where it is. It is the
 counterpart of DeepProve's Figure 2. TACO's one-time phase follows the same steps with
 `prove_offline_taco` (`src/main.rs:1762`) and `tabpfn::taco_offline`, and its query is a
-v2 query with `com_Wf` (Part 7).
+v2 query with `com_Wf` (Part 10).
 
-## 9.1 Setup, once per checkpoint
+## 12.1 Setup, once per checkpoint
 
 `zktfm commit-params` (`commit_params`, `src/main.rs:514`):
 
@@ -24,7 +25,7 @@ v2 query with `com_Wf` (Part 7).
 The other commands commit `com_W` again from the parameter file, as a verifier which
 trusts the checkpoint would.
 
-## 9.2 A query
+## 12.2 A query
 
 `zktfm prove-online --run R --row i` (`prove_online`, `src/main.rs:564-834`):
 
@@ -91,7 +92,7 @@ trusts the checkpoint would.
    and the check that every committed tensor is opened.
 
 With `--raw`, the run's statistics are committed as `com_S` (a benchmark shortcut, Part
-6), the graph is built with `raw = true`, and `prove_raw_rows` and `verify_raw_rows`
+9, Section 9.1), the graph is built with `raw = true`, and `prove_raw_rows` and `verify_raw_rows`
 replace the two calls above. With `--batch k`, `k` rows go through `row_witness` and
 `gkr::complete` each, and one `prove_batch`.
 
@@ -107,7 +108,7 @@ prove-online
  └─ verify_rows ──► gkr::verify_batch (same walk) ──► accept
 ```
 
-## 9.3 The one-time phase of TabPFN v2, prepared and by chunks
+## 12.3 The one-time phase of TabPFN v2, prepared and by chunks
 
 *Preprocessing* (`zktfm prove-prep`, `prove_prep`, `src/main.rs:924`):
 `prep::commit_raw` commits `com_R` (`src/tabpfn/prep.rs:667`); `prep::prove`
@@ -155,7 +156,7 @@ seeded with the digest of `com_R`, `com_X` and `com_S`; `prep::verify`
       `zktfm-offline`, the statement digest, the chunk's label; the known commitments
       in the verifier's order (the parts of `com_W` the graph reads, `com_X`, `com_KV`,
       the boundary groups it reads); then `gkr::prove_evaluated`
-      (`src/gkr/proof.rs:683`) → `prove_values`, the walk of Section 9.2, item 6;
+      (`src/gkr/proof.rs:683`) → `prove_values`, the walk of Section 12.2, item 6;
 6. the chunk is written to `chunk-<index>.json` with the statement, the cut, `com_KV`
    and the boundaries' commitments (`src/main.rs:1311-1331`).
 

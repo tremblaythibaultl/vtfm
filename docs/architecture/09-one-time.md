@@ -1,73 +1,25 @@
-# Part 6. The one-time phase: preprocessing, chunks and boundaries
+# Part 9. The one-time phase: preprocessing, chunks and boundaries
 
 This part describes the proof of the one-time phase: the preprocessing of the raw
 training rows (M9), phase A cut into chunks which are proven apart and chained by
 committed boundaries (M6), and TACO's chaining of its compressor, MLP and predictor
-(T3). It plays the role of DeepProve's Section 4.5, "Distributed DeepProve Prover",
-which partitions the graph into chunks of consecutive layers and links them by
+(T3). It assumes Part 1, Section 1.6, for phase A and its cache, Parts 6 to 8 for how
+one graph is proven and its commitments opened, and Part 5 for the statement. It
+defines the *chunk*, the part of phase A one proof covers, the *cut*, which says how
+the phase is split into chunks, and the *boundary*, a tensor one chunk produces and
+another reads. It plays the role of DeepProve's Section 4.5, "Distributed DeepProve
+Prover", which partitions the graph into chunks of consecutive layers and links them by
 committing to their inputs and outputs. The idea is the same. The differences are that
 our chunks are proven in independent transcripts under one statement digest, that a
 boundary is committed once and read by both its producer and its consumer, and that
 the cut may also split a block by columns.
 
-## 6.1 The preprocessing proof (M9)
+## 9.1 The preprocessing proof (M9)
 
-*Statement.* The data owner commits to the raw training rows as `com_R`, three
-tensors (`docs/m9.md`, "The statement"; `src/tabpfn/prep.rs:548`):
-
-| Tensor | Layout |
-|---|---|
-| `raw.values` | `(row, group, slot)` |
-| `raw.codes` | `(row, group, slot)` |
-| `raw.labels` | `(row)` |
-
-Its digest binds `N`, `G` and the schema, i.e. the number of classes and each feature's
-exponent (`com_r_digest`, `src/tabpfn/prep.rs:602`). The prover fits the statistics
-and commits them as `com_S`, one tensor `(stat, group, slot)` whose four rows are `m`,
-`μ`, `D'` and `T` (`src/tabpfn/prep.rs:102-107`, `src/tabpfn/prep.rs:559`), and commits
-the model inputs as `com_X`. The preprocessing proof shows that `com_X` and `com_S` are
-functions of `com_R`, entry by entry. Its transcript is `zktfm-prep` then the digest of
-the three digests (`src/tabpfn/prep.rs:1439-1451`). On acceptance its verifier returns
-`com_X` with its digest, which the verifier of phase A trusts, and `com_S` with its
-digest and the schema, which the verifier of queries trusts.
-
-*Relations* (`prep_graph`, `src/tabpfn/prep.rs:984`; `docs/m9.md`, "The graphs"). The
-graph has 95 to 96 nodes. With `φ` the finite flag of a cell and `x' = r + (1 − φ) m`:
-
-1. the padding slot is masked out of the raw tensors;
-2. the finite flags are looked up from the codes, `(ι / 2, φ)` in a table of 4 rows;
-3. the imputation value by `2 Σ φ r + n = 2 n m + ρ` with `ρ` and `2n − 1 − ρ`
-   range-checked, `n = Σ φ`; the mean `μ` likewise over `x'`;
-4. `m` and `μ` range-checked to 41 bits, and every finite raw cell is `μ + d` with `d`
-   range-checked to 26 bits, so that no sum wraps;
-5. the squares summed over the rows, range-checked to 50 bits and shown nonzero at
-   every feature by an inverse witness, `Q · Q^{-1} = 1` (the precondition that every
-   real feature is non-constant); `D = D' + real − 1` range-checked to 25 bits (24
-   above 4096 rows) and pinned by the two inequalities
-   `D² (N − 1) κ ≤ 4^h Q < (D + 1)² (N − 1) κ`, each gap range-checked to 40 bits, so
-   that no square root or reciprocal is ever a witness;
-6. each cell's value read from `com_X`, checked by the division
-   `d · 2^(13+h) + D' = 2D' · v + ρ` with `ρ` and `2D' − 1 − ρ` range-checked, and
-   range-checked to the 19 bits of the input site: the honest training values never
-   clip, so the range check is the clamp. Each indicator is `2^12 ι`;
-7. the targets are `(2^12 y, 0)`; each label is the index of its committed one-hot over
-   the `K` classes, a bit per class summing to one; each class's count is shown
-   nonzero by an inverse witness; and `T` comes from `N T = Σ y + ρ` with
-   `ρ ∈ [0, N)`.
-
-None of the model inputs is new advice: the values are those of `com_X`, and the proof
-commits only the flags, the remainders, the inverses and the one-hots. The widths hold
-for `2 ≤ N ≤ 8192` (`MAX_ROWS`), which the graph enforces, and constant assertions check
-that no relation wraps: `N · 2^(2·26 − 2) ≤ 2^63` for the sum of squares and
-`2^(2·25) (N − 1) · 2 < 2^63` up to 4096 rows, `2^(2·24) (N − 1) · 2 < 2^63` up to 8192
-(`src/tabpfn/prep.rs:56-100`). Above 4096 rows the grid of the raw rows is one bit
-coarser and the divisor one bit narrower (`docs/scale.md`, Section 1). `docs/m9.md`
-still says in two places that the graph refuses `N` past 4096; that was the bound
-before TACO needed 8192 rows, and the code now takes 8192.
-
-The proof costs about 0.6 s, 0.6 MB and 0.7 GB at `N = 1024` on the laptop, a hundredth
-of a block chunk; four fifths of its prover is the commitment of the multiplicities of
-its range tables (`docs/m9.md`, Table 5).
+The first proof of the one-time phase is the preprocessing of the raw training rows:
+from `com_R`, which the data owner commits, to the model inputs `com_X` and the
+statistics `com_S`. Part 4, Section 4.6, gives its statement and its relations, Part 4,
+Section 4.5, a worked example. It costs about a hundredth of a block chunk.
 
 *Where it runs.* For TabPFN v2 the preprocessing proof is its own command,
 `prove-prep` (`src/main.rs:924`), and `prove-offline` starts from `com_X`. The verifier of
@@ -80,7 +32,7 @@ with `--trust-com-s` its verifier refuses statistics other than those the verifi
 the preprocessing or of the one-time phase returned, and under TACO derives `com_Sq`
 itself (`src/main.rs:658-730`).
 
-## 6.2 Phase A as graphs
+## 9.2 Phase A as graphs
 
 The graphs of phase A are those of the query, built by the same relations of
 `src/tabpfn/arith.rs`, over the `(row, column, lane)` stream of the `N` training rows
@@ -110,7 +62,7 @@ At `C = 16` a block chunk has 524 to 539 nodes, block 0 588 and the last block 2
 101 zero-checks and vanishing products and 192 lookup sites in 22 instances in block 3
 (`docs/offline.md`, "The graphs of phase A").
 
-## 6.3 Cuts, chunks and boundaries
+## 9.3 Cuts, chunks and boundaries
 
 A *chunk* is the part of phase A one proof covers, and a *cut* says which
 (`src/tabpfn/chunk.rs:95-168`):
@@ -151,7 +103,7 @@ where `d(boundaries)` binds every boundary's name, layout and commitment
 (`digest_of("boundaries", …)`, `src/tabpfn/offline.rs:815`). Each chunk is proven in a
 transcript of its own, `zktfm-offline`, then the statement digest, then the chunk's
 label, e.g. `block 3` or `column 3 5` (`src/tabpfn/offline.rs:477-482`), then the
-binding of its graph and commitments of Part 3. As such, the chunks are proven apart, in
+binding of its graph and commitments of Part 6. As such, the chunks are proven apart, in
 any order and on as many machines, and a chunk proof cannot be moved to another chunk,
 cut or statement. Every cut proves the same statement and gives the same `com_KV`.
 
@@ -183,7 +135,7 @@ verifies each chunk in its transcript, against the graph it builds itself from t
 parameter file and the sizes. On acceptance it returns the digest of `com_KV`, which a
 verifier of queries then trusts.
 
-## 6.4 The prepared statement and verify-offline
+## 9.4 The prepared statement and verify-offline
 
 A process of the one-time phase used to run the pass of phase A over all 12 blocks and
 commit every boundary for the digest, although a block chunk opens 2 of 11 boundaries
@@ -217,7 +169,7 @@ without a prepared statement (`docs/speed.md`, Section 8). Its use is the cut by
 columns, whose 199 chunks fill the cores of a node; under the cut by blocks the pass is
 on the path of every process either way, and the gain is in compute, not in latency.
 
-## 6.5 TACO's one-time phase
+## 9.5 TACO's one-time phase
 
 The one-time phase of TACO on one shard chains five commitments
 (`src/tabpfn/taco_offline.rs:1-28`; `docs/t3.md`, Section 2):

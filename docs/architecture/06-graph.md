@@ -1,24 +1,28 @@
-# Part 3. The computation graph and the tensor GKR
+# Part 6. The computation graph and the tensor GKR
 
 This part describes how zktfm turns one proof into a graph of tensor operations and
-how it reduces a claim on the outputs to openings of commitments. It plays the role of
+how it reduces a claim on the outputs to openings of commitments. It assumes the
+statement of Part 5 and the integer operations of Parts 2 and 3, and the standard
+cryptographic tools: multilinear extensions, the sumcheck protocol, GKR-style layered
+reductions and Fiat-Shamir. It plays the role of
 Sections 4.2 and 4.3 of DeepProve, "Witness commitment" and "Operator proving", and of
 its Appendix A.2 and B.1 (batched sumcheck, matrix product). We first fix the field and
 the polynomials, then give the graph, the sumcheck drivers which reduce its edges, and
 the walk of the prover and of the verifier. The relations of the model built on top of
-this graph are in Part 4 for the non-linearities and in the present part for the
+this graph are in Part 7 for the non-linearities and in the present part for the
 linear layers and the attention products.
 
-## 3.1 The field and the polynomials
+## 6.1 The field and the polynomials
 
 *The field.* The witness lives in Goldilocks, `p = 2^64 − 2^32 + 1`, and every
 challenge in its quadratic extension `K = F_p[X]/(X² − 7)` (`src/poly.rs:38-40`). An
 integer `z` is embedded as `z mod p`, a negative value becoming `p − |z|`
 (`src/poly/tensor.rs:13`), and `unembed` inverts it on the signed range
 (`src/poly/tensor.rs:22`). A relation checked modulo `p` holds over the integers
-provided none of its terms wraps; Part 4, Section 4.8, and `src/tabpfn/bounds.rs:31`
-fix that bound at 63 bits. As in DeepProve (Section 4.1, "Integer to Fields"), the integers are
-mapped to the field only for the proof; the model itself runs on `i64`.
+provided none of its terms wraps (Part 2, Section 2.1); Part 7, Section 7.8, and
+`src/tabpfn/bounds.rs:31` fix that bound at 63 bits. As in DeepProve (Section 4.1,
+"Integer to Fields"), the integers are mapped to the field only for the proof; the
+model itself runs on `i64`.
 
 The extension is not a detail. A sumcheck round of degree `d` errs with probability
 `d / |K|`, and with `|K| = p² ≥ 2^127.99` a round of degree 3 is of 126.4 bits
@@ -66,9 +70,9 @@ not into `(2, 3)`.
 4 bytes, the narrowest which holds every entry, or as field elements when one entry
 does not fit 4 bytes (`src/poly/values.rs:219`). An entry is widened to the field
 where a step reads it (`src/poly/values.rs:20`, the trait `Evals`). This changes no
-field element and no proof; Part 8 gives its effect on memory.
+field element and no proof; Part 11 gives its effect on memory.
 
-## 3.2 The graph
+## 6.2 The graph
 
 A statement is a graph whose nodes are tensors (`src/gkr/graph.rs:133`). A node is of
 one of seven kinds (`src/gkr/graph.rs:84`):
@@ -100,8 +104,8 @@ A derived node is defined by one of five edges (`src/gkr/graph.rs:50`):
 2. `Hadamard`, `C(x) = A(x) · B(x_S)` with `B` on a sub-layout of `A`'s, which is not
    multilinear in the shared variables and is reduced by a sumcheck of degree 3;
 3. `Matmul`, Thaler's product with an instance axis, the instances grouped by powers
-   of two (Section 3.4);
-4. `Sum` over one axis, reduced at no cost (Section 3.4);
+   of two (Section 6.4);
+4. `Sum` over one axis, reduced at no cost (Section 6.4);
 5. `Relabel`, the relabelings above.
 
 `docs/gkr.md` lists four edges; the fifth, `Relabel`, was added afterwards and the
@@ -111,7 +115,7 @@ The constraints are the relations the committed tensors must satisfy
 (`src/gkr/graph.rs:144`): a `ZeroCheck`, `Σ_j c_j T_j = 0` at every padded position of
 one layout, and a `ProductZero`, the product over one axis vanishes everywhere. The
 lookup sites are kept beside them (`src/gkr/graph.rs:165`) and grouped into LogUp
-instances when the graph is finished (Part 4). A constraint and a site have a name,
+instances when the graph is finished (Part 7). A constraint and a site have a name,
 e.g. `block3.item.div` or `block3.norm1.var:range.limb1`, which a rejection carries.
 
 *The builder.* `Builder` appends nodes in topological order (`src/gkr/graph.rs:385`).
@@ -132,7 +136,7 @@ default for a query) or the linear expression `(acc − r) / 2^s` (the default o
 one-time phase, `--policy reduced`). `cut` is a set of classes whose derived nodes are
 committed: their claims are batched and opened, and their definition is still proven
 once by reducing the same batched claim through the edge. `wide_exp` selects the
-softmax sites whose exponential is looked up in one wide table (Part 4,
+softmax sites whose exponential is looked up in one wide table (Part 7,
 `src/gkr/graph.rs:193`). `Graph::describe` writes one line per node, constraint,
 instance and output, with the policy and the limb width (`src/gkr/graph.rs:296`), and
 its digest is bound first in every transcript, so that a verifier never takes the
@@ -146,14 +150,14 @@ advice, a limb, a multiplicity) must therefore be zero off its real positions
 `docs/gkr.md` ("What wiring Section 5 showed") gives the forgery: queries and keys of
 one token set to `2^8` on a padded lane, with remainders `−2^(8+s)` and recomposing
 limbs, satisfy every rescale and move a real score by `2^16`. The trivial commitment
-checks the zeros at the opening, and WHIR commits the real positions only (Part 5).
+checks the zeros at the opening, and WHIR commits the real positions only (Part 8).
 A derived node which is range-checked must be zero off its real positions too, since
 its recomposition holds at every position. A term repeated over an axis therefore
 carries the mask of that axis, e.g. the bias of a linear layer is
 `mask_tokens ⊗ B` and the gap `S − 1 − ρ` of a division carries the mask of the
 lanes (`src/gkr/graph.rs:892-897`).
 
-## 3.3 Claims and the claim manager
+## 6.3 Claims and the claim manager
 
 A claim is a named tensor, a point in `K^n` and a value (`src/sumcheck.rs:40`). The
 claim manager keeps a list of pending claims per node (`src/gkr/proof.rs:220`). Since a
@@ -175,7 +179,7 @@ claims" of Figure 2, applied per tensor. A committed tensor which no edge define
 an exception: its claims are kept unbatched, since its opening batches them anyway
 (`src/gkr/proof.rs:1170-1175`).
 
-## 3.4 The sumcheck drivers
+## 6.4 The sumcheck drivers
 
 Each driver has a prover, a verifier and a shape which both sides build from the
 layouts, never from a proof (`src/sumcheck.rs`, module documentation). Two engines run
@@ -262,9 +266,9 @@ one sumcheck of degree 3,
     p̃'(r) + λ q̃'(r) = Σ_x eq(r, x) · [p(0,x) q(1,x) + p(1,x) q(0,x) + λ q(0,x) q(1,x)],
 
 whose four values at `(0, ρ)` and `(1, ρ)` are merged by a challenge `μ` into claims on
-`p` and `q` at `(μ, ρ)`. Part 4 builds the trees.
+`p` and `q` at `(μ, ρ)`. Part 7 builds the trees.
 
-## 3.5 The walk
+## 6.5 The walk
 
 The prover and the verifier walk the graph in the same order, fixed by the graph alone
 (`src/gkr/proof.rs:1-21`, `prove_values` at `src/gkr/proof.rs:721`, `verify_batch` at
@@ -277,7 +281,7 @@ The prover and the verifier walk the graph in the same order, fixed by the graph
    prover then commits to all the advice of the proof in one commitment, in node
    order (`commit_lean`, `src/gkr/proof.rs:827`), and binds it;
 2. *Prove the constraints*: first the LogUp instances, each of which grinds and samples
-   its own `α` and `β` (Part 4, `src/gkr/proof.rs:987`), then the zero-checks and the
+   its own `α` and `β` (Part 7, `src/gkr/proof.rs:987`), then the zero-checks and the
    vanishing products in their order (`src/gkr/proof.rs:1098-1153`);
 3. *Put a claim on each output* at a fresh random point, which the verifier evaluates
    from the public output itself (`src/gkr/proof.rs:1156-1160`);
@@ -294,7 +298,7 @@ bound in step 1 before any challenge. The lookups come first, so that a tensor w
 lookup binds is rejected at that lookup.
 
 ```text
-                 statement digest, chunk label (Part 6)
+                 statement digest, chunk label (Part 9)
                               │
    bind: graph digest ─ scheme ─ com_W ─ com_X/com_KV/... ─ public values ─ outputs
                               │
@@ -335,7 +339,7 @@ category, its site and its node type, in the columns of `qtab.cost`
 (`src/gkr/cost.rs:35`, `src/gkr/cost.rs:76`). This is how the notes attribute a
 prover's time to the attention, the LayerNorm or the commitments.
 
-## 3.6 How the linear layers and the attention use the graph
+## 6.6 How the linear layers and the attention use the graph
 
 A linear layer `clamp(⌊(x · Wᵀ + B) / 2^s⌋)` is built by `Arith::linear`
 (`src/tabpfn/arith.rs:241`):
@@ -348,14 +352,14 @@ A linear layer `clamp(⌊(x · Wᵀ + B) / 2^s⌋)` is built by `Arith::linear`
    `Hadamard` with a public one-hot to add it at the target column only (`Bias::Row`);
 3. a rescale by the layer's shift `s`, the remainder range-checked to `s` bits, the
    quotient committed or reduced through (`src/gkr/graph.rs:956`);
-4. the proven clamp of the quotient to the calibrated width of the site (Part 4,
+4. the proven clamp of the quotient to the calibrated width of the site (Part 7,
    `src/tabpfn/arith.rs:188`).
 
 The attention of v2 is built by `Arith::attention` (`src/tabpfn/arith.rs:474`): the
 scores are a batched `Matmul` of the queries `(inst, rows, dim)` against the keys
-`(inst, keys, dim)` with no rescale; the softmax is Part 4; the weighted sum is a
+`(inst, keys, dim)` with no rescale; the softmax is Part 7; the weighted sum is a
 second `Matmul` of the raw exponentials `(inst, rows, keys)` against the values
-`(inst, keys, dim)`; and the division per output is a zero-check (Part 4). The heads
+`(inst, keys, dim)`; and the division per output is a zero-check (Part 7). The heads
 are the instance axis of the feature attention, the columns that of the item
 attention. In a query, the item attention takes the six query heads as its free axis
 and the columns as its instances, so that the head-0 keys of the cache need no

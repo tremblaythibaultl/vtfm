@@ -1,8 +1,10 @@
-# Part 10. Module map
+# Part 13. Module map
 
-This part lists every source file of the crate at `8ff21b1`, in dependency order, with
-what it is for and its size in lines. The crate is one library, `zktfm`
-(`src/lib.rs`), and one binary (`src/main.rs`), about 33,600 lines in all. Plonky3 is
+This part lists every source file of the crate at `8ff21b1`, which is also the code of
+`80c5d50`, in dependency order, with what it is for and its size in lines. It assumes
+nothing and serves as an index into the code for the other parts. The crate is one
+library, `zktfm` (`src/lib.rs`), and one binary (`src/main.rs`), about 33,600 lines in
+all. Plonky3 is
 pinned at `0.9.0-rc.1` and used only behind our own traits: `p3-field` and
 `p3-goldilocks` for the field, `p3-sumcheck` for the round engines, `p3-challenger`
 for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WHIR

@@ -1,7 +1,7 @@
-# Part 8. Performance architecture and measured costs
+# Part 11. Performance architecture and measured costs
 
 This part gives, in brief, how the prover keeps its memory and time in hand, and what
-the proofs cost. It plays the role of DeepProve's Section 5. Every number is taken
+the proofs cost. It assumes the constructions of Parts 6 to 10. It plays the role of DeepProve's Section 5. Every number is taken
 from the note named beside it, measured on Rorqual CPU nodes (2 × AMD EPYC 9654, 192
 cores, 768 GB) unless said otherwise. The headline numbers are those of
 `docs/bench.md`, which measures every proof at one commit, `aca4a28`, and its tables
@@ -9,7 +9,7 @@ are the reference. The code has changed since only in the verifier of TACO's que
 statistics (`e72356a`) and by removals (`8ff21b1`); the proofs are the same, byte for
 byte, as the fingerprint of `examples/fingerprint.txt` shows.
 
-## 8.1 Where the cost of a proof goes
+## 11.1 Where the cost of a proof goes
 
 The one-time phase is dominated by the item attention, whose pairs grow as `N²` per
 column and block. Before the wide tables, the softmax of the item attention was 59% of
@@ -18,7 +18,7 @@ graph: the scores, `d`, `h`, the leaves of the product of the maximum, `ρ` and 
 (`docs/memory.md`, Section 1). The split of the prover of a block chunk of TACO at
 `N = 8192`, before the trees of stacks, was 98 s to complete the witness, 82 s to
 commit, 211 s for the lookups, 112 s for the zero-checks, products and sweep, and 286 s
-for the openings (`docs/scale.md`, Section 2). The trees and the joint openings of Part 5
+for the openings (`docs/scale.md`, Section 2). The trees and the joint openings of Part 8
 have since moved the openings from 98% of a chunk's proof to a small share.
 
 A query is dominated by fixed costs: the openings of `com_W` and `com_KV` and the table
@@ -29,14 +29,14 @@ binary follow: `Settings::query` with limbs of 18 bits and every quotient commit
 `Settings::one_time` with limbs of 22 bits, quotients reduced through and wide tables of
 up to `2^26` rows (`src/tabpfn.rs:245-275`).
 
-## 8.2 Memory
+## 11.2 Memory
 
 The prover of `gkr` evaluates every node of a graph and keeps the values until the
 proof is done, so that a chunk's memory is its whole witness (`docs/offline.md`, "What
 wiring phase A showed"). Four changes, each of which leaves every proof the same bytes,
 bring it down (`docs/memory.md`):
 
-1. *Stacks made again at the opening* (Part 5, Section 5.7). A stack of WHIR was held
+1. *Stacks made again at the opening* (Part 8, Section 8.7). A stack of WHIR was held
    five times over: by the adapter, by WHIR's table, by WHIR's layout and stacked
    polynomial, by the Merkle tree with the codeword, and by the values of the nodes.
    The lean commitment keeps the roots alone above `2^26` entries. The peak of block 3
@@ -51,11 +51,11 @@ bring it down (`docs/memory.md`):
    tested per position rather than held as a table. A block chunk of TACO peaks at 44%
    less memory, 249 GiB rather than 442 at `N = 8192`, so that a node holds two
    (`docs/scale.md`, Table 4);
-3. *Fraction trees above their leaves* (Part 4, Section 4.2). The leaves of a stack of a
+3. *Fraction trees above their leaves* (Part 7, Section 7.2). The leaves of a stack of a
    LogUp instance are read from the narrow columns when needed, not held in the
    extension. The peak of a block chunk of TACO at `N = 4096` falls by 11 GB, 15%, and
    the lookups are 11% faster (`docs/memory.md`, Table 8);
-4. *Trees of stacks* (Part 5, Section 5.5). The commitment hashes the stacks one at a
+4. *Trees of stacks* (Part 8, Section 8.5). The commitment hashes the stacks one at a
    time and keeps 32 bytes per row; the opening holds one stack, its codeword and its
    batch table at a time, plus the combination `g`, about 1.1 GB per tree.
 
@@ -65,7 +65,7 @@ chunk of TACO peaks at 11 GiB at `N = 1024`, 62 GiB at `N = 4096` and 200 GiB at
 Tables 2 and 5). The cut by columns divides the peak of a process by about 2.4 at
 `N = 4096`, for proofs 2.07 times larger (`docs/bench.md`, Table 3).
 
-## 8.3 Parallelism
+## 11.3 Parallelism
 
 *Within a process.* Every pass is on rayon: the restrictions and folds of the
 sumchecks, the leaves and layers of the fraction trees, the multiplicities (one
@@ -78,7 +78,7 @@ going to rayon's stealing and idle threads (`docs/memory.md`, Table 3; `docs/spe
 "Left for later"). A query runs at 16 threads.
 
 *Across processes.* The chunks of a cut are independent once the statement is fixed
-(Part 6). The phase therefore runs as one process of 32 threads per chunk, packed on as
+(Part 9). The phase therefore runs as one process of 32 threads per chunk, packed on as
 few nodes as their memory allows, each node preparing the statement on its local disk
 first (`--prepare`). `docs/bench.md` packs 6 block chunks of TACO per node at
 `N = 4096` (two nodes) and 2 per node at `N = 8192` (six nodes). The latency of a phase is
@@ -94,13 +94,13 @@ nodes times the latency.
 *No GPU.* An offload of the sumchecks and lookups to an H100 through the kernels of
 FlashProve was slower than the CPU nodes and was dropped (`docs/gpu.md`).
 
-## 8.4 The measured costs
+## 11.4 The measured costs
 
-Table 8.1 is `docs/bench.md`, Table 1: the headline numbers on PhishingWebsites, seed 0,
+Table 11.1 is `docs/bench.md`, Table 1: the headline numbers on PhishingWebsites, seed 0,
 TACO with one shard at `r = 1%`, every one-time phase cut by blocks and accepted by
 `verify-offline`, every query proven and verified at 16 threads.
 
-**Table 8.1: headline numbers at `aca4a28` (`docs/bench.md`, Table 1).**
+**Table 11.1: headline numbers at `aca4a28` (`docs/bench.md`, Table 1).**
 
 | Model | N | One-time latency | Nodes | Node-minutes | Proofs (binary) | One-time verifier | Query prover | Query proof | Query verifier |
 |---|---|---|---|---|---|---|---|---|---|
@@ -115,9 +115,9 @@ per factor of 4 in pairs, and its node time by 5.7 and 8.3 times. The node time 
 `N = 8192` is that of its memory. A TabPFN v2 query is 1.9 times TACO's at `N = 8192`,
 since its cache is the whole training set.
 
-Table 8.2 gives the cost of one block chunk, the unit of the one-time phase.
+Table 11.2 gives the cost of one block chunk, the unit of the one-time phase.
 
-**Table 8.2: one block chunk (`docs/bench.md`, Tables 2 and 5).**
+**Table 11.2: one block chunk (`docs/bench.md`, Tables 2 and 5).**
 
 | Model | N | Prover | Peak | Proof |
 |---|---|---|---|---|
