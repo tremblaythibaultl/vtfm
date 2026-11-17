@@ -14,19 +14,12 @@ which carry their raw rows (`export_zktfm.py --config zktfm-v2 --prep int --out
 exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
 
     cargo test                               # unit tests and the small case against its trace
-    cargo test --release -- --ignored        # the six evaluation runs against their traces
-    cargo run --release -- check-export      # loads and checks every exported run
-    cargo run --release -- check-model       # runs the integer model on every run, checks
+    cargo test --release -- --ignored        # the evaluation runs of v2 against their traces
+    cargo run --release -- check-export      # loads and checks every run of the v2 exports
+    cargo run --release -- check-model       # runs the integer model on every v2 run, checks
                                              # it against the traces and prints the widths
     cargo run --release -- check-model --run small_segment_N40 --widths widths.csv
-    cargo run --release -- check-model --dir ../quantization_experiments/exports/v2   # the same on v2
-    cargo run --release -- bench             # the sumcheck drivers at 2^20, 2^23, 2^26 terms
-    cargo run --release -- bench --sizes 20,23 --only zerocheck,matmul --csv bench.csv
-    cargo run --release -- bench --only logup-range,logup-pair,logup-small,logup-table
-    cargo run --release -- bench --only logup-per-table,logup-per-chunk,logup-per-site
     cargo test --release --test logup -- --ignored   # lookups of 2^26 values, about 9 GB
-    cargo run --release -- prove-toy         # the toy block of M4 on 2^12 tokens, proven and verified
-    cargo run --release -- prove-toy --policy reduced --limb-bits 16 --csv cost.csv
     cargo test --release --test gkr -- --ignored     # the toy of 2^12 tokens and every mutation
     cargo run --release -- commit-params --out com_w.json   # com_W of the v2 exports and its digest
     cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --row 0 --csv query.csv   # limbs of 18 bits by default
@@ -40,20 +33,16 @@ exports/v2p`), are looked for in `$ZKTFM_EXPORT_DIR_V2P`, by default `v2p`.
     cargo test --release --test offline -- --ignored # three cuts, N = 128, every mutation, binding
     cargo run --release -- prove-online --run cmc_s0_N128 --pcs trivial   # the trivial commitment
     cargo run --release -- prove-online --run PhishingWebsites_s0_N1024 --cache-openings 1,16
-    cargo test --release --lib pcs::whir -- --ignored   # WHIR's cost against its tables
     cargo run --release -- prove-online --run cmc_s0_N128 --batch 4   # four rows in one proof
     bash scripts/m8/submit.sh                # the M8 jobs on Rorqual, outputs in m8/
     cargo run --release -- prove-online --run cmc_s0_N128 --raw   # from the raw row (v2p exports, M9)
     cargo run --release -- prove-prep --run PhishingWebsites_s0_N1024   # the preprocessing proof (M9)
     bash scripts/m9/laptop.sh                # the measurements of docs/m9.md, in results/m9/raw
     bash scripts/m9/fidelity.sh              # the fidelity run of M9 on Rorqual
-    cargo test --release --test ensemble -- --ignored # three members of cmc at N = 128
     RAYON_NUM_THREADS=1 cargo run --release --example fingerprint   # digests of default proofs, to compare two versions
     python3 scripts/m8/summarise.py          # the tables of docs/m8.md from results/m8
     (cd ../quantization_experiments && PYTHONPATH=. .venv/bin/python ../zktfm/scripts/m8/fit.py)
     sbatch --array=0-24 scripts/prove_offline_rorqual.sbatch   # phase A at N = 1024 on Rorqual
-    sbatch scripts/bench_rorqual.sbatch      # the same bench on one cluster node
-    cargo bench                              # Goldilocks throughput
 
 The integer model (milestone M1, `docs/model.md`) is `model::ops` and `model::forward`:
 phase A, phase B and the one-shot pass on `i64` with checked arithmetic, traced under

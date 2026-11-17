@@ -140,11 +140,10 @@ bits by one lookup of `v · 2^(20 − w)` into `[0, 2^20)`. This proves only tha
 `v · 2^(20−w) mod p ∈ [0, 2^20)`, which `v = 2^(−(20−w)) mod p`, a field element of 64
 bits, satisfies. `docs/logup.md` gives the attack: a 21-bit remainder
 `r = l_0 + 2^20 l_1` with `l_1 = (2^20 − 1) · 2^(−19) mod p` passes the scaled lookup
-and the recomposition, and breaks the uniqueness of the quotient. As such, the
-default is `Narrow::OwnTable`, one lookup into the table of the limb's own width,
-whose table side costs `2^w` rows per proof (`src/logup/range.rs:39`). The scaled form
-survives as `Narrow::Scaled` for a single unsigned limb whose integrality another
-relation proves, and is not used by the model's graphs.
+and the recomposition, and breaks the uniqueness of the quotient. As such, every limb
+is looked up in the table of its own width, whose table side costs `2^w` rows per proof
+(`RangeCheck::table_name`, `src/logup/range.rs`). The scaled form was removed from the
+code, since no graph used it.
 
 *Small tables and scaled indices.* `[0, E)` with `E = 192` checks the remainders of the
 LayerNorm mean and variance in one lookup each (`src/tabpfn/setup.rs:123`). The powers

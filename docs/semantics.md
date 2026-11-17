@@ -1,5 +1,8 @@
 # The v1 semantics, its fidelity and the export format (M0)
 
+*The crate implements v2 alone since the v1 semantics were removed after `64e8ea0`;
+this note keeps v1 as the base which the addendum's v2 modifies.*
+
 This note fixes the integer function which the zktfm prover proves, gives its
 agreement with float on the 216 evaluation runs of the quantization study, and
 defines the files through which the Python simulation hands its parameters and

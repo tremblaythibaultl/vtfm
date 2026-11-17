@@ -135,12 +135,12 @@ accepts `r = 3 · 2²⁰ − 3`, `l_0 = 2²⁰ − 1` and `l_1 = (2²⁰ − 1) 
 both the lookup and the recomposition verify, which breaks the uniqueness of the
 quotient. We therefore made the default `Narrow::OwnTable`, one lookup into the table
 `[0, 2^w)` of the limb's own width, which is one lookup as well and whose table side
-costs `2^w` rows per proof. `Narrow::Scaled` is kept for one unsigned limb, on the
-sites where the bound holds, and `RangeCheck` panics on a scaled check of several
-limbs or of a signed value. The test `exponential_remainder` shows both modes:
-`ρ = 2^(−13) mod p` passes the scaled lookup into the range table and is rejected by
-the table of 7 bits, and `remainder_in_limbs` rejects the top limb above in its own
-table.
+costs `2^w` rows per proof. `Narrow::Scaled` was kept at first for one unsigned limb,
+on the sites where the bound holds; no graph used it, and it was removed after
+`64e8ea0`, so that every limb is now looked up in the table of its own width. The test
+`exponential_remainder` shows that `ρ = 2^(−13) mod p`, which the scaled lookup into
+the range table would accept, is rejected by the table of 7 bits, and
+`remainder_in_limbs` rejects the top limb above in its own table.
 
 ## Grouping
 
@@ -316,8 +316,8 @@ axis `row` of the padded table and are committed; the value columns of the table
 committed with the parameters in the layout of this note, i.e. padded by repeating the
 last row, and the index column is never committed. The recomposition of the limbs is
 a zero-check of the caller. The narrow limbs are checked in a table of their own width
-by default, and M4 and M5 choose `Narrow::Scaled` only on sites where another relation
-bounds the value, as for the 7-bit remainder of the exponential; the plan's Section
+(the scaled lookup, which M4 and M5 could choose on sites where another relation
+bounds the value, was removed after `64e8ea0` since none did); the plan's Section
 3.2 is amended accordingly, and its LayerNorm relation now range-checks the variance
 and checks the remainder ρ of the mantissa directly. The trees keep their leaves in the extension
 field, the masks of the sites included; a first layer with a constant or base-field

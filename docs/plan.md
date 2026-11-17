@@ -13,6 +13,12 @@ is an estimate and is marked as such.
 `results/m11` were removed from `main` after `aca4a28`, with the code they describe;
 they remain at the tag `m11-final`.
 
+*Removed code.* After `64e8ea0`: the v1 semantics (the crate loads and proves v2 alone),
+the ensembles of M10a, the scaled range lookup (`Narrow::Scaled`), the subcommands
+`bench` and `prove-toy` with `benches/` and `scripts/bench_rorqual.sbatch`, and the
+tests which only measured the costs of WHIR. The rows of this plan which name them
+describe the code up to that commit.
+
 ## 0. Status, repositories and working rules
 
 This section is for an agent which starts a milestone with nothing but this plan and
@@ -64,10 +70,9 @@ Section 6, a git repository, with its notes in `docs/` and its cluster script in
 | Prove the preprocessing, then queries from the raw row | `cargo run --release -- prove-prep --run PhishingWebsites_s0_N1024` and `cargo run --release -- prove-online --run cmc_s0_N128 --raw`, on the exports of `ZKTFM_EXPORT_DIR_V2P`, by default `v2p` |
 | Cost a configuration under an arithmetisation | `qtab.cost.phase_a_builder(config, N, G, widths=w, arith="deferred-64")`, as `scripts/field_choice.py` does |
 | Rust unit tests and the small case, the inner loop | `cargo test`, about 2.5 minutes at M11, to be kept under 3 (see the test budget below) |
-| The six evaluation runs, v1 and v2, and the large tests of every module | `cargo test --release -- --ignored`, about 25 minutes at M11, run once per milestone before the commit |
+| The evaluation runs of v2 and the large tests of every module | `cargo test --release -- --ignored`, about 25 minutes at M11, run once per milestone before the commit |
 | The large tests of one module | `cargo test --release --test <module> -- --ignored` |
-| Every exported run against its trace, with the widths | `cargo run --release -- check-model [--dir ../quantization_experiments/exports/v2] [--widths widths.csv]` |
-| Sumcheck benchmarks | `cargo run --release -- bench [--sizes 20,23,26] [--only zerocheck,matmul] [--csv bench.csv]`; `sbatch scripts/bench_rorqual.sbatch` on a node |
+| Every exported run against its trace, with the widths | `cargo run --release -- check-model [--dir <exports>] [--widths widths.csv]`, the v2 exports by default |
 | Lint | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 | The fingerprint of the proofs | `cargo run --release --example fingerprint` with `RAYON_NUM_THREADS=1` hashes the default proofs |
 

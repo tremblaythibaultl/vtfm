@@ -13,8 +13,9 @@ for the prover and the verifier, `src/gkr/cost.rs` for the cost sheet and
 `src/gkr/toy.rs` for the toy. The element-wise product of two tensors is a new driver
 of `sumcheck`, `src/sumcheck/hadamard.rs`, and `poly` gained the projection of a
 layout onto a sub-layout and the broadcast of a tensor. The tests are the unit tests
-of each file and `tests/gkr.rs`, and the tool is the subcommand `prove-toy` of
-`src/main.rs`. Every number below comes from `cargo test`, from
+of each file and `tests/gkr.rs`, and the tool was the subcommand `prove-toy` of
+`src/main.rs`, removed after `64e8ea0` (the toy itself remains, as the test bed of
+`tests/gkr.rs`). Every number below comes from `cargo test`, from
 `cargo test --release --test gkr -- --ignored` and from
 `cargo run --release -- prove-toy` under `/usr/bin/time -l`, run on the development
 machine, an Apple M3 with 8 cores and 16 GB, with 8 rayon threads. We did not run on a

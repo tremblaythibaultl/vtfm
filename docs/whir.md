@@ -9,8 +9,11 @@ group rather than once per tensor. The code is `src/pcs.rs` for the trait,
 `src/pcs/size.rs` for the size of a proof object. The graph prover binds and opens
 groups (`src/gkr/proof.rs`), and `tabpfn` commits `com_W`, `com_KV`, `com_X` and the
 boundaries as groups (`src/tabpfn/setup.rs`, `src/tabpfn/offline.rs`). The subcommands
-`prove-toy`, `commit-params`, `prove-online` and `prove-offline` take `--pcs whir` (the
-default) or `--pcs trivial`. Every number below comes from `cargo test`, from the
+`commit-params`, `prove-online` and `prove-offline` take `--pcs whir` (the default)
+or `--pcs trivial`, and so did `prove-toy`. The tests which only measured costs
+(`security_cost`, `rate_step_cost`, `tables_cost`, `trees_cost`) and
+`m8_full_cuts_under_whir` were removed after `64e8ea0`, where they remain; the numbers
+below stand as measured. Every number below comes from `cargo test`, from the
 ignored tests of `pcs`, `gkr`, `tabpfn` and `offline`, and from `cargo run --release`
 of the subcommands under `/usr/bin/time -l`, one run each. They were run on the
 development machine, an Apple M3 with 8 cores and 16 GB, with 8 rayon threads,

@@ -42,8 +42,8 @@ Its parts are as follows:
    `Linear 768 → 10`, and the softmax at temperature 0.9 gives the probabilities.
 
 Ensembling, shuffling and the outlier and quantile transforms of the library are off
-(`qtab/float_model.py:19-48`); `src/tabpfn/ensemble.rs` proves an ensemble of
-permutations as several caches and queries (M10a), which the benchmarks do not use.
+(`qtab/float_model.py:19-48`). The ensembles of permuted members of M10a were removed
+from the code; they remain at the tag `m11-final`.
 
 *The two phases.* Since the item attention of a test row reads the keys and values of
 the training rows only, and those never depend on a test row, inference splits into
@@ -130,9 +130,10 @@ the residual (Section 3.2), which TabPFN v2 does not need at 12 fractional bits.
 ## 2.3 The deferred semantics v2
 
 The integer function the prover proves is `zktfm-v2` (`qtab/qconfig.py:366-376`,
-`docs/semantics.md`, addendum; `docs/plan.md`, Section 3.8). It is `zktfm-v1` with two
-rescales deferred, each chosen to remove work from the `N²` attention pairs, which
-dominate the one-time phase:
+`docs/semantics.md`, addendum; `docs/plan.md`, Section 3.8). It is the first semantics,
+`zktfm-v1`, with two rescales deferred, each chosen to remove work from the `N²` attention pairs, which
+dominate the one-time phase. The crate implements v2 alone: `Params::load` refuses v1
+and any file without the deferred division (`src/model/export.rs`).
 
 1. *The softmax division is deferred to the attention output.* The softmax returns the
    unnormalised exponentials `e_i` of 16 bits, and each output is

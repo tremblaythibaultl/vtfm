@@ -68,7 +68,7 @@ The hash of the Merkle trees of WHIR and of the transcript was Keccak-256 until 
 (`src/hash.rs`). `WhirParams::describe` names the hash, so that the label of `com_W`,
 of `com_X` and `com_KV` through it, and every statement bind it. Every prover and
 verifier seeds its transcript from the commitment (`Pcs::transcript`): the chunks, the
-preprocessing, the views and widths proofs of `com_W`, the queries and ensembles, the
+preprocessing, the views and widths proofs of `com_W`, the queries and the ensembles (since removed), the
 plan walk of a masked proof, and the transcripts WHIR commits on. The hiding WHIR
 builds its trees from the same parameters.
 

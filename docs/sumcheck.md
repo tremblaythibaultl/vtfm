@@ -11,7 +11,8 @@ tests and a naive-evaluation check of the claims it returns. The code is
 `src/sumcheck/transcript.rs`, `src/sumcheck/engine.rs` and `src/sumcheck/rounds.rs`
 for the transcript and the round provers, and one file per driver under
 `src/sumcheck/`. The tests are the unit tests of each file and `tests/sumcheck.rs`,
-and the tool is the subcommand `bench` of `src/main.rs`. Every number below comes
+and the tool was the subcommand `bench` of `src/main.rs`, removed after `64e8ea0` with
+`benches/` and `scripts/bench_rorqual.sbatch`, where they remain. Every number below comes
 from `cargo test`, from `cargo test --release --test sumcheck -- --ignored` and from
 `cargo run --release -- bench --sizes n --only d` under `/usr/bin/time -l`, run on
 the development machine, an Apple M3 with 8 cores and 16 GB, with 8 rayon threads,

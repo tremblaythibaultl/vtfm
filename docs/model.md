@@ -203,7 +203,9 @@ nothing changes in `forward`. Four things change in `ops`.
    fractional bits, as `QuantOps._attend_deferred` does; with 12 and 12 the shift
    is 0 and the output lands directly in the attention-output format.
 
-The loader accepts `zktfm-v1` and `zktfm-v2` and refuses any other name. The new
+The loader accepted `zktfm-v1` and `zktfm-v2` at this milestone; since the v1
+semantics were removed (after `64e8ea0`), it accepts `zktfm-v2` alone and refuses a
+file without the deferred division and the format of the queries and keys. The new
 metadata fields (`formats.qk_frac_bits`, `formats.deferred_division`,
 `tables.*.shift`, `layers.*.out_frac_bits`) default to the v1 values when absent, so
 the v1 files load as before; it checks that the query and key layers are in the

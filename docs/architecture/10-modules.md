@@ -11,13 +11,13 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
 ## `model`: the integer model
 
 - `src/model.rs` (33): the module, its error type and re-exports.
-- `src/model/export.rs` (753): the reader of `params.safetensors` and
+- `src/model/export.rs` (754): the reader of `params.safetensors` and
   `run_*.safetensors` (`Params`, `Run`), with the metadata of formats, layers, clamps
   and tables; the export directories (`export_dir_v2`, `export_dir_v2p`,
   `export_dir_taco`).
 - `src/model/tensor.rs` (253): `IntTensor`, row-major `i64` tensors, with slices,
   selections, concatenations and the head split.
-- `src/model/ops.rs` (1,127): the integer primitives of v1 and v2 under the site keys
+- `src/model/ops.rs` (1,091): the integer primitives of v1 and v2 under the site keys
   of the Python (`linear`, `add`, `scores`, `softmax`, `attend`, `gelu`, `layernorm`),
   with checked arithmetic, the calibrated clamps and the per-site statistics;
   `layernorm_stats` gives the LayerNorm witnesses.
@@ -28,7 +28,7 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
   tensor on the spot.
 - `src/model/check.rs` (167): the checks of a run against its export, shared by the
   tests and `check-model`.
-- `src/model/taco_export.rs` (583): the TACO files, `params_g`, `params_f` and the run
+- `src/model/taco_export.rs` (581): the TACO files, `params_g`, `params_f` and the run
   with its shards; `keep_count` gives `K`.
 - `src/model/taco.rs` (324): integer TACO: `compressor_phase_a`, `compressor_rows`,
   `mlp`, `phase_a_from_stream`, `taco_forward`.
@@ -44,7 +44,7 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
   evaluation, broadcast.
 - `src/poly/eq.rs` (196): equality polynomials and the fold of a table over a range of
   its variables, the kernel of every restriction.
-- `src/poly/values.rs` (575): `Values`, the narrow values of a node (1, 2 or 4 bytes or
+- `src/poly/values.rs` (547): `Values`, the narrow values of a node (1, 2 or 4 bytes or
   field elements), and the `Evals` trait which widens an entry where it is read.
 
 ## `sumcheck`: the drivers
@@ -55,28 +55,28 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
   BLAKE2s-256 hash chain (`ProofTranscript`), with deterministic grinding.
 - `src/sumcheck/grind.rs` (204): `grind_smallest`, the smallest valid grinding
   witness, a function of the transcript alone.
-- `src/sumcheck/engine.rs` (165): the quadratic engine of `p3-sumcheck` behind two
+- `src/sumcheck/engine.rs` (160): the quadratic engine of `p3-sumcheck` behind two
   calls, run from the true sum of its tables.
-- `src/sumcheck/rounds.rs` (470): the degree-3 round provers, the triple product
+- `src/sumcheck/rounds.rs` (462): the degree-3 round provers, the triple product
   `eq · a · b` and the fraction layer, and the folds.
-- `src/sumcheck/matmul.rs` (653): Thaler's matrix product batched over instances, with
+- `src/sumcheck/matmul.rs` (639): Thaler's matrix product batched over instances, with
   operands naming their instance, free and contraction axes.
-- `src/sumcheck/zerocheck.rs` (257): the zero-check of a linear relation.
+- `src/sumcheck/zerocheck.rs` (253): the zero-check of a linear relation.
 - `src/sumcheck/hadamard.rs` (250): the element-wise product with a broadcast factor.
 - `src/sumcheck/tree.rs` (491): the sum over an axis at the half point and the
   vanishing product tree.
-- `src/sumcheck/fraction.rs` (550): the fraction layer and trees of LogUp-GKR, held or
+- `src/sumcheck/fraction.rs` (546): the fraction layer and trees of LogUp-GKR, held or
   built above their leaves (`Leaves`, `prove_lean`).
 - `src/sumcheck/batch.rs` (307): several claims on one tensor reduced to one.
 
 ## `logup`: lookups
 
 - `src/logup.rs` (47): the module and its error type.
-- `src/logup/table.rs` (316): tables with an index column in closed form and value
+- `src/logup/table.rs` (312): tables with an index column in closed form and value
   columns, padded by repeating the last row; range, signed range and interval tables.
-- `src/logup/range.rs` (255): `RangeCheck`, limbs, narrow top limbs in tables of their
+- `src/logup/range.rs` (197): `RangeCheck`, limbs, narrow top limbs in tables of their
   own width, signed checks and the recomposition terms.
-- `src/logup/instance.rs` (1,265): one LogUp instance: tuple compression, stacks of
+- `src/logup/instance.rs` (1,261): one LogUp instance: tuple compression, stacks of
   sites, the fraction trees one at a time, grinding before `α`, multiplicities, prover
   and verifier.
 - `src/logup/group.rs` (224): the grouping of sites into instances (per table, site or
@@ -88,7 +88,7 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
   `open_batch` and `verify_batch`.
 - `src/pcs/trivial.rs` (244): the trivial commitment, a BLAKE2s Merkle root per member
   opened by its values.
-- `src/pcs/whir.rs` (2,978): the WHIR adapter: `WhirParams`, boxes of the real
+- `src/pcs/whir.rs` (2,676): the WHIR adapter: `WhirParams`, boxes of the real
   positions, stacks, the batch of a stack's claims, lean commitments and recommitment,
   the joint opening of every commitment of a proof (`open_groups`, `verify_groups`),
   and the security computation (`security`, `class_vars`).
@@ -102,7 +102,7 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
 ## `gkr`: the graph prover
 
 - `src/gkr.rs` (52): the module and its error type.
-- `src/gkr/graph.rs` (1,122): nodes, edges, constraints, sites, the commit policy and
+- `src/gkr/graph.rs` (1,112): nodes, edges, constraints, sites, the commit policy and
   the wide exponential, the `Builder` with `rescale`, `range_check`, `lookup`,
   `committed_table`, `finish`.
 - `src/gkr/witness.rs` (516): the evaluation of the derived nodes (`evaluate`), and the
@@ -114,11 +114,11 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
 - `src/gkr/cost.rs` (141): the cost sheet per category, site and node type, in the
   columns of `qtab.cost`.
 - `src/gkr/toy.rs` (968): the toy block of M4, one block of v2 in miniature, which the
-  tests and `prove-toy` use.
+  tests of `gkr` use.
 
 ## `tabpfn`: the model mapped to the graph prover
 
-- `src/tabpfn.rs` (768): the query statement (`Query`, `public_inputs`, `Settings`,
+- `src/tabpfn.rs` (767): the query statement (`Query`, `public_inputs`, `Settings`,
   `Trusted`), `prove_rows`, `prove_raw_rows`, `verify_rows`, `verify_raw_rows`.
 - `src/tabpfn/setup.rs` (961): `com_W` with its whole and parts, its metadata and
   digest, `ComW` and the views proof; `com_KV`; the tables (`exp`, `expw<b>`, `gelu`,
@@ -138,15 +138,13 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
   boundaries, and the witness of a chunk.
 - `src/tabpfn/offline.rs` (934): the one-time phase of TabPFN v2: `com_X`, the statement
   digest, the prepared statement, `prove_chunk`, `Statement`, `verify`.
-- `src/tabpfn/prep.rs` (1,819): the fixed-point preprocessing: the schema, the raw
+- `src/tabpfn/prep.rs` (1,645): the fixed-point preprocessing: the schema, the raw
   rows, the statistics, `com_R` and `com_S`, the preprocessing graph and proof, and the
   relations of a query from its raw row.
-- `src/tabpfn/taco.rs` (401): TACO's setup (`com_Wg`, `com_Wf`, the checkpoint digest,
+- `src/tabpfn/taco.rs` (451): TACO's setup (`com_Wg`, `com_Wf`, the checkpoint digest,
   `TrustedCheckpoint`) and its queries.
 - `src/tabpfn/taco_offline.rs` (1,564): TACO's one-time phase on one shard: sizes,
   chunks, statement digest, prover, prepared statement and verifier.
-- `src/tabpfn/ensemble.rs` (371): ensembles of permuted members (M10a), as several
-  caches and query proofs; not used by the benchmarks.
 
 ## The rest
 
@@ -155,16 +153,15 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
 - `src/profile.rs` (151): the stages and timings printed under `ZKTFM_PROFILE`, with the
   resident memory.
 - `src/lib.rs` (32): the crate root and its module list.
-- `src/main.rs` (2,614): the commands `check-export`, `check-model`, `bench`,
-  `prove-toy`, `commit-params`, `prove-online`, `prove-prep`, `prove-offline`,
-  `verify-offline`, each under `--pcs whir` (default) or `trivial`.
+- `src/main.rs` (2,127): the commands `check-export`, `check-model`, `commit-params`,
+  `prove-online`, `prove-prep`, `prove-offline` and `verify-offline`, the last five
+  under `--pcs whir` (default) or `trivial`.
 
 Outside `src/`, `tests/` holds the integration tests per module (`gkr.rs`, `logup.rs`,
 `model.rs`, `tabpfn.rs`, `offline.rs`, `prep.rs`, `taco.rs`, `taco_offline.rs`,
-`ensemble.rs`, `export.rs`, with a forging prover in `tests/common`), `examples/` the
+`export.rs`, with a forging prover in `tests/common`), `examples/` the
 fingerprint of the proofs (`fingerprint.rs`, `fingerprint.txt`), the hash benchmark
 (`hashes.rs`) and the memory count of a graph (`memory.rs`), and `scripts/` the SLURM
-jobs of each milestone. The module documentation of `src/lib.rs` still describes the
-crate as of M5: TabPFN v2 only, `gkr` proving "a toy block of the model" and `tabpfn`
-proving the online phase. It mentions neither the one-time phase, the preprocessing nor
-TACO; the module map above is that of the code.
+jobs of each milestone. The microbenchmarks of M3 (`zktfm bench`, `benches/`), the
+command `prove-toy`, the ensembles of M10a, the v1 semantics and the cost-only tests of
+WHIR were removed after `64e8ea0`.
