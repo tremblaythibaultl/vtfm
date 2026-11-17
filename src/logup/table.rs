@@ -51,10 +51,6 @@ impl TableShape {
         1 << self.num_variables()
     }
 
-    pub fn offset(&self) -> i64 {
-        self.offset
-    }
-
     /// Entries of a row: the index and the value columns.
     pub fn width(&self) -> usize {
         1 + self.columns.len()

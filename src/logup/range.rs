@@ -13,19 +13,11 @@
 //! the padded positions, where `v` and the limbs are 0.
 //!
 //! A limb of `w < limb_bits` bits, the top limb of a wider value or a narrow value,
-//! is looked up one of two ways. The default is one lookup into the table
-//! `[0, 2^w)` of its own width, whose table-side cost is `2^w` per proof. The
-//! alternative of the plan, one lookup of `v · 2^(limb_bits − w)` into the range
-//! table, proves only that `v · 2^(limb_bits − w) mod p` lies in `[0, 2^limb_bits)`,
-//! which `v = 2^(−(limb_bits − w)) mod p` satisfies. As such, the scaled lookup is
-//! sound only when another relation shows `v` to be an integer of magnitude below
-//! `p / 2^limb_bits`, e.g. the 7-bit remainder `ρ = d − 2⁷ h` of the v2
-//! exponential (plan, Section 5), where `d` is a difference of scores of at most 40
-//! bits and `h` is bounded by the exponential lookup or by the range check of
-//! `σ (h − 2¹⁶)`, so that `|ρ| < 2⁴²` and `ρ · 2¹³ ∈ [0, 2²⁰)` is the integer
-//! statement `0 ≤ ρ < 2⁷`. The top limb of a wider value is free advice, which no
-//! relation bounds, so a scaled check of several limbs, or of a signed value, is
-//! refused.
+//! is looked up in the table `[0, 2^w)` of its own width, whose table-side cost is
+//! `2^w` per proof. The alternative of the plan, one lookup of `v · 2^(limb_bits − w)`
+//! into the range table, proves only that `v · 2^(limb_bits − w) mod p` lies in
+//! `[0, 2^limb_bits)`, which `v = 2^(−(limb_bits − w)) mod p` satisfies; no proof used
+//! it, and it was removed (`docs/logup.md`).
 
 use p3_field::Field;
 
@@ -34,54 +26,33 @@ use super::{LogupError, Result};
 /// The default limb width of the range table (plan, Table 1c).
 pub const DEFAULT_LIMB_BITS: u32 = 20;
 
-/// How a limb narrower than the range table is looked up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Narrow {
-    /// One lookup into `[0, 2^w)`, the table of its own width.
-    #[default]
-    OwnTable,
-    /// One lookup of `v · 2^(limb_bits − w)` into `[0, 2^limb_bits)`, sound only
-    /// when `v` is otherwise known to be an integer of magnitude below
-    /// `p / 2^limb_bits`; a check of one unsigned limb only.
-    Scaled,
-}
-
-/// The limbs, tables and scales of the range check of `bits` bits.
+/// The limbs and tables of the range check of `bits` bits: each limb is looked up in
+/// the range table of its own width, `[0, 2^w)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RangeCheck {
     bits: u32,
     limb_bits: u32,
-    narrow: Narrow,
     signed: bool,
 }
 
 impl RangeCheck {
-    pub fn new(bits: u32, limb_bits: u32, narrow: Narrow) -> Self {
+    pub fn new(bits: u32, limb_bits: u32) -> Self {
         assert!((1..=62).contains(&bits), "a range of {bits} bits");
         assert!((1..=32).contains(&limb_bits), "limbs of {limb_bits} bits");
-        assert!(
-            narrow == Narrow::OwnTable || bits <= limb_bits,
-            "a scaled check of {bits} bits in limbs of {limb_bits}: its top limb is unbounded"
-        );
         Self {
             bits,
             limb_bits,
-            narrow,
             signed: false,
         }
     }
 
-    /// The check of `bits` bits with the default limbs and narrow limbs.
+    /// The check of `bits` bits with the default limbs.
     pub fn of(bits: u32) -> Self {
-        Self::new(bits, DEFAULT_LIMB_BITS, Narrow::default())
+        Self::new(bits, DEFAULT_LIMB_BITS)
     }
 
     /// The same check on signed values, `[−2^(bits − 1), 2^(bits − 1))`.
     pub fn signed(self) -> Self {
-        assert!(
-            self.narrow == Narrow::OwnTable,
-            "a scaled check of signed values"
-        );
         Self {
             signed: true,
             ..self
@@ -110,27 +81,14 @@ impl RangeCheck {
         }
     }
 
-    /// The bits of the range table limb `k` is looked up in.
-    pub fn table_bits(&self, k: usize) -> u32 {
-        match self.narrow {
-            Narrow::OwnTable => self.width(k),
-            Narrow::Scaled => self.limb_bits,
-        }
-    }
-
     /// The name of the table limb `k` is looked up in: `range<bits>`, or
     /// `srange<bits>` for a signed value of one limb (`Table::signed_range`).
     pub fn table_name(&self, k: usize) -> String {
         if self.signed && self.limbs() == 1 {
             format!("srange{}", self.bits)
         } else {
-            format!("range{}", self.table_bits(k))
+            format!("range{}", self.width(k))
         }
-    }
-
-    /// The public scale of limb `k` in its lookup.
-    pub fn scale<F: Field>(&self, k: usize) -> F {
-        F::from_u64(1 << (self.table_bits(k) - self.width(k)))
     }
 
     /// `2^(bits − 1)` for a signed check, 0 otherwise.
@@ -202,12 +160,9 @@ mod tests {
     #[test]
     fn limbs_and_scales() {
         let r = RangeCheck::of(7);
-        assert_eq!((r.limbs(), r.width(0), r.table_bits(0)), (1, 7, 7));
-        assert_eq!(r.scale::<F>(0), F::ONE);
-        let r = RangeCheck::new(7, 20, Narrow::Scaled);
         assert_eq!(
-            (r.table_bits(0), r.scale::<F>(0)),
-            (20, F::from_u64(1 << 13))
+            (r.limbs(), r.width(0), r.table_name(0).as_str()),
+            (1, 7, "range7")
         );
         let r = RangeCheck::of(46);
         assert_eq!(r.limbs(), 3);
@@ -238,18 +193,5 @@ mod tests {
         );
         let terms = s.recomposition::<F>("v", &["l0", "l1"], "mask");
         assert_eq!(terms[1], ("mask".to_string(), F::from_u64(1 << 29)));
-    }
-
-    /// A scaled check whose top limb is free advice, or of signed values, is refused.
-    #[test]
-    #[should_panic(expected = "top limb is unbounded")]
-    fn scaled_limbs_are_refused() {
-        RangeCheck::new(21, 20, Narrow::Scaled);
-    }
-
-    #[test]
-    #[should_panic(expected = "scaled check of signed values")]
-    fn scaled_signed_is_refused() {
-        RangeCheck::new(7, 20, Narrow::Scaled).signed();
     }
 }

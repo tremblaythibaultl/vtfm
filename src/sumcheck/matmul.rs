@@ -202,20 +202,6 @@ pub struct Restricted<EF> {
     pub r_m: Vec<EF>,
 }
 
-impl<EF: Field> Restricted<EF> {
-    /// `Σ_{i,k} eq(r_i, i) · a(i, k) · b(i, k)`, the value an honest claim has.
-    pub fn sum(&self) -> EF {
-        let eq = eq_table(&self.r_i);
-        let shift = super::log2(self.a.len()) - self.r_i.len();
-        self.a
-            .par_iter()
-            .zip(self.b.par_iter())
-            .enumerate()
-            .map(|(x, (&a, &b))| eq[x >> shift] * (a * b))
-            .sum()
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatmulProof<F, EF> {
     instance: GenericDegreeProof<F, EF>,

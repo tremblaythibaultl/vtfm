@@ -20,7 +20,6 @@ cp "$CARGO_TARGET_DIR/release/zktfm" "$REPO/bin/zktfm"
 stage small_segment_N40 cmc_s0_N128
 export RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK
 # Smoke tests, which must pass: a failure fails the job and cancels its dependents.
-"$BIN" prove-toy | tee "$OUT/smoke-toy.txt"
 "$BIN" prove-online --run cmc_s0_N128 | tee "$OUT/smoke-online.txt"
 "$BIN" prove-offline --run cmc_s0_N128 --chunk 3 | tee "$OUT/smoke-offline.txt"
 echo "build and smoke tests done"

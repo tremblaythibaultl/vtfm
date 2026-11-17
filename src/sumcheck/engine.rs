@@ -25,11 +25,6 @@ fn lanes<F: Field>() -> usize {
 }
 
 impl<F: Field, EF: ExtensionField<F>> Table<F, EF> {
-    /// Base-field evaluations lifted into the extension.
-    pub fn lift(evals: &[F]) -> Self {
-        Self::lift_with(evals.len(), |x| evals[x])
-    }
-
     /// `2^n` base-field evaluations given by index, lifted into the extension
     /// without the base-field table in between.
     pub fn lift_with(len: usize, f: impl Fn(usize) -> F + Sync) -> Self {

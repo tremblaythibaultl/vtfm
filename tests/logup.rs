@@ -11,7 +11,7 @@ use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use zktfm::logup::{
-    self, Grouping, InstanceClaims, LogupError, LogupShape, LookupShape, Narrow, RangeCheck, Table,
+    self, Grouping, InstanceClaims, LogupError, LogupShape, LookupShape, RangeCheck, Table,
 };
 use zktfm::model::Params;
 use zktfm::model::export::export_dir_v2;
@@ -38,7 +38,7 @@ fn limb_lookups(
                 &site(k),
                 &check.table_name(k),
                 layout,
-                &[(limbs[k], check.scale(k))],
+                &[(limbs[k], F::ONE)],
             )
         })
         .collect()
@@ -234,23 +234,22 @@ fn signed_values() {
     }
 }
 
-/// The 7-bit remainder of the v2 exponential, one lookup of `ρ · 2^13` into the
-/// range table of 2^20 on the 6 × 10 pairs of an attention map, and its
-/// rejections: ρ = 128 is outside, and ρ = 2^(−13) mod p, which the scaled lookup
-/// accepts since `ρ · 2^13 = 1`, is rejected by the table of 7 bits. Both are
-/// proven by a forging prover and rejected by the verifier.
+/// The 7-bit remainder of the v2 exponential, looked up in the range table of 7 bits
+/// on the 6 × 10 pairs of an attention map, and its rejections: ρ = 128 is outside,
+/// and ρ = 2^(−13) mod p, which a lookup of `ρ · 2^13` into the table of 2^20 would
+/// accept since `ρ · 2^13 = 1`, is rejected by the table of 7 bits. Both are proven by
+/// a forging prover and rejected by the verifier.
 #[test]
 fn exponential_remainder() {
     let mut rng = SmallRng::seed_from_u64(32);
     let layout = Layout::new(&[("query", 6), ("key", 10)]).unwrap();
-    let scaled = RangeCheck::new(7, 20, Narrow::Scaled);
-    assert_eq!(scaled.scale::<F>(0), F::from_u64(1 << 13));
     let rho: Vec<i64> = (0..60).map(|_| rng.random_range(0..128)).collect();
     let rho_t = tensor(&layout, &rho);
-    let range20 = Table::range(20);
-    let lookups = limb_lookups(&scaled, "item.softmax.rho", &layout, &["rho"]);
+    let own = RangeCheck::of(7);
+    let range7 = Table::range(7);
+    let lookups = limb_lookups(&own, "item.softmax.rho", &layout, &["rho"]);
     let (_, len, claims) = prove_and_check(
-        &[&range20],
+        &[&range7],
         &lookups,
         &[vec![&rho_t]],
         Grouping::PerTable,
@@ -265,7 +264,7 @@ fn exponential_remainder() {
     let over = tensor(&layout, &over);
     assert!(matches!(
         prove_and_check(
-            &[&range20],
+            &[&range7],
             &lookups,
             &[vec![&over]],
             Grouping::PerTable,
@@ -274,35 +273,12 @@ fn exponential_remainder() {
         Err(LogupError::Outside(_))
     ));
     assert!(matches!(
-        forge(&[&range20], &lookups, &[vec![&rho_t]], &[vec![&over]]),
+        forge(&[&range7], &lookups, &[vec![&rho_t]], &[vec![&over]]),
         Err(LogupError::Rejected(_))
     ));
 
     let mut inverse = rho_t.clone();
     inverse.evals_mut()[5] = F::from_u64(1 << 13).inverse();
-    assert!(
-        prove_and_check(
-            &[&range20],
-            &lookups,
-            &[vec![&inverse]],
-            Grouping::PerTable,
-            true
-        )
-        .is_ok()
-    );
-    let own = RangeCheck::of(7);
-    let range7 = Table::range(7);
-    let lookups = limb_lookups(&own, "item.softmax.rho", &layout, &["rho"]);
-    assert!(
-        prove_and_check(
-            &[&range7],
-            &lookups,
-            &[vec![&rho_t]],
-            Grouping::PerTable,
-            true
-        )
-        .is_ok()
-    );
     assert!(matches!(
         forge(&[&range7], &lookups, &[vec![&rho_t]], &[vec![&inverse]]),
         Err(LogupError::Rejected(_))

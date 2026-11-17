@@ -1240,26 +1240,6 @@ pub struct OneTimeProof<C, O> {
 pub type OneTimeProofOf<P> =
     OneTimeProof<<P as Pcs<F, EF>>::Commitment, <P as Pcs<F, EF>>::Opening>;
 
-impl<C, O> OneTimeProof<C, O> {
-    pub fn size<P: Pcs<F, EF, Commitment = C, Opening = O>>(&self, pcs: &P) -> gkr::ProofSize {
-        let mut out = prep::proof_size(pcs, &self.prep);
-        out.commitments += self
-            .bounds_g
-            .values()
-            .chain(self.bounds_f.values())
-            .chain([&self.com_kvg, &self.com_z, &self.com_kv])
-            .map(|c| pcs.commitment_bytes(c))
-            .sum::<usize>();
-        for (_, p) in &self.chunks {
-            let s = p.size(pcs);
-            out.messages += s.messages;
-            out.commitments += s.commitments;
-            out.openings += s.openings;
-        }
-        out
-    }
-}
-
 /// The proof of the whole one-time phase of one shard, every chunk in turn.
 #[allow(clippy::type_complexity)]
 pub fn prove<P: Pcs<F, EF>>(

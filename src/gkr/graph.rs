@@ -25,7 +25,7 @@ use p3_field::{Field, PrimeCharacteristicRing};
 
 use super::cost::{Cost, CostSheet};
 use super::{GkrError, Result};
-use crate::logup::{Grouping, LogupShape, LookupShape, Narrow, RangeCheck, Table};
+use crate::logup::{Grouping, LogupShape, LookupShape, RangeCheck, Table};
 use crate::poly::{F, Layout};
 use crate::sumcheck::matmul::{MatmulShape, Operand};
 
@@ -137,8 +137,6 @@ pub struct Node {
     /// The cost category of `qtab.cost` and the site the node belongs to.
     pub category: String,
     pub site: String,
-    /// The tensor class the commit policy reads.
-    pub class: String,
 }
 
 /// A relation the committed tensors must satisfy.
@@ -437,7 +435,7 @@ impl Builder {
         &self.nodes[id].layout
     }
 
-    fn push(&mut self, name: &str, layout: Layout, kind: Kind, class: &str) -> Result<Id> {
+    fn push(&mut self, name: &str, layout: Layout, kind: Kind) -> Result<Id> {
         if self.names.contains_key(name) {
             return Err(GkrError::Graph(format!("node {name} defined twice")));
         }
@@ -448,7 +446,6 @@ impl Builder {
             kind,
             category: self.category.clone(),
             site: self.site.clone(),
-            class: class.to_string(),
         });
         self.names.insert(name.to_string(), id);
         Ok(id)
@@ -460,15 +457,15 @@ impl Builder {
     }
 
     pub fn input(&mut self, name: &str, layout: &Layout) -> Result<Id> {
-        self.push(name, layout.clone(), Kind::Input, "input")
+        self.push(name, layout.clone(), Kind::Input)
     }
 
     pub fn param(&mut self, name: &str, layout: &Layout) -> Result<Id> {
-        self.push(name, layout.clone(), Kind::Param, "param")
+        self.push(name, layout.clone(), Kind::Param)
     }
 
     pub fn advice(&mut self, name: &str, layout: &Layout) -> Result<Id> {
-        self.push(name, layout.clone(), Kind::Advice, "advice")
+        self.push(name, layout.clone(), Kind::Advice)
     }
 
     /// The public mask of a layout, one node per layout.
@@ -477,7 +474,7 @@ impl Builder {
         if let Some(&id) = self.masks.get(&key) {
             return Ok(id);
         }
-        let id = self.push(&format!("mask[{key}]"), layout.clone(), Kind::Mask, "mask")?;
+        let id = self.push(&format!("mask[{key}]"), layout.clone(), Kind::Mask)?;
         self.masks.insert(key, id);
         Ok(id)
     }
@@ -485,12 +482,7 @@ impl Builder {
     /// A derived node of a class, committed when the policy cuts that class.
     pub fn derived(&mut self, name: &str, layout: &Layout, edge: Edge, class: &str) -> Result<Id> {
         let committed = self.policy.cut.contains(class);
-        self.push(
-            name,
-            layout.clone(),
-            Kind::Derived { edge, committed },
-            class,
-        )
+        self.push(name, layout.clone(), Kind::Derived { edge, committed })
     }
 
     /// A linear combination on `layout`; each term's tensor must be on a sub-layout
@@ -904,7 +896,7 @@ impl Builder {
     /// value must be zero off its real positions, as a committed one is: a term
     /// repeated over an axis carries the mask of that axis.
     pub fn range_check(&mut self, value: Id, bits: u32, signed: bool) -> Result<()> {
-        let mut check = RangeCheck::new(bits, self.limb_bits, Narrow::OwnTable);
+        let mut check = RangeCheck::new(bits, self.limb_bits);
         if signed {
             check = check.signed();
         }
@@ -918,7 +910,7 @@ impl Builder {
             },
         );
         for k in 0..check.limbs() {
-            let bits = check.table_bits(k);
+            let bits = check.width(k);
             self.table(if signed && check.limbs() == 1 {
                 Table::signed_range(bits)
             } else {
@@ -939,14 +931,13 @@ impl Builder {
                     check,
                     k,
                 },
-                "limb",
             )?;
             limbs.push(id);
             let table = check.table_name(k);
             self.site(
                 &format!("{name}:range.limb{k}"),
                 &table,
-                &[(id, check.scale(k))],
+                &[(id, F::ONE)],
                 true,
             )?;
         }
@@ -975,7 +966,7 @@ impl Builder {
         self.range_check(r, shift, false)?;
         let two_s = F::from_u64(1 << shift);
         let q = if self.policy.quotients {
-            let q = self.push(name, layout, Kind::Advice, "quotient")?;
+            let q = self.push(name, layout, Kind::Advice)?;
             self.zero_check(
                 &format!("{name}:rescale"),
                 &[(acc, F::ONE), (q, -two_s), (r, F::NEG_ONE)],
@@ -1021,7 +1012,6 @@ impl Builder {
                 &inst.multiplicity_name(),
                 rows,
                 Kind::Multiplicity { instance: i },
-                "multiplicity",
             )?;
         }
         let mut used = vec![false; self.nodes.len()];

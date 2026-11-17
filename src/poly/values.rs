@@ -70,15 +70,10 @@ impl<A: Field> Evals<A> for Tensor<A> {
 /// What a claim carries of the tensor it is on: its layout and its entries as field
 /// elements, for any `Evals` (an object, which `Evals` is not).
 pub trait Widen<A>: Sync + std::fmt::Debug {
-    fn layout_of(&self) -> &Layout;
     fn widened(&self) -> Vec<A>;
 }
 
 impl<A: Field, T: Evals<A> + std::fmt::Debug> Widen<A> for T {
-    fn layout_of(&self) -> &Layout {
-        self.layout()
-    }
-
     fn widened(&self) -> Vec<A> {
         self.to_vec()
     }
@@ -227,13 +222,6 @@ pub struct Values {
 }
 
 impl Values {
-    pub fn new(layout: Layout, entries: Entries) -> Result<Self> {
-        if entries.len() != layout.len() {
-            return Err(PolyError::Length(entries.len(), layout.len()));
-        }
-        Ok(Self { layout, entries })
-    }
-
     /// The field elements of a tensor as they are, 8 bytes per entry.
     pub fn wide(t: Tensor<F>) -> Self {
         let layout = t.layout().clone();
@@ -349,10 +337,6 @@ impl Values {
         &self.layout
     }
 
-    pub fn entries(&self) -> &Entries {
-        &self.entries
-    }
-
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -369,11 +353,6 @@ impl Values {
     /// The bytes of the entries.
     pub fn bytes(&self) -> usize {
         self.len() * self.width()
-    }
-
-    /// The same entries under another layout of the same size.
-    pub fn with_layout(self, layout: Layout) -> Result<Self> {
-        Self::new(layout, self.entries)
     }
 
     /// The entries `start..start + layout.len()` under `layout`, at their width.
@@ -395,13 +374,6 @@ impl Values {
     pub fn to_tensor(&self) -> Tensor<F> {
         let layout = self.layout.clone();
         Tensor::new(layout, self.to_vec()).expect("the entries fill the layout")
-    }
-
-    pub fn into_tensor(self) -> Tensor<F> {
-        match self.entries {
-            Entries::Wide(v) => Tensor::new(self.layout, v).expect("the entries fill the layout"),
-            _ => self.to_tensor(),
-        }
     }
 
     /// The real values as signed integers, as `Tensor::to_int`.

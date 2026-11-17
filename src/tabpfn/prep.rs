@@ -110,16 +110,11 @@ pub const NAN_CODE: i64 = -2;
 
 /// The public format of the raw rows of a training set: the exponent of each
 /// feature's grid, and the number of classes `K`, whose codes `0 .. K − 1` are the
-/// labels, every class present. A member of an ensemble (M10a) has the schema of its
-/// training set with an order of the groups and a relabelling of the classes: its raw
-/// rows are those of the training set with group `order[j]` at position `j`, and the
-/// label of class `c` is `relabel[c]`. Both are empty for the training set itself.
+/// labels, every class present.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schema {
     pub exponents: Vec<i64>,
     pub classes: usize,
-    pub order: Vec<usize>,
-    pub relabel: Vec<usize>,
 }
 
 impl Schema {
@@ -140,63 +135,9 @@ impl Schema {
         let schema = Self {
             exponents: p.meta.exponents.clone(),
             classes: run.dims.n_classes,
-            order: Vec::new(),
-            relabel: Vec::new(),
         };
         schema.check(params)?;
-        if p.meta.order.is_empty() && p.meta.relabel.is_empty() {
-            return Ok(schema);
-        }
-        schema.member(&p.meta.order, &p.meta.relabel)
-    }
-
-    /// The schema of a member of an ensemble of this training set: the groups in
-    /// `order`, the class `c` relabelled to `relabel[c]`.
-    pub fn member(&self, order: &[usize], relabel: &[usize]) -> Result<Self> {
-        if self.is_member() {
-            return Err(TabpfnError::Statement(
-                "a member of a member's schema".into(),
-            ));
-        }
-        let is_perm = |p: &[usize], n: usize| {
-            let mut seen = vec![false; n];
-            p.len() == n
-                && p.iter()
-                    .all(|&i| i < n && !std::mem::replace(&mut seen[i], true))
-        };
-        if !is_perm(order, self.groups()) || !is_perm(relabel, self.classes) {
-            return Err(TabpfnError::Statement(format!(
-                "a member of {} groups and {} classes for {} and {}",
-                order.len(),
-                relabel.len(),
-                self.groups(),
-                self.classes
-            )));
-        }
-        Ok(Self {
-            order: order.to_vec(),
-            relabel: relabel.to_vec(),
-            ..self.clone()
-        })
-    }
-
-    /// Whether this is the schema of a member of an ensemble.
-    pub fn is_member(&self) -> bool {
-        !self.order.is_empty() || !self.relabel.is_empty()
-    }
-
-    /// The training set's schema of a member's.
-    pub fn base(&self) -> Self {
-        Self {
-            order: Vec::new(),
-            relabel: Vec::new(),
-            ..self.clone()
-        }
-    }
-
-    /// The training set's group at position `j`.
-    fn source(&self, j: usize) -> usize {
-        self.order.get(j).copied().unwrap_or(j)
+        Ok(schema)
     }
 
     /// The classes are those of the head's logits, at least one.
@@ -218,12 +159,11 @@ impl Schema {
         self.features().div_ceil(SLOTS)
     }
 
-    /// `(G, 2)`: 1 at the slot of a feature, 0 at the padding slot, the groups in
-    /// the member's order.
+    /// `(G, 2)`: 1 at the slot of a feature, 0 at the padding slot.
     pub fn real(&self) -> IntTensor {
         let g = self.groups();
         let data = (0..g * SLOTS)
-            .map(|k| i64::from(self.source(k / SLOTS) * SLOTS + k % SLOTS < self.features()))
+            .map(|k| i64::from(k < self.features()))
             .collect();
         IntTensor::new(vec![g, SLOTS], data)
     }
@@ -242,21 +182,12 @@ impl Schema {
     }
 
     /// The bytes a digest binds: the number of classes, the number of features and
-    /// each exponent, and for a member its order and its relabelling.
+    /// each exponent.
     fn bytes(&self) -> Vec<u8> {
         let mut out = (self.classes as u64).to_le_bytes().to_vec();
         out.extend_from_slice(&(self.exponents.len() as u64).to_le_bytes());
         for e in &self.exponents {
             out.extend_from_slice(&e.to_le_bytes());
-        }
-        if self.is_member() {
-            out.extend_from_slice(b"member");
-            for list in [&self.order, &self.relabel] {
-                out.extend_from_slice(&(list.len() as u64).to_le_bytes());
-                for &i in list {
-                    out.extend_from_slice(&(i as u64).to_le_bytes());
-                }
-            }
         }
         out
     }
@@ -710,52 +641,22 @@ fn commit_with<P: Pcs<F, EF>>(
     Commitments::of(pcs, &label(what, schema, dims), tensors)
 }
 
-/// The raw training rows and labels of a run, by name: for a member of an ensemble,
-/// those of its training set, under `com_R`.
+/// The raw training rows and labels of a run, by name, under `com_R`.
 pub fn raw_tensors(run: &Run) -> Result<BTreeMap<String, Tensor<F>>> {
     let p = prep_of(run)?;
     let axes = ["row", "group", "slot"];
-    let (mut values, mut codes, mut labels) = (
-        p.train_values.clone(),
-        p.train_codes.clone(),
-        p.labels.clone(),
-    );
-    if !p.meta.order.is_empty() {
-        let (n, g, w) = (values.shape[0], values.shape[1], values.shape[2]);
-        for (src, dst) in [(&p.train_values, &mut values), (&p.train_codes, &mut codes)] {
-            for i in 0..n {
-                for (j, &b) in p.meta.order.iter().enumerate() {
-                    let (from, to) = ((i * g + j) * w, (i * g + b) * w);
-                    dst.data[to..to + w].copy_from_slice(&src.data[from..from + w]);
-                }
-            }
-        }
-    }
-    if !p.meta.relabel.is_empty() {
-        for y in labels.data.iter_mut() {
-            let c = p
-                .meta
-                .relabel
-                .iter()
-                .position(|&l| l as i64 == *y)
-                .ok_or_else(|| {
-                    TabpfnError::Statement(format!("the member label {y} relabels no class"))
-                })?;
-            *y = c as i64;
-        }
-    }
     Ok([
         (
             "raw.values".to_string(),
-            Tensor::<F>::from_int(&axes, &values)?,
+            Tensor::<F>::from_int(&axes, &p.train_values)?,
         ),
         (
             "raw.codes".to_string(),
-            Tensor::<F>::from_int(&axes, &codes)?,
+            Tensor::<F>::from_int(&axes, &p.train_codes)?,
         ),
         (
             "raw.labels".to_string(),
-            Tensor::<F>::from_int(&["row"], &labels)?,
+            Tensor::<F>::from_int(&["row"], &p.labels)?,
         ),
     ]
     .into())
@@ -1118,29 +1019,6 @@ pub fn prep_graph(
     let kappa = b.input("in.kappa", &cells)?;
     let class_codes = b.input("in.classes", &Layout::new(&[("class", k)])?)?;
     b.table(indicator_table()?)?;
-    // A member of an ensemble reads the training set's rows in its order of the
-    // groups, a public wiring of the rows under com_R.
-    let (values, codes) = if schema.order.is_empty() {
-        (values, codes)
-    } else {
-        b.scope("preprocessing", "prep.member");
-        let mut permute = |name: &str, x: Id| -> Result<Id> {
-            let terms = schema
-                .order
-                .iter()
-                .enumerate()
-                .map(|(j, &src)| {
-                    let t = b.select(&format!("{name}.g{j}"), x, &[("group", src)], "relabel")?;
-                    Ok(term_at(t, F::ONE, &[("group", j)]))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(b.linear(name, &rows, terms, vec![], "activation")?)
-        };
-        (
-            permute("prep.member.values", values)?,
-            permute("prep.member.codes", codes)?,
-        )
-    };
 
     b.scope("preprocessing", "prep.stats");
     // The padding slot is zero, whatever com_R holds there.
@@ -1302,15 +1180,6 @@ pub fn prep_graph(
     let coded = b.hadamard("prep.class.coded", onehot, class_codes, "activation")?;
     let code = b.sum("prep.class.code", coded, "class", "activation")?;
     b.zero_check("prep.class.label", &[(code, F::ONE), (labels, F::NEG_ONE)])?;
-    // A member's labels are the indices of the one-hot of its labels, whose
-    // relabelling back by `in.classes` is the training set's label above.
-    let labels = if schema.relabel.is_empty() {
-        labels
-    } else {
-        let member_codes = b.input("in.member_classes", &Layout::new(&[("class", k)])?)?;
-        let coded = b.hadamard("prep.member.coded", onehot, member_codes, "activation")?;
-        b.sum("prep.member.labels", coded, "class", "activation")?
-    };
     b.zero_check("prep.labels", &[(t0, F::ONE), (labels, -pow2(frac))])?;
     b.zero_check("prep.labels.indicator", &[(t1, F::ONE)])?;
     let count = b.sum("prep.class.count", onehot, "row", "activation")?;
@@ -1355,22 +1224,14 @@ pub fn prep_graph(
 fn prep_public(schema: &Schema) -> Result<BTreeMap<String, Tensor<F>>> {
     let axes = ["group", "slot"];
     let k = schema.classes;
-    let codes = |f: &dyn Fn(usize) -> usize| -> Result<Tensor<F>> {
-        Ok(Tensor::<F>::from_int(
-            &["class"],
-            &IntTensor::new(vec![k], (0..k).map(|c| f(c) as i64).collect()),
-        )?)
-    };
     let mut out: BTreeMap<String, Tensor<F>> = BTreeMap::new();
-    if schema.relabel.is_empty() {
-        out.insert("in.classes".to_string(), codes(&|c| c)?);
-    } else {
-        // The training set's class of each member label, against which the one-hot of
-        // the member's labels is checked, and the member's codes.
-        let inverse = |c: usize| schema.relabel.iter().position(|&l| l == c).unwrap_or(0);
-        out.insert("in.classes".to_string(), codes(&inverse)?);
-        out.insert("in.member_classes".to_string(), codes(&|c| c)?);
-    }
+    out.insert(
+        "in.classes".to_string(),
+        Tensor::<F>::from_int(
+            &["class"],
+            &IntTensor::new(vec![k], (0..k as i64).collect()),
+        )?,
+    );
     out.extend([
         (
             "in.real".to_string(),
@@ -1646,10 +1507,7 @@ pub fn prove_witness<P: Pcs<F, EF>>(
         .chain(com.com_x.known())
         .chain(com.com_s.known())
         .collect();
-    let public: Vec<&str> = ["in.real", "in.kappa", "in.classes", "in.member_classes"]
-        .into_iter()
-        .filter(|n| graph.id(n).is_some())
-        .collect();
+    let public: Vec<&str> = vec!["in.real", "in.kappa", "in.classes"];
     let (proof, sheet) = gkr::prove_with(graph, pcs, witness, &known, &public, &mut t)?;
     Ok((
         PrepProof {
@@ -1736,39 +1594,7 @@ pub fn verify<P: Pcs<F, EF>>(
     settings: &Settings,
     proof: &PrepProofOf<P>,
 ) -> Result<Accepted<P::Commitment>> {
-    verify_as(pcs, params, trusted, &trusted.schema, settings, proof)
-}
-
-/// Accept the preprocessing proof of a member of an ensemble of the trusted training
-/// set (M10a): the member's model inputs and statistics are those of the trusted raw
-/// rows under `com_R`, its groups in the order `order` and its classes relabelled by
-/// `relabel`. Returns `com_X` and `com_S` of the member, whose digest binds both.
-pub fn verify_member<P: Pcs<F, EF>>(
-    pcs: &P,
-    params: &Params,
-    trusted: &TrustedRaw<P::Commitment>,
-    (order, relabel): (&[usize], &[usize]),
-    settings: &Settings,
-    proof: &PrepProofOf<P>,
-) -> Result<Accepted<P::Commitment>> {
-    let schema = trusted.schema.member(order, relabel)?;
-    verify_as(pcs, params, trusted, &schema, settings, proof)
-}
-
-fn verify_as<P: Pcs<F, EF>>(
-    pcs: &P,
-    params: &Params,
-    trusted: &TrustedRaw<P::Commitment>,
-    schema: &Schema,
-    settings: &Settings,
-    proof: &PrepProofOf<P>,
-) -> Result<Accepted<P::Commitment>> {
-    let dims = trusted.dims;
-    if trusted.schema.is_member() || schema.base() != trusted.schema {
-        return Err(TabpfnError::Statement(
-            "a schema which is not of the trusted training set".into(),
-        ));
-    }
+    let (dims, schema) = (trusted.dims, &trusted.schema);
     if com_r_digest(&trusted.schema, dims, &trusted.com_r)? != trusted.com_r_digest {
         return Err(TabpfnError::Statement(
             "com_R, the sizes and the schema are not the trusted ones".into(),

@@ -36,10 +36,6 @@ impl<F: Field> ZeroCheckShape<F> {
     pub fn rounds(&self) -> usize {
         self.layout.num_variables()
     }
-
-    pub fn layout(&self) -> &Layout {
-        &self.layout
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

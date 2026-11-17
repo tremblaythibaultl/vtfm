@@ -16,7 +16,6 @@ mod arith;
 pub mod bounds;
 pub mod chunk;
 pub mod chunk_advice;
-pub mod ensemble;
 pub mod offline;
 pub mod prep;
 pub mod query;

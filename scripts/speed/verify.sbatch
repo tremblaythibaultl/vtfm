@@ -38,7 +38,6 @@ suite offline --test offline
 suite gkr --test gkr
 suite logup --test logup
 suite whir --lib pcs::whir
-suite ensemble --test ensemble
 
 echo "== fingerprint, $(date +%T)"
 "$CARGO_TARGET_DIR/release/examples/fingerprint" > "$OUT/fingerprint.txt" 2>&1

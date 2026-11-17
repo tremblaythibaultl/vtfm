@@ -156,10 +156,6 @@ impl<F: Field, EF: ExtensionField<F>> TripleProver<F, EF> {
         }
     }
 
-    pub fn num_variables(&self) -> usize {
-        self.n
-    }
-
     /// After the rounds over the variables of `eq`: its value at the challenges,
     /// and the two tables over the remaining variables.
     pub fn finish(self) -> (EF, Vec<EF>, Vec<EF>) {
@@ -249,10 +245,6 @@ impl<'a, EF: Field> FractionProver<'a, EF> {
             halves: Halves::Layer([p0, p1, q0, q1]),
             lambda,
         }
-    }
-
-    pub fn num_variables(&self) -> usize {
-        self.n
     }
 
     /// The layer of `leaves`, read through them until the first fold.

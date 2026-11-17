@@ -1155,8 +1155,7 @@ fn chunks_under_whir(params: &Params, run: &Run, cut: Cut, chunks: &[Chunk]) {
 /// Phase A under WHIR, within the test budget: the small case uncut and cut by
 /// blocks, each followed by a query against the `com_KV` it returns; the four kinds of
 /// chunk of the cut by columns, those of block 0 (its first part, a column, the
-/// target column and its last part); and block 3 of the run at N = 128. The whole
-/// cuts at these sizes are `m8_full_cuts_under_whir`.
+/// target column and its last part); and block 3 of the run at N = 128.
 #[test]
 #[ignore]
 fn cuts_under_whir() {
@@ -1245,21 +1244,4 @@ fn boundaries_open_together() {
             if e.to_string().contains(".c1: the claim is not the committed")),
         "{result:?}"
     );
-}
-
-/// The whole cut by columns of the small case and the whole cut by blocks at N = 128
-/// under WHIR, which belong to the scale measurements of M8: run with `ZKTFM_M8=1`.
-#[test]
-#[ignore = "M8: set ZKTFM_M8=1"]
-fn m8_full_cuts_under_whir() {
-    if std::env::var_os("ZKTFM_M8").is_none() {
-        eprintln!("skipping: ZKTFM_M8 is not set");
-        return;
-    }
-    if let Some((params, run)) = load(SMALL) {
-        whole_cut_under_whir(&params, &run, Cut::Column, true);
-    }
-    if let Some((params, run)) = load("cmc_s0_N128") {
-        whole_cut_under_whir(&params, &run, Cut::Block, false);
-    }
 }

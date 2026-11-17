@@ -109,7 +109,7 @@ impl TacoParams {
         let (sha256_g, sha256_f) = (file_g.sha256(), file_f.sha256());
         let g = Params::from_file(file_g, false)?;
         // The predictor is a TabPFN v2 parameter file: the loader of `Params::load`.
-        let f = Params::from_v1_or_v2_file(file_f)?;
+        let f = Params::from_v2_file(file_f)?;
         // Both parts of one checkpoint, which the digest of each `com_W` binds.
         let (Some(tg), Some(tf)) = (&g.taco, &f.taco) else {
             return Err(invalid("a TACO file without its part".into()));
@@ -316,8 +316,6 @@ impl TacoRun {
                     raw_bits: prep_meta.raw_bits,
                     sigma_bits: prep_meta.sigma_bits,
                     div_shift: prep_meta.div_shift,
-                    order: Vec::new(),
-                    relabel: Vec::new(),
                 },
                 test_values: train_values.slice(0, meta.n - k, meta.n),
                 test_codes: train_codes.slice(0, meta.n - k, meta.n),

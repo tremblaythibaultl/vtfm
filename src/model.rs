@@ -1,4 +1,4 @@
-//! Integer TabPFN v2: the v1 semantics, the parameter and witness files, phases A and B,
+//! Integer TabPFN v2: the v2 semantics, the parameter and witness files, phases A and B,
 //! the one-shot pass and the trace.
 //!
 //! `export` reads the files written by `quantization_experiments/scripts/export_zktfm.py`;

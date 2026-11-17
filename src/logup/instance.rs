@@ -170,10 +170,6 @@ impl<F: Field> InstanceShape<F> {
         &self.table
     }
 
-    pub fn lookups(&self) -> &[LookupShape<F>] {
-        &self.lookups
-    }
-
     /// The name of the multiplicity tensor, over one axis `row` of the padded table.
     pub fn multiplicity_name(&self) -> String {
         format!("{}/{MULT}", self.name)

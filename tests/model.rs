@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use zktfm::model::export::{default_export_dir, export_dir_v2, run_files};
+use zktfm::model::export::{export_dir_v2, run_files};
 use zktfm::model::{Params, Run, check_one_shot, check_rows, check_run};
 
 const SMALL_CASE: &str = "small_segment_N40";
@@ -19,10 +19,6 @@ fn exports_at(dir: PathBuf, env: &str) -> Option<PathBuf> {
     );
     eprintln!("no export at {}, skipping", dir.display());
     None
-}
-
-fn exports() -> Option<PathBuf> {
-    exports_at(default_export_dir(), "ZKTFM_EXPORT_DIR")
 }
 
 fn exports_v2() -> Option<PathBuf> {
@@ -57,12 +53,6 @@ fn check_small_case(dir: &Path, config_name: &str) {
 }
 
 #[test]
-fn small_case_is_bit_identical() {
-    let Some(dir) = exports() else { return };
-    check_small_case(&dir, "zktfm-v1");
-}
-
-#[test]
 fn small_case_v2_is_bit_identical() {
     let Some(dir) = exports_v2() else { return };
     check_small_case(&dir, "zktfm-v2");
@@ -85,13 +75,6 @@ fn check_evaluation_runs(dir: &Path, config_name: &str) {
         assert_eq!(check.clips(), 0, "{name}: the clamp changed a value");
         eprintln!("{name}: ok in {:.1?}", start.elapsed());
     }
-}
-
-#[test]
-#[ignore = "the evaluation runs take minutes; run with --release -- --ignored"]
-fn evaluation_runs_are_bit_identical() {
-    let Some(dir) = exports() else { return };
-    check_evaluation_runs(&dir, "zktfm-v1");
 }
 
 #[test]

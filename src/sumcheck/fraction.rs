@@ -153,10 +153,6 @@ impl FractionShape {
         }
     }
 
-    pub fn depth(&self) -> usize {
-        self.depth
-    }
-
     /// The names of the pair at layer `j`: the leaves' names at 0, `name@j` above.
     pub fn names(&self, j: usize) -> (String, String) {
         if j == 0 {

@@ -24,7 +24,7 @@ use crate::poly::PolyError;
 use crate::sumcheck::SumcheckError;
 pub use group::{Grouping, LogupProof, LogupShape, multiplicities, prove, verify};
 pub use instance::{InstanceClaims, InstanceShape, LookupShape};
-pub use range::{DEFAULT_LIMB_BITS, Narrow, RangeCheck};
+pub use range::{DEFAULT_LIMB_BITS, RangeCheck};
 pub use table::{Table, TableShape};
 
 #[derive(Debug, Error)]

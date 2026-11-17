@@ -195,8 +195,6 @@ pub fn check_inputs(params: &TacoParams, run: &TacoRun) -> Result<QueryStats> {
         let schema = Schema {
             exponents: shard.meta.exponents.clone(),
             classes,
-            order: Vec::new(),
-            relabel: Vec::new(),
         };
         schema.check(&params.f)?;
         check_rows(

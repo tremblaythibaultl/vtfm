@@ -12,12 +12,12 @@ use thiserror::Error;
 use super::tensor::IntTensor;
 
 const FORMAT: &str = "zktfm-export-1";
-/// The configurations this crate implements; `Params::load` refuses any other. v2 is
-/// v1 with the deferred arithmetisation of the plan, Section 3.8: the queries and
-/// keys at `qk_frac_bits` fractional bits, no score rescale, an exponential table
-/// indexed by the input shifted right by `tables.exp_body.shift`, and the softmax
-/// division deferred to the attention output.
-const CONFIG_NAMES: [&str; 2] = ["zktfm-v1", "zktfm-v2"];
+/// The configuration this crate implements; `Params::load` refuses any other. v2 has
+/// the deferred arithmetisation of the plan, Section 3.8: the queries and keys at
+/// `qk_frac_bits` fractional bits, no score rescale, an exponential table indexed by
+/// the input shifted right by `tables.exp_body.shift`, and the softmax division
+/// deferred to the attention output.
+const CONFIG_NAME: &str = "zktfm-v2";
 
 #[derive(Debug, Error)]
 pub enum ExportError {
@@ -35,7 +35,7 @@ pub enum ExportError {
     NotInt64(String),
     #[error("unexpected format {0}")]
     Format(String),
-    #[error("configuration {0} is not one of zktfm-v1, zktfm-v2")]
+    #[error("configuration {0} is not zktfm-v2")]
     Config(String),
     #[error("{0}")]
     Invalid(String),
@@ -145,12 +145,13 @@ pub struct Formats {
     pub score_shift: u32,
     pub attend_shift: u32,
     pub rounding: String,
-    /// v2: fractional bits of the queries and keys as they leave their linear layer.
-    /// Absent in the v1 files, where it is the stream's.
+    /// Fractional bits of the queries and keys as they leave their linear layer;
+    /// `Params::load` refuses a file without them.
     #[serde(default)]
     pub qk_frac_bits: Option<u32>,
-    /// v2: the attention output is `floor(Σ e·v / Σ e)` per output, from the
-    /// unnormalised exponentials, instead of a division per (query, key) pair.
+    /// The attention output is `floor(Σ e·v / Σ e)` per output, from the
+    /// unnormalised exponentials, instead of a division per (query, key) pair;
+    /// `Params::load` refuses a file without it.
     #[serde(default)]
     pub deferred_division: bool,
 }
@@ -191,7 +192,7 @@ struct LayerMeta {
     weight_bits: u32,
     clamp_bits: u32,
     bias: bool,
-    /// Fractional bits of the output; absent in the v1 files, where it is the stream's.
+    /// Fractional bits of the output; the stream's when absent.
     #[serde(default)]
     out_frac_bits: Option<u32>,
 }
@@ -212,7 +213,7 @@ pub struct Layer {
     pub out_frac_bits: u32,
 }
 
-/// The public parameters of the v1 or v2 semantics.
+/// The public parameters of the v2 semantics.
 #[derive(Clone, Debug)]
 pub struct Params {
     pub config_name: String,
@@ -263,13 +264,13 @@ struct TablesMeta {
 
 impl Params {
     pub fn load(path: &Path) -> Result<Self> {
-        Self::from_v1_or_v2_file(File::open(path)?)
+        Self::from_v2_file(File::open(path)?)
     }
 
     /// The loader of `Params::load` on a file already read.
-    pub(super) fn from_v1_or_v2_file(file: File) -> Result<Self> {
+    pub(super) fn from_v2_file(file: File) -> Result<Self> {
         let config_name = file.string("config_name")?;
-        if !CONFIG_NAMES.contains(&config_name) {
+        if config_name != CONFIG_NAME {
             return Err(ExportError::Config(config_name.to_string()));
         }
         Self::from_file(file, true)
@@ -281,7 +282,14 @@ impl Params {
     /// parameters fails on its zero row sum.
     pub(super) fn from_file(file: File, head_table: bool) -> Result<Self> {
         let formats: Formats = file.json("formats")?;
-        let qk_frac_bits = formats.qk_frac_bits.unwrap_or(formats.stream_frac_bits);
+        // The formats of v2 (the v1 semantics were removed): queries and keys of
+        // their own format and the deferred division.
+        let Some(qk_frac_bits) = formats.qk_frac_bits.filter(|_| formats.deferred_division) else {
+            return Err(ExportError::Invalid(
+                "formats without the deferred division and the format of the queries and keys"
+                    .into(),
+            ));
+        };
         let mut tensors = file.tensors()?;
         let clamp_bits: BTreeMap<String, u32> = file.json("clamp_bits")?;
         let layer_meta: BTreeMap<String, LayerMeta> = file.json("layers")?;
@@ -460,13 +468,6 @@ pub struct PrepMeta {
     pub raw_bits: u32,
     pub sigma_bits: u32,
     pub div_shift: u32,
-    /// For a member of an ensemble (M10a), the run's group at each position and the
-    /// label of each class of the run, whose raw rows these are the image of; empty
-    /// for a run of its own.
-    #[serde(default)]
-    pub order: Vec<usize>,
-    #[serde(default)]
-    pub relabel: Vec<usize>,
 }
 
 /// What a run exported under `--prep int` carries besides its model inputs: the raw
