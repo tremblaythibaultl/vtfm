@@ -14,6 +14,10 @@ from the code after commit `43091b9`, and hidden weights after commit `7637fce`:
 this note says of `--zk`, of the hiding commitment and of hidden weights describes the
 code up to those commits.
 
+*Removed files.* `m11.md`, `scripts/m10`, `scripts/m11`, `results/m10` and
+`results/m11` were removed from `main` after `aca4a28`, with the code they describe;
+they remain at the tag `m11-final`.
+
 ## What is proven
 
 The model is the integer TabPFN v2 of `semantics.md`, deferred semantics v2, which

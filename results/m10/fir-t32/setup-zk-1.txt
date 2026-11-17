@@ -1,3 +1,0 @@
-com_W of zktfm-v2 (bde30721bc) under whir-zk: 131 tensors, 14179088 padded entries, digest 8baabfb8413c673c02e1aa3d6e07ef9e390d7ae3d42d91bbb0422dd568159a19
-time: load 0.041 s, commit 1.324 s
-views proof, that the whole and the parts commit to the same tensors: prove 7.221 s, verify 0.345 s, 10629792 B

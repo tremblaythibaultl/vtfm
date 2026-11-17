@@ -9,6 +9,10 @@ which we cite by module. Section 0 gives the state of the work, the two reposito
 rules an agent follows; every number which is not taken from a note or a result file
 is an estimate and is marked as such.
 
+*Removed files.* `m11.md`, `scripts/m10`, `scripts/m11`, `results/m10` and
+`results/m11` were removed from `main` after `aca4a28`, with the code they describe;
+they remain at the tag `m11-final`.
+
 ## 0. Status, repositories and working rules
 
 This section is for an agent which starts a milestone with nothing but this plan and

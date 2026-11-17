@@ -325,7 +325,8 @@ implemented (Section 7).
 The streamlining of `streamline.md` is at its Phase 1, and its Phases 2 and 3 rewrite
 `tabpfn`, which items 3 to 6 extend. T0 touches no Rust and starts now. The Rust
 milestones start once Phase 3 of the streamlining is merged, so that TACO is written
-once against the refactored `tabpfn`.
+once against the refactored `tabpfn`. The streamlining was then abandoned after its
+Phase 1, and `streamline.md` was removed after `aca4a28`.
 
 ## 7. Milestones
 
