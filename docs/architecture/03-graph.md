@@ -64,7 +64,7 @@ not into `(2, 3)`.
 
 *Narrow values.* The prover holds the values of a node as signed integers of 1, 2 or
 4 bytes, the narrowest which holds every entry, or as field elements when one entry
-does not fit 4 bytes (`src/poly/values.rs:224`). An entry is widened to the field
+does not fit 4 bytes (`src/poly/values.rs:219`). An entry is widened to the field
 where a step reads it (`src/poly/values.rs:20`, the trait `Evals`). This changes no
 field element and no proof; Part 8 gives its effect on memory.
 
@@ -108,33 +108,33 @@ A derived node is defined by one of five edges (`src/gkr/graph.rs:50`):
 note was not updated.
 
 The constraints are the relations the committed tensors must satisfy
-(`src/gkr/graph.rs:146`): a `ZeroCheck`, `Σ_j c_j T_j = 0` at every padded position of
+(`src/gkr/graph.rs:144`): a `ZeroCheck`, `Σ_j c_j T_j = 0` at every padded position of
 one layout, and a `ProductZero`, the product over one axis vanishes everywhere. The
-lookup sites are kept beside them (`src/gkr/graph.rs:167`) and grouped into LogUp
+lookup sites are kept beside them (`src/gkr/graph.rs:165`) and grouped into LogUp
 instances when the graph is finished (Part 4). A constraint and a site have a name,
 e.g. `block3.item.div` or `block3.norm1.var:range.limb1`, which a rejection carries.
 
-*The builder.* `Builder` appends nodes in topological order (`src/gkr/graph.rs:387`).
+*The builder.* `Builder` appends nodes in topological order (`src/gkr/graph.rs:385`).
 Its helpers build the patterns of the arithmetisation: `rescale` commits a remainder
 and range-checks it, and commits the quotient under the zero-check
 `acc − 2^s q − r = 0` or reduces it through as `(acc − r) / 2^s`
-(`src/gkr/graph.rs:965`); `range_check` splits a value in limbs, one lookup per limb
-and one zero-check of the recomposition (`src/gkr/graph.rs:906`); `committed_table`
+(`src/gkr/graph.rs:956`); `range_check` splits a value in limbs, one lookup per limb
+and one zero-check of the recomposition (`src/gkr/graph.rs:898`); `committed_table`
 commits the value columns of a large table with the parameters
-(`src/gkr/graph.rs:818`). `finish` groups the sites into instances, adds one
+(`src/gkr/graph.rs:810`). `finish` groups the sites into instances, adds one
 multiplicity node per instance, and refuses a committed node which nothing reads,
-since such a node would be advice no relation binds (`src/gkr/graph.rs:1011`).
+since such a node would be advice no relation binds (`src/gkr/graph.rs:1002`).
 
 *The commit policy.* Every node has a tensor class, and the policy says per class
-whether a derived node is committed or reduced through (`src/gkr/graph.rs:180`). Three
+whether a derived node is committed or reduced through (`src/gkr/graph.rs:178`). Three
 fields matter. `quotients` decides whether the quotient of a rescale is advice (the
 default for a query) or the linear expression `(acc − r) / 2^s` (the default of the
 one-time phase, `--policy reduced`). `cut` is a set of classes whose derived nodes are
 committed: their claims are batched and opened, and their definition is still proven
 once by reducing the same batched claim through the edge. `wide_exp` selects the
 softmax sites whose exponential is looked up in one wide table (Part 4,
-`src/gkr/graph.rs:195`). `Graph::describe` writes one line per node, constraint,
-instance and output, with the policy and the limb width (`src/gkr/graph.rs:298`), and
+`src/gkr/graph.rs:193`). `Graph::describe` writes one line per node, constraint,
+instance and output, with the policy and the limb width (`src/gkr/graph.rs:296`), and
 its digest is bound first in every transcript, so that a verifier never takes the
 shape of a statement from the proof.
 
@@ -151,7 +151,7 @@ A derived node which is range-checked must be zero off its real positions too, s
 its recomposition holds at every position. A term repeated over an axis therefore
 carries the mask of that axis, e.g. the bias of a linear layer is
 `mask_tokens ⊗ B` and the gap `S − 1 − ρ` of a division carries the mask of the
-lanes (`src/gkr/graph.rs:900-905`).
+lanes (`src/gkr/graph.rs:892-897`).
 
 ## 3.3 Claims and the claim manager
 
@@ -181,13 +181,13 @@ Each driver has a prover, a verifier and a shape which both sides build from the
 layouts, never from a proof (`src/sumcheck.rs`, module documentation). Two engines run
 the rounds. The quadratic engine is the SIMD-packed product polynomial of
 `p3-sumcheck`, which sums `evals · weights` and sends two values per round
-(`src/sumcheck/engine.rs:99`, `src/sumcheck/engine.rs:117`). The prover runs it from
+(`src/sumcheck/engine.rs:94`, `src/sumcheck/engine.rs:112`). The prover runs it from
 the true sum of its tables rather than from the claim, so that a wrong claim reaches
 the verifier and is rejected there. The degree-3 rounds are two round provers of ours
 on the generic-degree driver of `p3-sumcheck`, which bind the first variable each round
 and send `h(0)`, `h(2)`, `h(3)`, the verifier recovering `h(1)` from the running sum
 (`src/sumcheck/rounds.rs:129`, the triple product `eq · a · b`;
-`src/sumcheck/rounds.rs:231`, the fraction layer). Their tables start in the base field
+`src/sumcheck/rounds.rs:227`, the fraction layer). Their tables start in the base field
 and move to the extension at the first fold.
 
 *Matrix product* (`src/sumcheck/matmul.rs`). For `C(i, t, m) = Σ_k A(i, t, k) · B(i, k, m)`
@@ -196,11 +196,11 @@ and a claim `C̃(r_i, r_t, r_m) = v`,
     v = Σ_{i, k} eq(r_i, i) · Ã(i, r_t, k) · B̃(i, k, r_m).
 
 The prover restricts `A` on its free axis at `r_t` and `B` on its free axis at `r_m`,
-one multiply-add per entry of `A` and of `B` (`src/sumcheck/matmul.rs:245`), which is
+one multiply-add per entry of `A` and of `B` (`src/sumcheck/matmul.rs:231`), which is
 Thaler's cost: the size of the operands and not the number of multiplications. It then
 sums `eq · A' · B'` over the instance variables with the triple prover, degree 3, and
 over the contraction variables with the quadratic engine, degree 2, since `eq` is a
-constant once the instance variables are bound (`src/sumcheck/matmul.rs:285`). The
+constant once the instance variables are bound (`src/sumcheck/matmul.rs:271`). The
 verifier divides the running sum by `eq(r_i, ρ_i)` before the quadratic rounds and
 receives the two claims `Ã(ρ_i, r_t, ρ_k)` and `B̃(ρ_i, ρ_k, r_m)`. An operand names its
 instance, free and contraction axes in any position (`src/sumcheck/matmul.rs:37`), so
@@ -220,7 +220,7 @@ the combination, and each group runs its own product
 instances enter no sumcheck, and the dominant term, the N² pairs of the item
 attention, carries no padding waste on its instance axis.
 
-*Zero-check* (`src/sumcheck/zerocheck.rs:95`). For public scalars `c_j` and tensors
+*Zero-check* (`src/sumcheck/zerocheck.rs:91`). For public scalars `c_j` and tensors
 `T_j` of one layout, the relation is `Σ_j c_j T_j(x) = 0` at every padded `x`. The
 verifier samples `ρ` and the prover shows
 
@@ -254,7 +254,7 @@ axes and starts from the claim `0` (`src/gkr/proof.rs:1574-1588`). This is the "
 product" GKR of DeepProve's argmax (Protocol 9, step 5), used here to show that the
 committed maximum is one of the scores.
 
-*Fraction layer* (`src/sumcheck/fraction.rs:232`). The circuit of LogUp-GKR: from
+*Fraction layer* (`src/sumcheck/fraction.rs:228`). The circuit of LogUp-GKR: from
 pairs `(p, q)` over `(b, x)` the next layer is `p'(x) = p(0, x) q(1, x) + p(1, x) q(0, x)`
 and `q'(x) = q(0, x) q(1, x)`. The claims `p̃'(r)` and `q̃'(r)` are batched by `λ` into
 one sumcheck of degree 3,
@@ -347,7 +347,7 @@ A linear layer `clamp(⌊(x · Wᵀ + B) / 2^s⌋)` is built by `Arith::linear`
 2. a `Linear` edge for the bias, repeated over the real tokens (`Bias::Tokens`), or a
    `Hadamard` with a public one-hot to add it at the target column only (`Bias::Row`);
 3. a rescale by the layer's shift `s`, the remainder range-checked to `s` bits, the
-   quotient committed or reduced through (`src/gkr/graph.rs:965`);
+   quotient committed or reduced through (`src/gkr/graph.rs:956`);
 4. the proven clamp of the quotient to the calibrated width of the site (Part 4,
    `src/tabpfn/arith.rs:188`).
 

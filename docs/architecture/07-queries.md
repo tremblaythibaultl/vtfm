@@ -15,25 +15,25 @@ The statement of a query is
 for the parameters under `com_W` (`com_Wf` for TACO), the cache under `com_KV` and the
 public row `x` (`src/tabpfn.rs:1-12`). The public inputs are the row and the 10 logits,
 which are the graph's one output, `(column, logit)` of one column
-(`src/tabpfn.rs:220-226`). The predicted class is the argmax of the logits, which the
+(`src/tabpfn.rs:219-225`). The predicted class is the argmax of the logits, which the
 verifier computes itself. The class probabilities, which need the output softmax, are
 not part of the statement.
 
 The row is given in one of two forms.
 
-1. *Model inputs* (`Query::of_run`, `src/tabpfn.rs:87`). The features `(G, 4)` on the
+1. *Model inputs* (`Query::of_run`, `src/tabpfn.rs:86`). The features `(G, 4)` on the
    12-bit grid and the target `(2,)`. The verifier rejects an input outside the clamps
    of the input sites, 19 and 17 bits, which it can check itself since the inputs are
-   public (`src/tabpfn.rs:156-173`). An input of 40 bits would otherwise wrap past `p`.
+   public (`src/tabpfn.rs:155-172`). An input of 40 bits would otherwise wrap past `p`.
    This form trusts the float preprocessing and serves the benchmarks;
-2. *Raw row* (M9, `Query::raw_of_run`, `src/tabpfn.rs:114`). The values and codes
+2. *Raw row* (M9, `Query::raw_of_run`, `src/tabpfn.rs:113`). The values and codes
    `(G, 2)` on the grid of the public schema, against the statistics under `com_S`. The
    verifier checks that every code is one of `{0, −2, 2, 4}`, that a value is zero where
    its cell is not finite and at the padding slot, and that a value has at most 40
-   signed bits (`RawRows::check`, `src/tabpfn/prep.rs:309`). The graph derives the model
+   signed bits (`RawRows::check`, `src/tabpfn/prep.rs:240`). The graph derives the model
    inputs from the raw row and `com_S` (Section 7.3).
 
-The verifier (`verify_rows_from`, `src/tabpfn.rs:707-768`) holds `com_W` as a `ComW`
+The verifier (`verify_rows_from`, `src/tabpfn.rs:706-767`) holds `com_W` as a `ComW`
 (Part 5), `com_KV` with the digest the verifier of the one-time phase returned, and, for
 a raw row, `com_S` with its digest and schema (`TrustedStats`). It works as follows:
 
@@ -44,10 +44,10 @@ a raw row, `com_S` with its digest and schema (`TrustedStats`). It works as foll
    commitments, and that of `com_KV` from `N`, `C` and the commitment, and refuses a
    mismatch with the trusted digests;
 4. it builds the graph from the parameter file, `N` and `G` alone (`graph_from`,
-   `src/tabpfn.rs:284`), and its view of each query: the whole of `com_W`, `com_KV`,
+   `src/tabpfn.rs:283`), and its view of each query: the whole of `com_W`, `com_KV`,
    `com_S` for a raw row, the public inputs as values it holds, and the logits as the
-   output (`public`, `src/tabpfn.rs:306-352`);
-5. it observes the three digests (`observe_digests`, `src/tabpfn.rs:558`) on the
+   output (`public`, `src/tabpfn.rs:305-351`);
+5. it observes the three digests (`observe_digests`, `src/tabpfn.rs:557`) on the
    transcript `zktfm-query`, and runs the verifier of the graph, `gkr::verify_batch`
    (Part 3).
 
@@ -56,7 +56,7 @@ checkpoint: the predictor's file is part `f` of the checkpoint, the checkpoint d
 follows from the two parts and the rate, and `com_W`'s digest is `com_Wf`'s
 (`TrustedCheckpoint::check_com_wf`, `src/tabpfn/taco.rs:138-158`). The proof is then that
 of a TabPFN v2 query with the predictor's file, against a cache of `K_tot` keys and, for
-a raw row, `com_Sq` (`src/tabpfn/taco.rs:354-401`).
+a raw row, `com_Sq` (`src/tabpfn/taco.rs:401-451`).
 
 ## 7.2 The graph of a query
 
@@ -94,7 +94,7 @@ pairs, against `6 · C · N²` for phase A.
 Under `raw`, the embedding reads its inputs from `prep::query_inputs` rather than from
 public model inputs (`src/tabpfn/query.rs:243-245`). The public tensors are the raw
 values, the missing flags, the indicators `ι · 2^12` already on the feature columns, and
-the target column `(0, −2^13)` (`query_public`, `src/tabpfn/prep.rs:977-1021`). The graph
+the target column `(0, −2^13)` (`query_public`, `src/tabpfn/prep.rs:878-922`). The graph
 adds 40 to 50 nodes (`docs/m9.md`, "The graphs"):
 
 | Step | Relation |
@@ -113,7 +113,7 @@ graph from there on is that of the model inputs, byte for byte.
 ## 7.4 Batches of queries
 
 Several rows of one training set are proven in one proof by `prove_rows`
-(`src/tabpfn.rs:406`), on `gkr::prove_batch` (Part 3, Section 3.5). The rows share the
+(`src/tabpfn.rs:405`), on `gkr::prove_batch` (Part 3, Section 3.5). The rows share the
 openings of `com_W` and `com_KV` and the table sides of the LogUp instances, whose
 multiplicities are summed over the rows and split by the prover into one share per row.
 `--batch k` of `prove-online` sets the number of rows. A batch of 8 TACO queries at
@@ -135,7 +135,7 @@ A query reads three commitments made once:
 
 The verifier of queries pairs `com_KV` and `com_S` itself: both come from verifiers of
 the same training set, and neither digest binds the other
-(`Accepted::trusted_queries`, `src/tabpfn/prep.rs:1561`; `docs/m9.md`, "The statement").
+(`Accepted::trusted_queries`, `src/tabpfn/prep.rs:1422`; `docs/m9.md`, "The statement").
 For TACO the cache is `K_tot` keys of the predictor, and the verifier derives `com_Sq`
 itself from the `com_S_0` the one-time verifier accepted (Part 6, Section 6.5).
 

@@ -108,16 +108,16 @@ refusing a mismatch.
 | Parameter file metadata | public | architecture, formats, LayerNorm constants, table sizes and shifts, layer shifts, widths and clamps, site clamps | in `com_W`'s label | `src/tabpfn/setup.rs:335` |
 | `com_W` | commitment, two views | pre-shifted weights, biases, column embeddings, value columns of `exp` and `gelu` | configuration, hash, scheme, metadata, every commitment | `src/tabpfn/setup.rs:569` |
 | `com_Wg`, `com_Wf` | as `com_W` | TACO's compressor and MLP; predictor | checkpoint name and SHA-256, `r`, `N_max`, both digests | `src/tabpfn/taco.rs:54` |
-| `com_R` | commitment by the data owner | raw values, codes, labels | `N`, `G`, schema | `src/tabpfn/prep.rs:671` |
+| `com_R` | commitment by the data owner | raw values, codes, labels | `N`, `G`, schema | `src/tabpfn/prep.rs:602` |
 | `com_X` | commitment | model inputs of the training rows | `N`, `G` through the layouts | `src/tabpfn/offline.rs:73` |
-| `com_S` | commitment | `m`, `μ`, `D'`, `T` per slot | `N`, `G`, schema | `src/tabpfn/prep.rs:679` |
+| `com_S` | commitment | `m`, `μ`, `D'`, `T` per slot | `N`, `G`, schema | `src/tabpfn/prep.rs:610` |
 | `com_KV` | commitment | `(kv, block, column, key, dim)` | `N`, `C` | `src/tabpfn/setup.rs:532` |
 | boundaries | commitments, one per boundary or per column | streams, `x1`, `q`, `k`, `v`, `y` of a cut | names, layouts, commitments | `src/tabpfn/offline.rs:815` |
-| `com_KVg_0`, `com_Z_0` | commitments (TACO) | compressor cache, its test rows' output | sizes | `src/tabpfn/taco_offline.rs:299-304` |
+| `com_KVg_0`, `com_Z_0` | commitments (TACO) | compressor cache, its test rows' output | sizes | `src/tabpfn/taco_offline.rs:300-305` |
 | advice of a proof | commitment inside the proof | remainders, quotients, maxima, exponentials, selects, clamp parts, LayerNorm witnesses, limbs, multiplicities | bound in the proof's transcript | `src/gkr/proof.rs:809-845` |
-| query row | public | model inputs, or raw values and codes | in the proof's transcript | `src/tabpfn.rs:129` |
-| logits | public output | 10 integers at 12 fractional bits | in the proof's transcript | `src/tabpfn.rs:220` |
-| selections, one-hots | public | column-embedding selection, target column | in the proof's transcript | `src/tabpfn.rs:195` |
+| query row | public | model inputs, or raw values and codes | in the proof's transcript | `src/tabpfn.rs:128` |
+| logits | public output | 10 integers at 12 fractional bits | in the proof's transcript | `src/tabpfn.rs:219` |
+| selections, one-hots | public | column-embedding selection, target column | in the proof's transcript | `src/tabpfn.rs:194` |
 
 We observe that the verifier never receives a tensor larger than a row: the parameters,
 the inputs, the cache and the advice are committed, the tables are committed or
@@ -136,16 +136,16 @@ transcript observes the digests it depends on before any challenge.
    `src/tabpfn/taco.rs:54`);
 2. the preprocessing proof's transcript is `zktfm-prep` then
    `H("zktfm preprocessing" ‖ d(com_R) ‖ d(com_X) ‖ d(com_S))`
-   (`src/tabpfn/prep.rs:1578-1590`);
+   (`src/tabpfn/prep.rs:1439-1451`);
 3. the statement digest of phase A is
    `H("zktfm offline" ‖ d(com_W) ‖ d(com_X) ‖ d(com_KV) ‖ cut ‖ d(boundaries))`
    (`src/tabpfn/offline.rs:459-474`), and each chunk's transcript is `zktfm-offline`, the
    statement digest and the chunk's label (`src/tabpfn/offline.rs:477-482`). For TACO it
    binds the checkpoint digest, `d(com_R)`, the sizes, the rate, the digests of
    `com_X_0`, `com_S_0`, `com_KVg_0`, `com_Z_0` and `com_KV`, and both cuts with their
-   boundaries (`src/tabpfn/taco_offline.rs:325-349`);
+   boundaries (`src/tabpfn/taco_offline.rs:326-350`);
 4. a query's transcript is `zktfm-query`, then `d(com_W)`, `d(com_KV)` and, for a raw
-   row, `d(com_S)` (`src/tabpfn.rs:558-569`, `src/main.rs:707`).
+   row, `d(com_S)` (`src/tabpfn.rs:557-568`, `src/main.rs:655`).
 
 Each proof then binds its own graph on its transcript: the digest of the graph's
 description (every node, constraint, LogUp instance and output, with the commit policy
@@ -162,7 +162,7 @@ the prover are part of the statement: a verifier must be given the prover's
 preprocessing verifier (`docs/m9.md`, "The statement"). It pairs them itself: both come
 from verifiers of the same `com_X`, and neither digest binds the other. For TabPFN v2
 the two verifiers are separate commands (`prove-prep`, `verify-offline`); for TACO the
-one-time verifier returns both (`OneTimeAccepted`, `src/tabpfn/taco_offline.rs:1319`).
+one-time verifier returns both (`OneTimeAccepted`, `src/tabpfn/taco_offline.rs:1300`).
 
 *What is outside the statement.* The selection, order and ordinal recoding of the columns
 which the library does first, and the encoding of a float cell on its integer grid

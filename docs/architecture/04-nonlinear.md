@@ -33,7 +33,7 @@ that every looked-up tuple is a row of the table whatever the multiplicities are
 provided the number of lookups is below `p` (Haböck's LogUp). As such, the
 multiplicities need no range check. The verifier checks the identity on the roots of
 the fraction trees, `Σ_l p_l / q_l = p_T / q_T`, rejecting a zero denominator
-(`src/logup/instance.rs:660`).
+(`src/logup/instance.rs:656`).
 
 *Masks on the numerators.* The numerators of a site are the mask of its layout, 0 on
 the padded positions, which the verifier evaluates in closed form at the leaf point.
@@ -48,10 +48,10 @@ multiplicity there could look up, e.g., the index `2^16 + 1` of the exponential 
 output 0. With the repetition, a multiplicity on a padded row only splits that of the
 last row. The index column is then `min(j, size − 1) + o`, whose multilinear extension
 the verifier evaluates in `O(log size)` operations, as a mask
-(`src/logup/table.rs:78`).
+(`src/logup/table.rs:74`).
 
 *Multiplicities.* The prover counts them before the proof, in one histogram per task
-merged at the end (`src/logup/instance.rs:396`). A tuple which is not a row has no
+merged at the end (`src/logup/instance.rs:392`). A tuple which is not a row has no
 honest multiplicity and is an error at this step.
 
 ## 4.2 The fraction trees, stacked and lean
@@ -63,7 +63,7 @@ is LogUp-GKR, as in DeepProve (Appendix A.3, "we use the lookup PIOP proposed by
 
 *Stacks of sites* (M8, `src/logup/instance.rs:9-29`). The sites of an instance are laid
 out the largest first in stacks of at most `2^22` leaves (`STACK_VARS`,
-`src/logup/instance.rs:285`), so that each site is an aligned slice of its stack and no
+`src/logup/instance.rs:281`), so that each site is an aligned slice of its stack and no
 site is padded to another's size. Each stack is one tree; the leaves of a stack which
 no site covers are the fraction `0/1`, and a site larger than a stack is a stack of its
 own. At the leaf point `r = (r_hi, r_lo)` of a stack the prover sends the tuple columns
@@ -82,13 +82,13 @@ committed one (the exponential and GELU, under `com_W`) is opened
 (`src/gkr/proof.rs:1530-1540`).
 
 *One tree at a time.* The prover builds a tree, sends its root, reduces it and drops
-it before it builds the next (`src/logup/instance.rs:726-760`). A root sent after the
+it before it builds the next (`src/logup/instance.rs:722-756`). A root sent after the
 challenges of an earlier tree is no freer for it, since its own reduction, whose
 challenges follow it, binds it to its leaves. As such, the prover holds the largest
 stack of an instance and not their sum.
 
 *Trees above their leaves* (`src/sumcheck/fraction.rs:25`,
-`src/sumcheck/fraction.rs:355`). The leaves of a stack are never materialised in the
+`src/sumcheck/fraction.rs:351`). The leaves of a stack are never materialised in the
 extension. A leaf is computed from the narrow columns of its site when it is needed,
 the first layer is built from them directly, and the last sumcheck of the reduction
 reads the leaves through the columns until its first fold (`docs/memory.md`, Section
@@ -102,9 +102,9 @@ The prover therefore grinds before `α` and `β` by
 
     pow_bits = max(0, 1 + ⌈log2 leaves⌉ + 100 − 127)
 
-bits (`src/logup/instance.rs:251`), which the verifier derives from the shape of the
+bits (`src/logup/instance.rs:247`), which the verifier derives from the shape of the
 instance and binds in the transcript before it checks the witness
-(`src/logup/instance.rs:624-658`). An instance of at most `2^26` leaves grinds nothing;
+(`src/logup/instance.rs:620-654`). An instance of at most `2^26` leaves grinds nothing;
 each instance reaches 100 bits. The grinding is deterministic: the smallest valid
 witness, so that a proof does not depend on the threads (`src/sumcheck/grind.rs:26`).
 
@@ -116,8 +116,8 @@ other, in the order of their first site.
 
 ## 4.3 Range checks, limbs and narrow tables
 
-A range check of `b` bits is done by `RangeCheck` (`src/logup/range.rs:51`) through the
-builder's `range_check` (`src/gkr/graph.rs:906`). It works as follows:
+A range check of `b` bits is done by `RangeCheck` (`src/logup/range.rs:32`) through the
+builder's `range_check` (`src/gkr/graph.rs:898`). It works as follows:
 
 1. a value of at most `limb_bits` bits is its own limb and is looked up directly, with
    no advice, in the table `[0, 2^b)` of its own width, `range<b>`;
@@ -132,8 +132,8 @@ builder's `range_check` (`src/gkr/graph.rs:906`). It works as follows:
    public mask making the constant vanish on the padded positions.
 
 `limb_bits` is a setting bound by the graph's description: 18 for a query, 22 for the
-one-time phase, 20 by default in the library (`src/tabpfn.rs:250-252`,
-`src/logup/range.rs:35`). Part 8 gives the measurements behind these choices.
+one-time phase, 20 by default in the library (`src/tabpfn.rs:249-251`,
+`src/logup/range.rs:27`). Part 8 gives the measurements behind these choices.
 
 *Why the top limb gets its own table.* The plan first checked a value `v` of `w < 20`
 bits by one lookup of `v · 2^(20 − w)` into `[0, 2^20)`. This proves only that
@@ -161,7 +161,7 @@ Every linear layer and every LayerNorm output ends in a rescale (DeepProve's
 
 the remainder an advice range-checked to `s` bits, the quotient either an advice under
 the zero-check `acc − 2^s q − r = 0` or the linear expression `(acc − r) / 2^s`
-(`src/gkr/graph.rs:965-1003`). A shift of 0 is refused, since a range check of one bit
+(`src/gkr/graph.rs:956-994`). A shift of 0 is refused, since a range check of one bit
 would admit `r ∈ {0, 1}` and two quotients. Rounding is floor everywhere. The
 correspondence with DeepProve is direct: their decomposition of the input in `k`-bit
 chunks, of which the low ones are range-checked and the high ones are the output, is
@@ -250,7 +250,7 @@ table's shift `σ_e` (7 in v2, 11 in the compressor of TACO,
 range-checked, and `h = (d − ρ) / 2^{σ_e}` a linear edge with no advice
 (`src/tabpfn/arith.rs:359-366`). The table `exp` has `2^16` entries `T[j]` and a
 trailing 0 at index `2^16`, so that the model computes `e = T[min(h, 2^16)]`
-(`src/model/ops.rs:307-361`). There are two arithmetisations of the clipped index:
+(`src/model/ops.rs:306-359`). There are two arithmetisations of the clipped index:
 
 1. *The select* (`src/tabpfn/arith.rs:389-426`). A committed `σ` selects the pairs
    beyond the table, the looked-up index is `ι = h + σ · (2^16 − h)` through one
@@ -267,7 +267,7 @@ trailing 0 at index `2^16`, so that the model computes `e = T[min(h, 2^16)]`
    disappear. A pair then commits `ρ` and `e` and makes two lookups, where the select
    commits three to five values and makes three or four. A site is wide when its
    indices have at most `max_bits = 26` bits and its pairs are at least a quarter of
-   the rows of its table (`WideExp::holds`, `src/gkr/graph.rs:205`), since a table
+   the rows of its table (`WideExp::holds`, `src/gkr/graph.rs:203`), since a table
    larger than its lookups costs more than the select it replaces. The wide table is
    public: the verifier evaluates its column, of at most `2^26` entries.
 
@@ -302,7 +302,7 @@ values `x_i` (lanes padded to 256), the model computes the floor mean, the floor
 variance plus `ε = 168`, writes the variance as `m · 2^s` with `s` even and
 `2^22 ≤ m < 2^24`, takes the exact reciprocal square root `r = ⌊2^t / √m⌋` with
 `t = 31`, and outputs `⌊(x_i − μ) · r / 2^(t + s/2 − f)⌋` for `f = 12`
-(`src/model/ops.rs:506-575`). No square root, inverse or float is ever proven: every
+(`src/model/ops.rs:499-568`). No square root, inverse or float is ever proven: every
 quantity is an advice checked by inequalities. The relations are:
 
 1. *Mean.* `Σ_i x_i = E · μ + r_μ` with `r_μ ∈ [0, E)` looked up in `lnrem`, and `μ`
@@ -384,10 +384,10 @@ columns live.
 | `lnpow` | 15 at offset `−8` | index, `pa`, `pc`, `pf` | public | `src/tabpfn/setup.rs:108` |
 | `lnrem` | `E = 192` | index | public | `src/tabpfn/setup.rs:123` |
 | `clip` | `2^10` at offset `−2^9` | index, `hi`, `lo` | public | `src/tabpfn/setup.rs:135` |
-| `range<w>`, `srange<w>` | `2^w` | index | public | `src/logup/table.rs:206-221` |
+| `range<w>`, `srange<w>` | `2^w` | index | public | `src/logup/table.rs:202-217` |
 
 We observe that only the two large tables of the checkpoint are committed. Their value
-columns are parameters named `<table>/<column>` (`src/gkr/graph.rs:818`), so that the
+columns are parameters named `<table>/<column>` (`src/gkr/graph.rs:810`), so that the
 verifier never evaluates a multilinear polynomial of `2^20` entries itself. The wide
 tables are an exception, evaluated by the verifier, since they are functions of `exp`
 and of `b` alone. The index columns of every table are evaluated in closed form.

@@ -138,7 +138,7 @@ and any file without the deferred division (`src/model/export.rs`).
 1. *The softmax division is deferred to the attention output.* The softmax returns the
    unnormalised exponentials `e_i` of 16 bits, and each output is
    `⌊Σ_i e_i V_i / Σ_i e_i⌋`, 32 divisions per query row instead of one per pair
-   (`qtab/quant.py:433-454`, `src/model/ops.rs:363-405`). The `2^16` of the
+   (`qtab/quant.py:433-454`, `src/model/ops.rs:361-398`). The `2^16` of the
    exponentials cancels against the row sum, so that the quotient is in the format of
    the attention output. The output softmax of the head is not deferred, and is not
    part of the statement;
@@ -146,7 +146,7 @@ and any file without the deferred division (`src/model/export.rs`).
    fractional bits, so that `Q · Kᵀ` has exactly 16 and `score_shift = 0`. The
    exponential table has `2^16` entries indexed by `(max − s) >> 7`, the 16 high bits
    of the difference, and the 7 low bits are the per-pair remainder of Part 4
-   (`qtab/qconfig.py:335-340`, `src/model/ops.rs:307-361`).
+   (`qtab/qconfig.py:335-340`, `src/model/ops.rs:306-359`).
 
 The rescales of the linear layers stay. Deferring them to the next LayerNorm would
 need integers of 93 bits, i.e. a 254-bit field, which `docs/plan.md`, Section 3.8,
@@ -165,7 +165,7 @@ costs at 6 to 8 times the proof for 1.8% of the one-time phase.
 3. *LayerNorm.* `μ = ⌊Σ x / 192⌋`, `V = ⌊Σ (x − μ)² / 192⌋ + ε` with
    `ε = round(10^-5 · 4^12) = 168`, `V = m · 2^s` with `s` even and a 24-bit mantissa,
    `r = ⌊2^31 / √m⌋` exactly, and `y = ⌊(x − μ) · r / 2^(31 + s/2 − 12)⌋`
-   (`qtab/intfuncs.py:193-273`, `src/model/ops.rs:506-575`). No table is involved:
+   (`qtab/intfuncs.py:193-273`, `src/model/ops.rs:499-568`). No table is involved:
    the reciprocal square root is a witness checked by `r² m ≤ 4^31 < (r + 1)² m`.
 
 Table 2.2 lists the formats and the widest honest integers of v2.
@@ -220,8 +220,8 @@ operation of 7 v2 runs, their caches, logits and probabilities (`docs/model.md`,
 `bit_exact_with_python`) and on every shard cache, `Z`, context, cache and logits of
 the 7 TACO exports (`docs/t1.md`, "Bit-exactness"). The Rust model computes on `i64`
 with checked arithmetic, which panics naming the site on an overflow
-(`src/model/ops.rs:38-48`); its matrix products skip the checks when the largest
-operands show no partial sum can overflow (`src/model/ops.rs:589`). Nothing in it is
+(`src/model/ops.rs:37-47`); its matrix products skip the checks when the largest
+operands show no partial sum can overflow (`src/model/ops.rs:582`). Nothing in it is
 float: the tables are inputs.
 
 ## 2.4 What is float and what is proven

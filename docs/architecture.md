@@ -6,7 +6,7 @@ and how the pieces fit together. It follows the organisation of the DeepProve pa
 (Gailly et al., `deepprove.pdf` in the repository root), from the statement to the
 quantization, the per-operator proofs, the commitments, the distribution and the
 evaluation, and it says at each step where zktfm does what DeepProve does and where it
-differs. It describes the code of `main` at `aca4a28`, which is the source of truth;
+differs. It describes the code of `main` at `8ff21b1`, which is the source of truth;
 every claim cites `path:line`, and where an older note disagrees with the code we say
 so. The quantization lives in `../quantization_experiments`, which we cite as `qtab/…`
 and `scripts/…`.
@@ -186,7 +186,8 @@ disagree with it as follows:
    code takes up to 8192 rows, the grid one bit coarser above 4096
    (`src/tabpfn/prep.rs:65-67`);
 4. `docs/semantics.md`, addendum, says the export of v2 is not written and the loader
-   knows v1 only; both exist (`docs/model.md`, "The v2 semantics");
+   knows v1 only; both exist (`docs/model.md`, "The v2 semantics"), and since
+   `8ff21b1` the loader knows v2 only, as the header of `docs/semantics.md` says;
 5. `docs/final.md` gives union bounds of 96.0, 91.9 to 92.3 and 88.5 bits and proof
    sizes from before the trees of stacks and the joint openings; `docs/whir.md` and
    `docs/bench.md` give the current ones;
@@ -194,8 +195,10 @@ disagree with it as follows:
    `--hidden` and the hiding commitment, which the code no longer has, as their own
    headers say; `docs/m11.md`, which described nothing else, was removed (tag
    `m11-final`);
-7. `src/lib.rs` describes the crate as of M5, without the one-time phase, the
-   preprocessing or TACO;
+7. `docs/gkr.md`, `docs/sumcheck.md`, `docs/logup.md`, `docs/whir.md`, `docs/m10.md`
+   and `docs/plan.md` name the subcommands `prove-toy` and `bench`, the scaled range
+   lookup, the ensembles and the tests which only measured WHIR's costs, all removed
+   in `8ff21b1`; each says so where it names them, and its numbers stand as measured;
 8. in `../quantization_experiments`, `docs/fixed_point.md`, `docs/summary.md`,
    `docs/report.md` and `docs/two_phase.md` describe `big-field` and `small-field`, with
    one format per component, a score rescale, a per-pair division, tables of at most

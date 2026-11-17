@@ -13,7 +13,7 @@ the cut may also split a block by columns.
 ## 6.1 The preprocessing proof (M9)
 
 *Statement.* The data owner commits to the raw training rows as `com_R`, three
-tensors (`docs/m9.md`, "The statement"; `src/tabpfn/prep.rs:617`):
+tensors (`docs/m9.md`, "The statement"; `src/tabpfn/prep.rs:548`):
 
 | Tensor | Layout |
 |---|---|
@@ -22,16 +22,16 @@ tensors (`docs/m9.md`, "The statement"; `src/tabpfn/prep.rs:617`):
 | `raw.labels` | `(row)` |
 
 Its digest binds `N`, `G` and the schema, i.e. the number of classes and each feature's
-exponent (`com_r_digest`, `src/tabpfn/prep.rs:671`). The prover fits the statistics
+exponent (`com_r_digest`, `src/tabpfn/prep.rs:602`). The prover fits the statistics
 and commits them as `com_S`, one tensor `(stat, group, slot)` whose four rows are `m`,
-`μ`, `D'` and `T` (`src/tabpfn/prep.rs:102-107`, `src/tabpfn/prep.rs:628`), and commits
+`μ`, `D'` and `T` (`src/tabpfn/prep.rs:102-107`, `src/tabpfn/prep.rs:559`), and commits
 the model inputs as `com_X`. The preprocessing proof shows that `com_X` and `com_S` are
 functions of `com_R`, entry by entry. Its transcript is `zktfm-prep` then the digest of
-the three digests (`src/tabpfn/prep.rs:1578-1590`). On acceptance its verifier returns
+the three digests (`src/tabpfn/prep.rs:1439-1451`). On acceptance its verifier returns
 `com_X` with its digest, which the verifier of phase A trusts, and `com_S` with its
 digest and the schema, which the verifier of queries trusts.
 
-*Relations* (`prep_graph`, `src/tabpfn/prep.rs:1083`; `docs/m9.md`, "The graphs"). The
+*Relations* (`prep_graph`, `src/tabpfn/prep.rs:984`; `docs/m9.md`, "The graphs"). The
 graph has 95 to 96 nodes. With `φ` the finite flag of a cell and `x' = r + (1 − φ) m`:
 
 1. the padding slot is masked out of the raw tensors;
@@ -70,12 +70,15 @@ of a block chunk; four fifths of its prover is the commitment of the multiplicit
 its range tables (`docs/m9.md`, Table 5).
 
 *Where it runs.* For TabPFN v2 the preprocessing proof is its own command,
-`prove-prep` (`src/main.rs:947`), and `prove-offline` starts from `com_X`. The verifier of
+`prove-prep` (`src/main.rs:924`), and `prove-offline` starts from `com_X`. The verifier of
 queries pairs the `com_S` of the preprocessing verifier with the `com_KV` of the
 verifier of phase A, both of the same `com_X` (`docs/m9.md`, "The statement"). For TACO
 the preprocessing proof of the shard is part of the one-time statement
-(`src/tabpfn/taco_offline.rs:1-27`). `prove-online --raw` is a benchmark shortcut which
-commits `com_S` from the export without the preprocessing proof (`src/main.rs:710-730`).
+(`src/tabpfn/taco_offline.rs:1-28`). `prove-online --raw` commits `com_S`, or under
+TACO `com_S_0`, from the export's statistics without running the preprocessing proof;
+with `--trust-com-s` its verifier refuses statistics other than those the verifier of
+the preprocessing or of the one-time phase returned, and under TACO derives `com_Sq`
+itself (`src/main.rs:658-730`).
 
 ## 6.2 Phase A as graphs
 
@@ -202,8 +205,8 @@ and a column chunk 4 of 726 (`docs/speed.md`, Section 8). The statement is now m
    its own witness (`chunk_witness`, `src/tabpfn/chunk_advice.rs:590`), which reruns the
    model on that chunk from the stream or boundaries it starts from;
 3. `--no-verify` leaves the verification to `verify-offline`. Each chunk is written to
-   `chunk-<index>.json` with the statement it was proven against (`src/main.rs:1330-1350`);
-4. `verify-offline --proofs DIR` (`src/main.rs:1092-1188`) recomputes `com_W` and `com_X`
+   `chunk-<index>.json` with the statement it was proven against (`src/main.rs:1311-1331`);
+4. `verify-offline --proofs DIR` (`src/main.rs:1073-1169`) recomputes `com_W` and `com_X`
    from the export, reads every chunk file, requires that they share one statement, one
    cut, one `com_KV` and one set of boundaries, refuses a chunk given twice or a file of
    no chunk of the cut, and calls `offline::verify`, which refuses a missing chunk. It
@@ -217,7 +220,7 @@ on the path of every process either way, and the gain is in compute, not in late
 ## 6.5 TACO's one-time phase
 
 The one-time phase of TACO on one shard chains five commitments
-(`src/tabpfn/taco_offline.rs:1-27`; `docs/t3.md`, Section 2):
+(`src/tabpfn/taco_offline.rs:1-28`; `docs/t3.md`, Section 2):
 
     com_R ──prep──► com_X_0, com_S_0 ──g, phase A──► com_KVg_0 ──g, K test rows──► com_Z_0
           ──MLP + f, phase A──► com_KV.
@@ -229,7 +232,7 @@ The verifier holds the TACO checkpoint, `com_Wg` and `com_Wf` under the checkpoi
 each field length-prefixed (`checkpoint_digest`, `src/tabpfn/taco.rs:54-79`), and `com_R`
 with the digest it trusts. It derives the shard and `K = max(1, ⌈N r / 100⌉)` from `N`,
 `r` and `N_max`, and refuses `N > N_max`, since several shards are not implemented
-(`Sizes::of`, `src/tabpfn/taco_offline.rs:99-118`). The prover commits, before any proof,
+(`Sizes::of`, `src/tabpfn/taco_offline.rs:100-119`). The prover commits, before any proof,
 `com_X_0` and `com_S_0` (the preprocessing proof of M9 on the shard), `com_KVg_0` (the
 compressor's cache of `N` keys on every column of every block) and the boundaries of its
 cut, `com_Z_0` (`(K, C, 192)`), and `com_KV` (the predictor's cache of `K` keys) and the
@@ -237,9 +240,9 @@ boundaries of its cut. The statement digest binds, each field length-prefixed, t
 checkpoint digest, the digest of `com_R`, `N`, `G`, `N_max`, the number of shards, the
 shard's bounds, `K`, `K_tot`, `r`, the digests of `com_X_0`, `com_S_0`, `com_KVg_0`, the
 compressor's cut and boundaries, `com_Z_0`, the predictor's cut and boundaries, and
-`com_KV` (`src/tabpfn/taco_offline.rs:325-349`).
+`com_KV` (`src/tabpfn/taco_offline.rs:326-350`).
 
-The chunks are (`chunks`, `src/tabpfn/taco_offline.rs:157-177`):
+The chunks are (`chunks`, `src/tabpfn/taco_offline.rs:158-178`):
 
 1. `g0 block 0` to `g0 block 11`, phase A of the compressor under its cut, its last
    block on every column and binding the keys and values of every column to `com_KVg_0`
@@ -256,16 +259,16 @@ The chunks are (`chunks`, `src/tabpfn/taco_offline.rs:157-177`):
    both layers rescaled and clamped, the GELU looked up and the residual sum clamped by a
    proven clamp) and passes the context to block 0 as its stream; the rest is TabPFN
    v2's phase A, its last block on the target column, binding `com_KV`
-   (`ONE_CHUNK_CONTEXT`, `src/tabpfn/taco_offline.rs:63-76`).
+   (`ONE_CHUNK_CONTEXT`, `src/tabpfn/taco_offline.rs:66-77`).
 
 Each chunk's transcript is `zktfm-taco-offline`, the statement digest, then a label which
-names its network, `g0 block 3`, `g0 rows 11` or `f all` (`src/tabpfn/taco_offline.rs:144-155`,
-`src/tabpfn/taco_offline.rs:352`). The verifier (`taco_offline::verify`,
+names its network, `g0 block 3`, `g0 rows 11` or `f all` (`src/tabpfn/taco_offline.rs:145-156`,
+`src/tabpfn/taco_offline.rs:353`). The verifier (`taco_offline::verify`,
 `src/tabpfn/taco_offline.rs:1519-1559`) checks the checkpoint, verifies the preprocessing
 proof against `com_R`, recomputes every digest and the statement digest, requires the
 chunks of the statement in order, and verifies them in parallel. On acceptance it returns
 the digest of `com_KV` and `com_S_0` with its schema; `OneTimeAccepted::trusted_queries`
-gives the verifier of queries what it trusts (`src/tabpfn/taco_offline.rs:1333`).
+gives the verifier of queries what it trusts (`src/tabpfn/taco_offline.rs:1314`).
 `--prepare` and `--prepared` exist for TACO too: the statement holds the preprocessing
 proof and the commitments of both networks, and a prepared process remakes `com_X_0` and
 `com_S_0` from the run (`docs/taco.md`, "After the port").
@@ -278,8 +281,8 @@ The statement therefore binds the order of `com_R`, as the data owner committed 
 *The statistics of the queries.* A raw query reads `com_Sq`, i.e. the statistics of
 `com_S_0` with the target code set to 0, committed at the sizes of the queries, `K_tot`
 rows (`docs/taco.md`, Decision 6). The verifier of queries derives it itself
-(`TrustedQueryStats::derive`, `src/tabpfn/taco.rs:355`; `OneTimeAccepted::query_stats`,
-`src/tabpfn/taco_offline.rs:1343`). The prover sends the statistics in the clear; the
+(`TrustedQueryStats::derive`, `src/tabpfn/taco.rs:359`; `OneTimeAccepted::query_stats`,
+`src/tabpfn/taco_offline.rs:1324`). The prover sends the statistics in the clear; the
 verifier commits them again at the shard's sizes and refuses them unless the commitment
 and its digest are those of the accepted `com_S_0`, then sets the target to 0 and commits
 `com_Sq`. The commitments are deterministic, since the proofs are not hiding, so that

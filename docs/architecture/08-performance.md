@@ -4,8 +4,10 @@ This part gives, in brief, how the prover keeps its memory and time in hand, and
 the proofs cost. It plays the role of DeepProve's Section 5. Every number is taken
 from the note named beside it, measured on Rorqual CPU nodes (2 × AMD EPYC 9654, 192
 cores, 768 GB) unless said otherwise. The headline numbers are those of
-`docs/bench.md`, which measures every proof at one commit, `aca4a28`; that note was
-being edited when this part was written, and its tables are the reference.
+`docs/bench.md`, which measures every proof at one commit, `aca4a28`, and its tables
+are the reference. The code has changed since only in the verifier of TACO's query
+statistics (`e72356a`) and by removals (`8ff21b1`); the proofs are the same, byte for
+byte, as the fingerprint of `examples/fingerprint.txt` shows.
 
 ## 8.1 Where the cost of a proof goes
 
@@ -25,7 +27,7 @@ limbs of 18 bits take a fifth off a query at `N = 128`, while the one-time phase
 limbs of 22 bits from `N = 256` on (`docs/speed.md`, Section 7). The defaults of the
 binary follow: `Settings::query` with limbs of 18 bits and every quotient committed,
 `Settings::one_time` with limbs of 22 bits, quotients reduced through and wide tables of
-up to `2^26` rows (`src/tabpfn.rs:246-276`).
+up to `2^26` rows (`src/tabpfn.rs:245-275`).
 
 ## 8.2 Memory
 

@@ -1,8 +1,8 @@
 # Part 10. Module map
 
-This part lists every source file of the crate at `aca4a28`, in dependency order, with
+This part lists every source file of the crate at `8ff21b1`, in dependency order, with
 what it is for and its size in lines. The crate is one library, `zktfm`
-(`src/lib.rs`), and one binary (`src/main.rs`), about 35,000 lines in all. Plonky3 is
+(`src/lib.rs`), and one binary (`src/main.rs`), about 33,600 lines in all. Plonky3 is
 pinned at `0.9.0-rc.1` and used only behind our own traits: `p3-field` and
 `p3-goldilocks` for the field, `p3-sumcheck` for the round engines, `p3-challenger`
 for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WHIR
@@ -152,7 +152,7 @@ for the transcript, `p3-whir`, `p3-merkle-tree`, `p3-dft` and `p3-commit` for WH
   and `ByteHash` for the transcript and the digests.
 - `src/profile.rs` (151): the stages and timings printed under `ZKTFM_PROFILE`, with the
   resident memory.
-- `src/lib.rs` (32): the crate root and its module list.
+- `src/lib.rs` (34): the crate root and its module list.
 - `src/main.rs` (2,127): the commands `check-export`, `check-model`, `commit-params`,
   `prove-online`, `prove-prep`, `prove-offline` and `verify-offline`, the last five
   under `--pcs whir` (default) or `trivial`.
@@ -164,4 +164,4 @@ fingerprint of the proofs (`fingerprint.rs`, `fingerprint.txt`), the hash benchm
 (`hashes.rs`) and the memory count of a graph (`memory.rs`), and `scripts/` the SLURM
 jobs of each milestone. The microbenchmarks of M3 (`zktfm bench`, `benches/`), the
 command `prove-toy`, the ensembles of M10a, the v1 semantics and the cost-only tests of
-WHIR were removed after `64e8ea0`.
+WHIR were removed in `8ff21b1`.

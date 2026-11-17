@@ -3,14 +3,14 @@
 This part follows a query and a one-time phase of TabPFN v2 through the code, from the
 command line to the last opening, naming the function at each step. It is the
 counterpart of DeepProve's Figure 2. TACO's one-time phase follows the same steps with
-`prove_offline_taco` (`src/main.rs:2251`) and `tabpfn::taco_offline`, and its query is a
+`prove_offline_taco` (`src/main.rs:1762`) and `tabpfn::taco_offline`, and its query is a
 v2 query with `com_Wf` (Part 7).
 
 ## 9.1 Setup, once per checkpoint
 
-`zktfm commit-params` (`commit_params`, `src/main.rs:582`):
+`zktfm commit-params` (`commit_params`, `src/main.rs:514`):
 
-1. `Params::load` reads `params.safetensors` (`src/model/export.rs:265`);
+1. `Params::load` reads `params.safetensors` (`src/model/export.rs:266`);
 2. `tabpfn::commit_params` (`src/tabpfn/setup.rs:569`) builds the tensors of `com_W`
    (`param_tensors`, `src/tabpfn/setup.rs:545`), groups them into the whole and the
    parts (`com_w_groups`, `src/tabpfn/setup.rs:483`), commits each group
@@ -26,7 +26,7 @@ trusts the checkpoint would.
 
 ## 9.2 A query
 
-`zktfm prove-online --run R --row i` (`prove_online`, `src/main.rs:632-857`):
+`zktfm prove-online --run R --row i` (`prove_online`, `src/main.rs:564-834`):
 
 1. *Load.* `Params::load` and `Run::load`, `Run::check_against`;
 2. *`com_W`.* `tabpfn::commit_params`, as above;
@@ -36,14 +36,14 @@ trusts the checkpoint would.
    digest to be the one `verify-offline` returned;
 4. *Transcript.* `pcs.transcript(b"zktfm-query")`, a BLAKE2s-256 hash chain seeded with
    the label (`src/sumcheck/transcript.rs:132`);
-5. *Prove.* `tabpfn::prove_rows` (`src/tabpfn.rs:406`), i.e. `prove_rows_from`
-   (`src/tabpfn.rs:456-524`):
+5. *Prove.* `tabpfn::prove_rows` (`src/tabpfn.rs:405`), i.e. `prove_rows_from`
+   (`src/tabpfn.rs:455-523`):
    1. `graph_from` → `QueryGraph::build_from` (`src/tabpfn/query.rs:319`):
       `Arith::new` checks the format and registers the tables (`src/tabpfn/arith.rs:108`);
       `embed`, then per block `feature_block` and `item_block`, each made of
       `Arith::linear`, `Arith::attention` (`softmax`, `division`), `Arith::layernorm` and
       `Arith::mlp`; then the head; `Builder::finish` groups the lookup sites into LogUp
-      instances and adds the multiplicity nodes (`src/gkr/graph.rs:1011`);
+      instances and adds the multiplicity nodes (`src/gkr/graph.rs:1002`);
    2. `row_witness` (`src/tabpfn/advice.rs:494`) runs `model::forward::phase_b` with a
       sink which keeps every traced tensor, checks the logits against the export, and
       derives the advice the model drops (remainders, maxima, exponential remainders,
@@ -52,8 +52,8 @@ trusts the checkpoint would.
    3. `gkr::complete` (`src/gkr/witness.rs:505`) derives the limbs and the
       multiplicities, and fails on a value outside its range or a tuple outside its
       table;
-   4. `prove_with_stats` (`src/tabpfn.rs:604`) observes the digests of `com_W` and
-      `com_KV` (`observe_digests`, `src/tabpfn.rs:558`) and calls `gkr::prove_batch`
+   4. `prove_with_stats` (`src/tabpfn.rs:603`) observes the digests of `com_W` and
+      `com_KV` (`observe_digests`, `src/tabpfn.rs:557`) and calls `gkr::prove_batch`
       with the whole of `com_W` and `com_KV` as known commitments and the public inputs
       as values;
 6. *The graph prover.* `prove_bound` (`src/gkr/proof.rs:649`) evaluates every derived
@@ -65,7 +65,7 @@ trusts the checkpoint would.
       members, the public values and the outputs (`src/gkr/proof.rs:482`);
    2. `pcs.commit_lean` commits all the advice in one group, which is observed;
    3. `prove_lookups` (`src/gkr/proof.rs:987`): per instance, `logup::instance::prove`
-      (`src/logup/instance.rs:676`) binds the shape, grinds, draws `α` and `β`, and per
+      (`src/logup/instance.rs:672`) binds the shape, grinds, draws `α` and `β`, and per
       stack builds the fraction tree above its leaves, sends the root, reduces it with
       `fraction::prove_lean` and sends the columns at the leaf point; then the table's
       tree. The claims go to the claim manager;
@@ -79,7 +79,7 @@ trusts the checkpoint would.
       (`src/pcs/whir.rs:343`): per commitment the box values and `batch_stack`, then
       `tree::unify_prove` to one point and `tree::whir_prove`, one WHIR run for the
       combination of every claimed stack of every commitment;
-7. *Verify.* `tabpfn::verify_rows` (`src/tabpfn.rs:661`) on a fresh `zktfm-query`
+7. *Verify.* `tabpfn::verify_rows` (`src/tabpfn.rs:660`) on a fresh `zktfm-query`
    transcript: the digests of `com_W` and `com_KV` recomputed and compared, the graph
    built from the metadata and the sizes, `public` for each row, `observe_digests`,
    then `gkr::verify_batch` (`src/gkr/proof.rs:1368`), which replays the same walk:
@@ -109,18 +109,18 @@ prove-online
 
 ## 9.3 The one-time phase of TabPFN v2, prepared and by chunks
 
-*Preprocessing* (`zktfm prove-prep`, `prove_prep`, `src/main.rs:947`):
-`prep::commit_raw` commits `com_R` (`src/tabpfn/prep.rs:766`); `prep::prove`
-(`src/tabpfn/prep.rs:1680`) builds `prep_graph` (`src/tabpfn/prep.rs:1083`), fits the
-statistics and checks them against the export (`check_run`, `src/tabpfn/prep.rs:551`,
+*Preprocessing* (`zktfm prove-prep`, `prove_prep`, `src/main.rs:924`):
+`prep::commit_raw` commits `com_R` (`src/tabpfn/prep.rs:667`); `prep::prove`
+(`src/tabpfn/prep.rs:1538`) builds `prep_graph` (`src/tabpfn/prep.rs:984`), fits the
+statistics and checks them against the export (`check_run`, `src/tabpfn/prep.rs:482`,
 through `Stats::fit`, which refuses labels other than the class codes,
-`src/tabpfn/prep.rs:373`), commits `com_X` and `com_S` (`PrepCommitments`,
-`src/tabpfn/prep.rs:1608`), derives the advice, and proves the graph on the transcript `zktfm-prep`
+`src/tabpfn/prep.rs:304`), commits `com_X` and `com_S` (`PrepCommitments`,
+`src/tabpfn/prep.rs:1469`), derives the advice, and proves the graph on the transcript `zktfm-prep`
 seeded with the digest of `com_R`, `com_X` and `com_S`; `prep::verify`
-(`src/tabpfn/prep.rs:1732`) returns `com_X` and `com_S` with their digests.
+(`src/tabpfn/prep.rs:1590`) returns `com_X` and `com_S` with their digests.
 
 *Statement, once per node* (`zktfm prove-offline --prepare DIR`, `prove_offline`,
-`src/main.rs:1192`):
+`src/main.rs:1173`):
 
 1. `Params::load`, `Run::load`, `train_dims`, `offline_plan` (the chunks of the cut);
 2. `commit_params` and `offline::commit_inputs` (`com_X`, `src/tabpfn/offline.rs:54`);
@@ -157,10 +157,10 @@ seeded with the digest of `com_R`, `com_X` and `com_S`; `prep::verify`
       the boundary groups it reads); then `gkr::prove_evaluated`
       (`src/gkr/proof.rs:683`) → `prove_values`, the walk of Section 9.2, item 6;
 6. the chunk is written to `chunk-<index>.json` with the statement, the cut, `com_KV`
-   and the boundaries' commitments (`src/main.rs:1330-1350`).
+   and the boundaries' commitments (`src/main.rs:1311-1331`).
 
 *Verification* (`zktfm verify-offline --proofs P`, `verify_offline`,
-`src/main.rs:1092-1188`): `commit_params` and `commit_inputs` from the export,
+`src/main.rs:1073-1169`): `commit_params` and `commit_inputs` from the export,
 `TrustedTraining::of`; every chunk file read and required to share one statement, cut,
 `com_KV` and set of boundaries; the chunks ordered by the cut, a duplicate or a stray
 file refused; then `offline::verify` (`src/tabpfn/offline.rs:895`): `Statement::new`
@@ -183,6 +183,6 @@ For TACO, `prove-offline --taco` runs the preprocessing proof, the passes of bot
 networks (`net_pass`, `src/tabpfn/chunk_advice.rs:138`), the commitments of `com_KVg_0`,
 `com_Z_0`, `com_KV` and both sets of boundaries, and the TACO statement digest in
 `OneTime::new`, then proves the chunks `g0 block i`, `g0 rows K` and `f all`; and
-`verify-offline --taco` calls `taco_offline::verify` (`src/main.rs:2504-2600`).
+`verify-offline --taco` calls `taco_offline::verify` (`src/main.rs:2016-2113`).
 
 In the next part, we list every source file and what it is for.

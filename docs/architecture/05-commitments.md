@@ -82,7 +82,7 @@ A committed tensor which no edge defines must be zero off its real positions (Pa
 WHIR does not see the values, so the adapter commits the real positions only
 (`src/pcs/whir.rs:14-24`). The real box of a tensor, the product over its axes of
 `[0, size)`, is the disjoint union of aligned boxes of power-of-two sides, one per
-choice of a set bit of each size (`boxes`, `src/pcs/whir.rs:913`). For example, 192
+choice of a set bit of each size (`boxes`, `src/pcs/whir.rs:893`). For example, 192
 lanes padded to 256 are `[0, 128)` and `[128, 192)`, and a tensor of 40 tokens and 192
 lanes has four boxes. The multilinear extension of the zero-padded tensor at a point
 `r` is then
@@ -95,7 +95,7 @@ the opening sends. The verifier checks the sum against the claim. As such, the p
 positions are zero by construction: nothing is committed there, and a claim which
 counts a nonzero padded value is refused by the sum. A tensor which may be nonzero on
 its padding, a committed derived tensor, is one table of its padded size. The test
-`boxes_tile_the_real_positions` checks the identity (`src/pcs/whir.rs:2042`).
+`boxes_tile_the_real_positions` checks the identity (`src/pcs/whir.rs:1740`).
 
 This plays the role of DeepProve's padding of `d/h` to a power of two (Section 4.3.5,
 "Handling the case when d/h is not a power of two"), with one difference: DeepProve
@@ -110,7 +110,7 @@ that every box is an aligned slice: the stack at a point whose leading coordinat
 the box's selector. Both sides derive the stacks from the members alone. A claim on a
 box is then a claim on its stack at a point with Boolean leading coordinates, and the
 claims on one stack are batched into one by the `batch` driver of Part 3
-(`batch_stack`, `src/pcs/whir.rs:1534`), whose weights fill only the slice of each
+(`batch_stack`, `src/pcs/whir.rs:1514`), whose weights fill only the slice of each
 claim. An opening is therefore linear in the number of boxes: an earlier adapter which
 gave WHIR one table and one claim per box grew with the square of the claims, 9.2 s to
 open 4096 claims (`docs/whir.md`, "Openings").
@@ -309,12 +309,12 @@ of challenges runs through a whole proof, every challenge follows every earlier 
 and an opening replayed from another statement is refused.
 
 Each proof starts its transcript with a label: `zktfm-query` for a query
-(`src/main.rs:707`), `zktfm-offline` then the statement digest and the chunk's label for
+(`src/main.rs:655`), `zktfm-offline` then the statement digest and the chunk's label for
 a chunk of TabPFN v2 (`src/tabpfn/offline.rs:477`), `zktfm-taco-offline` likewise for
-TACO (`src/tabpfn/taco_offline.rs:352`), and `zktfm com_W views` for the views proof
+TACO (`src/tabpfn/taco_offline.rs:353`), and `zktfm com_W views` for the views proof
 (`src/tabpfn/setup.rs:754`). A query observes the digests of `com_W`, `com_KV` and, for a
 raw row, `com_S` before the graph's own binding (`observe_digests`,
-`src/tabpfn.rs:558`).
+`src/tabpfn.rs:557`).
 
 *Grinding.* The grinding of WHIR (16 bits per round) and of LogUp (Part 4) searches for
 the smallest valid witness rather than the first one a thread meets
