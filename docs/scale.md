@@ -240,6 +240,7 @@ excess over the cut by blocks is one WHIR proof per chunk, 201 against 14, and t
 proof of the leaves of each boundary commitment. The fraction trees of the lookups are
 now made above their leaves, which lowers the peak of a block chunk at N = 4096 from
 74 to 63 GB with the same proofs (`memory.md`, Section 5).
+The benchmarks of this note, measured again at one commit, `aca4a28`, are in `bench.md`.
 
 ## Reproducing
 
