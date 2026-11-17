@@ -460,6 +460,47 @@ fn small_case_end_to_end() {
         &mut new_transcript(b"zktfm-query"),
     )
     .unwrap();
+
+    // The same query from its raw row, against the com_Sq the verifier derives from
+    // the accepted com_S_0 and shard 0's statistics in the clear; forged statistics
+    // are refused before any proof is read.
+    let com_sq = zktfm::tabpfn::taco::commit_query_stats(&pcs, &view, &q).unwrap();
+    let mut tp = new_transcript(b"zktfm-query");
+    let (queries, qproof, _) = zktfm::tabpfn::taco::prove_queries(
+        &pcs,
+        f,
+        &s.checkpoint.com_wf,
+        &one.com_kv,
+        Some(&com_sq),
+        &view,
+        &[0],
+        &settings,
+        &mut tp,
+    )
+    .unwrap();
+    let shard0 = zktfm::tabpfn::prep::Stats {
+        test_target: s.run.shards[0].prep.test_target,
+        ..q.stats.clone()
+    };
+    let derived = accepted.query_stats(&pcs, &shard0).unwrap();
+    zktfm::tabpfn::taco::verify_queries(
+        &pcs,
+        f,
+        &TrustedCheckpoint::of(&s.checkpoint),
+        &trusted_q,
+        Some(&derived),
+        &queries,
+        &settings,
+        &qproof,
+        &mut new_transcript(b"zktfm-query"),
+    )
+    .unwrap();
+    let mut forged = shard0.clone();
+    forged.mean.data[0] += 1;
+    assert!(matches!(
+        accepted.query_stats(&pcs, &forged),
+        Err(TabpfnError::Statement(_))
+    ));
 }
 
 // -------------------------------------------------------------------------------------

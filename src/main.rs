@@ -194,6 +194,12 @@ enum Command {
         /// run's cache commits to another.
         #[arg(long)]
         trust_com_kv: Option<String>,
+        /// With `--raw`, the digest of the statistics which the verifier of the
+        /// training set returned: of `com_S` from `prove-prep`, or under TACO of
+        /// `com_S_0` from `verify-offline`, from which the verifier derives `com_Sq`
+        /// itself. Without it, the export's statistics are trusted as committed.
+        #[arg(long)]
+        trust_com_s: Option<String>,
     },
     /// Prove and verify the preprocessing of a run (M9): that the model inputs of its
     /// training rows (`com_X`) and its statistics (`com_S`) are those of its raw rows
@@ -414,6 +420,7 @@ fn main() -> anyhow::Result<()> {
             batch,
             raw,
             trust_com_kv,
+            trust_com_s,
         } => {
             let settings = Settings {
                 policy: parse_policy(&policy)?,
@@ -437,6 +444,7 @@ fn main() -> anyhow::Result<()> {
                 &cache_openings,
                 raw,
                 trust_com_kv.as_deref(),
+                trust_com_s.as_deref(),
             ))
         }
         Command::ProvePrep { dir, run, pcs } => {
@@ -639,12 +647,14 @@ fn prove_online<P: Pcs<F, EF>>(
     cache_openings: &[usize],
     raw: bool,
     trust_com_kv: Option<&str>,
+    trust_com_s: Option<&str>,
 ) -> anyhow::Result<()> {
     let taco = is_taco(&dir);
     anyhow::ensure!(
         taco || trust_com_kv.is_none(),
         "--trust-com-kv is TACO's (T3)"
     );
+    anyhow::ensure!(raw || trust_com_s.is_none(), "--trust-com-s is for --raw");
     let start = Instant::now();
     let (params, run, checkpoint) = if taco {
         // TACO (T2): the predictor's file, and the run of the queries in the layout of
@@ -654,6 +664,20 @@ fn prove_online<P: Pcs<F, EF>>(
         tr.check_against(&tp)?;
         let q = tabpfn::taco::check_inputs(&tp, &tr)?;
         let run = tabpfn::taco::query_run(&tr, &q)?;
+        // The statistics in the clear which com_S_0 commits to: shard 0's, its target
+        // the M9 test target, at the shard's sizes as the one-time verifier derives them.
+        let sizes = tabpfn::taco_offline::Sizes::of(
+            tabpfn::QueryDims {
+                n: tr.dims.N,
+                g: tr.dims.G,
+            },
+            tr.dims.r,
+            tr.dims.N_max,
+        )?;
+        let shard0 = prep::Stats {
+            test_target: tr.shards[0].prep.test_target,
+            ..q.stats.clone()
+        };
         let rate = zktfm::model::taco_export::Defaults {
             r: tr.dims.r,
             n_max: tr.dims.N_max,
@@ -667,7 +691,7 @@ fn prove_online<P: Pcs<F, EF>>(
             rate.n_max,
             start.elapsed().as_secs_f64()
         );
-        (tp.f.clone(), run, Some((tp, rate, q)))
+        (tp.f.clone(), run, Some((tp, rate, q, sizes, shard0)))
     } else {
         let params = Params::load(&dir.join("params.safetensors"))?;
         let run = Run::load(&dir.join(format!("run_{name}.safetensors")))?;
@@ -676,7 +700,7 @@ fn prove_online<P: Pcs<F, EF>>(
     };
     let start = Instant::now();
     let (com_w, checkpoint) = match checkpoint {
-        Some((tp, rate, q)) => {
+        Some((tp, rate, q, sizes, shard0)) => {
             let c = tabpfn::taco::commit_checkpoint(pcs, &tp, &rate)?;
             let trusted = tabpfn::taco::TrustedCheckpoint::of(&c);
             println!(
@@ -685,7 +709,7 @@ fn prove_online<P: Pcs<F, EF>>(
                 c.com_wg.hex_digest(),
                 c.com_wf.hex_digest()
             );
-            (c.com_wf, Some((trusted, q)))
+            (c.com_wf, Some((trusted, q, sizes, shard0)))
         }
         None => (tabpfn::commit_params(pcs, &params)?, None),
     };
@@ -707,14 +731,12 @@ fn prove_online<P: Pcs<F, EF>>(
     let mut tp = pcs.transcript(b"zktfm-query");
     let (row, batch) = (rows.start, rows.len());
     let rows: Vec<usize> = rows.collect();
-    // A benchmark shortcut: com_S is committed from the export's statistics, without
-    // the preprocessing proof which a verifier of the training set would require
-    // (`prove-prep`); the query's proof is the same either way. Under TACO it is
-    // com_Sq, the statistics of shard 0 with the target of a query, which T4 derives
-    // from com_S_0 in the one-time phase.
+    // The prover's statistics: com_S, committed from the export's statistics, or under
+    // TACO com_Sq, those of shard 0 with the target of a query. The verifier below
+    // checks com_S, or com_S_0 from which it derives com_Sq, against --trust-com-s.
     let stats = match (raw, &checkpoint) {
         (false, _) => None,
-        (true, Some((_, q))) => Some((
+        (true, Some((_, q, _, _))) => Some((
             tabpfn::taco::commit_query_stats(pcs, &run, q)?,
             q.schema.clone(),
         )),
@@ -750,17 +772,48 @@ fn prove_online<P: Pcs<F, EF>>(
     let trusted = tabpfn::Trusted::of(&com_w, &com_kv)?;
     let start = Instant::now();
     let mut tv = pcs.transcript(b"zktfm-query");
-    let stats_trusted = stats
-        .as_ref()
-        .map(|(com_s, schema)| prep::TrustedStats::of(com_s, schema.clone()));
+    // The statistics the verifier trusts: com_S, or under TACO com_Sq derived from
+    // com_S_0, refused unless the digest is the one --trust-com-s gives.
+    let trust = |what: &str, digest: String| -> anyhow::Result<()> {
+        match trust_com_s {
+            Some(want) => {
+                anyhow::ensure!(
+                    digest == want,
+                    "the run's statistics commit to {what} {digest}, not to the proven {want}"
+                );
+                println!("{what} {want}: the statistics of the proven training set");
+            }
+            None => println!("{what} {digest}: the export's statistics, trusted as committed"),
+        }
+        Ok(())
+    };
+    let query_stats = match (&stats, &checkpoint) {
+        (Some((_, schema)), Some((_, _, sizes, shard0))) => {
+            let com_s0 = prep::commit_stats(pcs, schema, sizes.shard, shard0)?;
+            trust("com_S_0", com_s0.hex_digest())?;
+            let com_s0 = prep::TrustedStats::of(&com_s0, schema.clone());
+            Some(tabpfn::taco::TrustedQueryStats::derive(
+                pcs,
+                &com_s0,
+                sizes.shard,
+                sizes.k,
+                shard0,
+            )?)
+        }
+        (Some((com_s, _)), None) => {
+            trust("com_S", com_s.hex_digest())?;
+            None
+        }
+        (None, _) => None,
+    };
     match (&stats, &checkpoint) {
         // TACO (T2): one entry point, which binds com_W to the checkpoint first.
-        (_, Some((c, _))) => tabpfn::taco::verify_queries(
+        (_, Some((c, _, _, _))) => tabpfn::taco::verify_queries(
             pcs,
             &params,
             c,
             &trusted,
-            stats_trusted.as_ref(),
+            query_stats.as_ref(),
             &queries,
             settings,
             &proof,
@@ -963,6 +1016,10 @@ fn prove_prep<P: Pcs<F, EF>>(pcs: &P, dir: PathBuf, name: &str) -> anyhow::Resul
     let accepted = prep::verify(pcs, &params, &trusted, &settings, &proof)?;
     let verifier = start.elapsed().as_secs_f64();
     anyhow::ensure!(accepted.com_x_digest == com.com_x.digest());
+    println!(
+        "com_S digest {}, which prove-online --raw --trust-com-s takes",
+        hex(&accepted.stats.digest)
+    );
     let size = prep::proof_size(pcs, &proof);
     let prover = report.prove.as_secs_f64();
     println!(
@@ -2499,8 +2556,9 @@ fn prove_offline_taco<P: Pcs<F, EF>>(
 
 /// `verify-offline --taco`: the chunk files of `proofs`, one statement, every chunk
 /// of it once, accepted by `taco_offline::verify` against the checkpoint and `com_R`
-/// remade from the export, which the verifier trusts. Prints the digest of `com_KV`
-/// it returns, which `prove-online --taco --trust-com-kv` takes.
+/// remade from the export, which the verifier trusts. Prints the digests of `com_KV`
+/// and `com_S_0` it returns, which `prove-online --taco --trust-com-kv` and
+/// `--raw --trust-com-s` take.
 fn verify_offline_taco<P>(
     pcs: &P,
     dir: PathBuf,
@@ -2591,9 +2649,10 @@ where
         proof.chunks.len(),
     );
     println!(
-        "checkpoint and com_R {trust:.3} s, reading {} files of {bytes} B {read:.3} s, verifier {verify:.3} s, chunk proofs {size} B; com_KV digest {}",
+        "checkpoint and com_R {trust:.3} s, reading {} files of {bytes} B {read:.3} s, verifier {verify:.3} s, chunk proofs {size} B; com_KV digest {}, com_S_0 digest {}",
         paths.len(),
-        hex(&accepted.com_kv_digest)
+        hex(&accepted.com_kv_digest),
+        hex(&accepted.stats.digest)
     );
     Ok(())
 }

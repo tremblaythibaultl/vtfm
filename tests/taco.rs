@@ -26,8 +26,8 @@ use zktfm::poly::{EF, Evals, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::prep::{self, Stats, TrustedStats};
 use zktfm::tabpfn::taco::{
-    self, Checkpoint, QueryStats, TrustedCheckpoint, check_inputs, checkpoint_digest,
-    commit_checkpoint, commit_query_stats, query_run,
+    self, Checkpoint, QueryStats, TrustedCheckpoint, TrustedQueryStats, check_inputs,
+    checkpoint_digest, commit_checkpoint, commit_query_stats, query_run,
 };
 use zktfm::tabpfn::{
     self, ComW, Commitments, Query, QueryDims, Settings, TabpfnError, Trusted, cache_tensor,
@@ -733,8 +733,17 @@ impl Setup {
         Trusted::of(&self.checkpoint.com_wf, &self.com_kv).unwrap()
     }
 
-    fn stats(&self, t: &Queries) -> TrustedStats<<TrivialPcs as Pcs<F, EF>>::Commitment> {
-        TrustedStats::of(&self.com_sq, t.q.schema.clone())
+    /// `com_Sq` as the verifier of queries derives it from `com_S_0`, shard 0's
+    /// statistics with its own target at its sizes.
+    fn stats(&self, t: &Queries) -> TrustedQueryStats<<TrivialPcs as Pcs<F, EF>>::Commitment> {
+        let pcs = TrivialPcs;
+        let (shard, stats) = shard0_stats(t);
+        let com_s0 = prep::commit_stats(&pcs, &t.q.schema, shard, &stats).unwrap();
+        let com_s0 = TrustedStats::of(&com_s0, t.q.schema.clone());
+        let derived =
+            TrustedQueryStats::derive(&pcs, &com_s0, shard, t.run.dims.K_tot, &stats).unwrap();
+        assert_eq!(derived.stats().digest, self.com_sq.digest());
+        derived
     }
 }
 
@@ -1250,7 +1259,10 @@ fn stats_weights_and_cache_are_bound() {
         f,
         &TrustedCheckpoint::of(&s.checkpoint),
         &s.trusted(),
-        Some(&TrustedStats::of(&com_sq1, target1.schema.clone())),
+        Some(&TrustedQueryStats::unchecked(TrustedStats::of(
+            &com_sq1,
+            target1.schema.clone(),
+        ))),
         std::slice::from_ref(&query),
         &settings,
         &proof,
@@ -1324,4 +1336,81 @@ fn stats_weights_and_cache_are_bound() {
         matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().starts_with("rejected: cache")),
         "{result:?}"
     );
+}
+
+/// Shard 0's sizes and the statistics `com_S_0` commits to: those of the queries with
+/// the M9 test target.
+fn shard0_stats(t: &Queries) -> (QueryDims, Stats) {
+    let shard = QueryDims {
+        n: t.run.shards[0].meta.n,
+        g: t.run.dims.G,
+    };
+    let stats = Stats {
+        test_target: t.run.shards[0].prep.test_target,
+        ..t.q.stats.clone()
+    };
+    (shard, stats)
+}
+
+/// The verifier of queries derives `com_Sq` from the accepted `com_S_0` and the
+/// statistics in the clear, under the trivial commitment and WHIR: the honest
+/// statistics give the prover's `com_Sq`, and forged ones, a `com_S_0` of other
+/// statistics, the statistics of the queries themselves (target 0) and other sizes are
+/// refused.
+#[test]
+fn query_stats_derive_from_com_s0() {
+    let Some(dir) = exports() else { return };
+    let t = queries(&dir, SMALL_CASE);
+    fn check<P: Pcs<F, EF>>(pcs: &P, t: &Queries)
+    where
+        P::Commitment: PartialEq,
+    {
+        let (shard, stats) = shard0_stats(t);
+        let k = t.run.dims.K_tot;
+        let schema = &t.q.schema;
+        let com_s0 = prep::commit_stats(pcs, schema, shard, &stats).unwrap();
+        let trusted = TrustedStats::of(&com_s0, schema.clone());
+        let derived = TrustedQueryStats::derive(pcs, &trusted, shard, k, &stats).unwrap();
+        let prover = commit_query_stats(pcs, &t.view, &t.q).unwrap();
+        assert_eq!(derived.stats().digest, prover.digest());
+        assert!(derived.stats().com_s == *prover.commitment());
+
+        let refused = |stats: &Stats, shard: QueryDims, trusted: &TrustedStats<P::Commitment>| {
+            matches!(
+                TrustedQueryStats::derive(pcs, trusted, shard, k, stats),
+                Err(TabpfnError::Statement(_))
+            )
+        };
+        // 1. A mean moved by one unit.
+        let mut forged = stats.clone();
+        forged.mean.data[0] += 1;
+        assert!(refused(&forged, shard, &trusted));
+        // 2. A divisor doubled.
+        let mut forged = stats.clone();
+        forged.divisor.data[0] *= 2;
+        assert!(refused(&forged, shard, &trusted));
+        // 3. An imputed value moved.
+        let mut forged = stats.clone();
+        forged.impute.data[0] += 1;
+        assert!(refused(&forged, shard, &trusted));
+        // 4. The statistics of the queries, target 0, in place of com_S_0's.
+        assert!(refused(&t.q.stats, shard, &trusted));
+        // 5. The honest statistics at other sizes.
+        let other = QueryDims {
+            n: shard.n + 1,
+            ..shard
+        };
+        assert!(refused(&stats, other, &trusted));
+        // 6. A com_S_0 of other statistics, which the honest ones do not open.
+        let mut moved = stats.clone();
+        moved.mean.data[0] += 1;
+        let com_other = prep::commit_stats(pcs, schema, shard, &moved).unwrap();
+        assert!(refused(
+            &stats,
+            shard,
+            &TrustedStats::of(&com_other, schema.clone())
+        ));
+    }
+    check(&TrivialPcs, &t);
+    check(&zktfm::pcs::WhirPcs::default(), &t);
 }

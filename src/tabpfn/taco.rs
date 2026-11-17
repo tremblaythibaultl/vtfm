@@ -12,8 +12,8 @@
 //! so that the graph, the advice, the prover and the verifier of `tabpfn` serve
 //! unchanged. `com_Sq` is the statistics of shard 0 with the target of a query set to
 //! 0, the target of TACO's test row (Decision 6 of `taco.md`); the query graph reads
-//! the target from it as it reads `com_S` today. That `com_Sq` derives from `com_S_0`
-//! is the one-time phase's to prove (T4).
+//! the target from it as it reads `com_S` today. The verifier derives `com_Sq` from the
+//! accepted `com_S_0` and the statistics in the clear (`TrustedQueryStats::derive`).
 //!
 //! `check_inputs` remakes every model input of a run from its raw rows: the statistics
 //! of each shard, refitted, its training features and targets, and the query rows
@@ -346,10 +346,59 @@ pub fn commit_query_stats<P: Pcs<F, EF>>(
     prep::commit_stats(pcs, &q.schema, query_dims(run), &q.stats)
 }
 
+/// `com_Sq` as a verifier of raw queries trusts it. Only `derive` makes one: from the
+/// statistics in the clear, which must be those of the `com_S_0` that the verifier of the
+/// one-time phase accepted, with their target set to 0 and committed at the queries'
+/// sizes. As such, the statistics a raw query is preprocessed under are those the
+/// preprocessing proof bound to the raw training rows `com_R`.
+#[derive(Clone, Debug)]
+pub struct TrustedQueryStats<C>(prep::TrustedStats<C>);
+
+impl<C: Clone + PartialEq> TrustedQueryStats<C> {
+    /// `com_Sq` from `stats`, refused unless `stats` committed at the shard's sizes
+    /// `shard` is `com_S_0`, commitment and digest. The commitments are
+    /// deterministic, so that the verifier commits again rather than opens.
+    pub fn derive<P: Pcs<F, EF, Commitment = C>>(
+        pcs: &P,
+        com_s0: &prep::TrustedStats<C>,
+        shard: QueryDims,
+        k_tot: usize,
+        stats: &Stats,
+    ) -> Result<Self> {
+        let again = prep::commit_stats(pcs, &com_s0.schema, shard, stats)?;
+        if again.digest != com_s0.digest || again.commitment() != &com_s0.com_s {
+            return Err(statement(
+                "the statistics of the queries are not those com_S_0 commits to".into(),
+            ));
+        }
+        let query = Stats {
+            test_target: 0,
+            ..stats.clone()
+        };
+        let dims = QueryDims {
+            n: k_tot,
+            g: shard.g,
+        };
+        let com_sq = prep::commit_stats(pcs, &com_s0.schema, dims, &query)?;
+        Ok(Self(prep::TrustedStats::of(&com_sq, com_s0.schema.clone())))
+    }
+
+    /// A `com_Sq` trusted as given, for the tests of the query's graph alone: it binds
+    /// no statistics to the one-time phase.
+    #[doc(hidden)]
+    pub fn unchecked(stats: prep::TrustedStats<C>) -> Self {
+        Self(stats)
+    }
+
+    pub fn stats(&self) -> &prep::TrustedStats<C> {
+        &self.0
+    }
+}
+
 /// The proof of queries of a run of `query_run` against `com_Wf` and the predictor's
 /// cache, from their model inputs, or from their raw rows against `com_Sq`. The rows'
-/// model inputs must be those their raw rows give under `com_Sq`'s statistics; the
-/// statistics themselves are the one-time phase's to bind (T4).
+/// model inputs must be those their raw rows give under `com_Sq`'s statistics, which
+/// the verifier derives from `com_S_0` (`TrustedQueryStats::derive`).
 #[allow(clippy::too_many_arguments)]
 pub fn prove_queries<P, T>(
     pcs: &P,
@@ -376,14 +425,15 @@ where
 /// Accept the proof of queries of a TACO checkpoint, the one entry point of their
 /// verifier: `com_W` must be `com_Wf` of the trusted checkpoint
 /// (`TrustedCheckpoint::check_com_wf`), and the proof is then that of TabPFN v2's
-/// queries, from their model inputs, or from their raw rows against `com_Sq`.
+/// queries, from their model inputs, or from their raw rows against the `com_Sq` it
+/// derived from `com_S_0`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_queries<P, T>(
     pcs: &P,
     f: &Params,
     checkpoint: &TrustedCheckpoint,
     trusted: &super::Trusted<P::Commitment>,
-    stats: Option<&prep::TrustedStats<P::Commitment>>,
+    stats: Option<&TrustedQueryStats<P::Commitment>>,
     queries: &[Query],
     settings: &Settings,
     proof: &ProofOf<P>,
@@ -395,7 +445,9 @@ where
 {
     checkpoint.check_com_wf(f, &trusted.com_w)?;
     match stats {
-        Some(stats) => super::verify_raw_rows(pcs, f, trusted, stats, queries, settings, proof, t),
+        Some(stats) => {
+            super::verify_raw_rows(pcs, f, trusted, &stats.0, queries, settings, proof, t)
+        }
         None => super::verify_rows(pcs, f, trusted, queries, settings, proof, t),
     }
 }

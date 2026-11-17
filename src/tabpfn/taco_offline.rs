@@ -24,7 +24,8 @@
 //! that no chunk moves to another place, network or statement. The preprocessing
 //! proof keeps the transcript of M9, and the statement binds its outputs. On
 //! acceptance the verifier returns the digest of `com_KV`, which a verifier of
-//! queries trusts, and `com_S_0`, from which T4 derives `com_Sq`.
+//! queries trusts, and `com_S_0`, from which `OneTimeAccepted::query_stats` derives
+//! `com_Sq`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -1314,7 +1315,7 @@ impl<C: Clone + Serialize> TrustedOneTime<C> {
 
 /// What the verifier of the one-time phase outputs: the digest of `com_KV`, which a
 /// verifier of queries trusts with `com_Wf`, and `com_X_0` and `com_S_0` with their
-/// digests, from which T4 derives the statistics of the queries.
+/// digests, from which `query_stats` derives the statistics of the queries.
 #[derive(Clone, Debug)]
 pub struct OneTimeAccepted<C> {
     pub com_kv: C,
@@ -1336,6 +1337,25 @@ impl<C: Clone> OneTimeAccepted<C> {
             com_kv: self.com_kv.clone(),
             com_kv_digest: self.com_kv_digest,
         }
+    }
+
+    /// The `com_Sq` a verifier of raw queries trusts, from the statistics in the clear:
+    /// refused unless they are those of the accepted `com_S_0`.
+    pub fn query_stats<P: Pcs<F, EF, Commitment = C>>(
+        &self,
+        pcs: &P,
+        stats: &Stats,
+    ) -> Result<super::taco::TrustedQueryStats<C>>
+    where
+        C: PartialEq,
+    {
+        super::taco::TrustedQueryStats::derive(
+            pcs,
+            &self.stats,
+            self.sizes.shard,
+            self.sizes.k,
+            stats,
+        )
     }
 }
 
