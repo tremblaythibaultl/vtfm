@@ -11,6 +11,10 @@ set -euo pipefail
 REPO=${REPO:-$SLURM_SUBMIT_DIR}
 BINS=${BINS:-$REPO/bin}
 EXPORTS=${EXPORTS:-/lustre09/project/6066561/louistt/t2/exports}
+# The TACO exports are those of the model with the column embeddings drawn on CUDA,
+# its checkpoint's. $EXPORTS/taco holds the exports t2.md measured, made with the draws
+# of the CPU generator, i.e. another model (docs/bench.md); TACO=$EXPORTS/taco stages them.
+TACO=${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco_cuda}
 OUT=${OUT:-$REPO/t2/${SLURM_JOB_NAME}-${SLURM_JOB_ID}}
 mkdir -p "$OUT"
 
@@ -23,7 +27,8 @@ echo "node $(hostname), ${SLURM_CPUS_PER_TASK:-?} cores, job $SLURM_JOB_ID, out 
 # directory (taco, v2, v2p).
 stage() {
   mkdir -p "$SLURM_TMPDIR/exports"
-  cp -rL "$EXPORTS"/taco "$EXPORTS"/v2 "$EXPORTS"/v2p "$SLURM_TMPDIR/exports/"
+  cp -rL "$EXPORTS"/v2 "$EXPORTS"/v2p "$SLURM_TMPDIR/exports/"
+  cp -rL "$TACO" "$SLURM_TMPDIR/exports/taco"
   export ZKTFM_EXPORT_DIR=$SLURM_TMPDIR/exports
   export ZKTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/exports/taco
   export ZKTFM_EXPORT_DIR_V2=$SLURM_TMPDIR/exports/v2

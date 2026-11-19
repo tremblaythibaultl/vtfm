@@ -100,7 +100,7 @@ the target column `(0, −2^13)` (`query_public`, `src/tabpfn/prep.rs:878-922`).
 adds the imputation, the rounded division and the clamp of each cell, and the
 placement of the values and of `2^12 T`, 40 to 50 nodes in all; Part 4, Section 4.7,
 gives the relations and why a query cell needs a clamp rather than a range check. The
-raw row adds one opening, of `com_S`, and 1.1 to 1.8% of proof, with no measurable
+raw row adds one opening, of `com_S`, and 1.4 to 1.7% of proof, with no measurable
 prover cost (`docs/bench.md`, Table 4). The graph from there on is that of the model
 inputs, byte for byte.
 
@@ -111,7 +111,7 @@ Several rows of one training set are proven in one proof by `prove_rows`
 openings of `com_W` and `com_KV` and the table sides of the LogUp instances, whose
 multiplicities are summed over the rows and split by the prover into one share per row.
 `--batch k` of `prove-online` sets the number of rows. A batch of 8 TACO queries at
-`N = 8192` costs 8.09 s, 1.01 s per query, and 0.92 MB per query, against 1.60 s and
+`N = 8192` costs 8.12 s, 1.02 s per query, and 0.92 MB per query, against 1.61 s and
 1.55 MB for one (`docs/bench.md`, Table 4).
 
 ## 10.5 How a query reuses the one-time phase
@@ -138,7 +138,7 @@ the padded keys of the cache (`docs/taco.md`, Section 3). TACO keeps the archite
 v2 for its predictor, so that `a` and `b` are unchanged under invariant O3 (every site a
 query reads has at most the width of v2's), while `N'` falls from `N` to `K_tot`. At
 `N = 8192` and `r = 1%` the cache is of 82 keys. `docs/bench.md`, Table 1, measures a
-TACO query at 1.54 to 1.60 s and 1.50 to 1.55 MB at every `N` from 1024 to 8192, and a
+TACO query at 1.56 to 1.61 s and 1.50 to 1.55 MB at every `N` from 1024 to 8192, and a
 TabPFN v2 query at 3.03 s and 1.67 MB at `N = 2048`, growing by about 0.55 s per
 doubling of `N`. The `cargo test` suite compares the counts of both graphs at
 `N ∈ {128, 1024, 4096}` (invariant O2).

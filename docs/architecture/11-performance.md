@@ -4,10 +4,11 @@ This part gives, in brief, how the prover keeps its memory and time in hand, and
 the proofs cost. It assumes the constructions of Parts 6 to 10. It plays the role of DeepProve's Section 5. Every number is taken
 from the note named beside it, measured on Rorqual CPU nodes (2 × AMD EPYC 9654, 192
 cores, 768 GB) unless said otherwise. The headline numbers are those of
-`docs/bench.md`, which measures every proof at one commit, `aca4a28`, and its tables
-are the reference. The code has changed since only in the verifier of TACO's query
-statistics (`e72356a`) and by removals (`8ff21b1`); the proofs are the same, byte for
-byte, as the fingerprint of `examples/fingerprint.txt` shows.
+`docs/bench.md`, which measures TACO at `8cbfde9`, on the exports with the column
+embeddings drawn on CUDA, and TabPFN v2 at `aca4a28`, and its tables are the reference.
+Between the two commits the code changed only in the verifier of TACO's query
+statistics (`e72356a`) and by removals (`8ff21b1`); the proofs of TabPFN v2 are the
+same, byte for byte, as the fingerprint of `examples/fingerprint.txt` shows.
 
 ## 11.1 Where the cost of a proof goes
 
@@ -100,18 +101,19 @@ Table 11.1 is `docs/bench.md`, Table 1: the headline numbers on PhishingWebsites
 TACO with one shard at `r = 1%`, every one-time phase cut by blocks and accepted by
 `verify-offline`, every query proven and verified at 16 threads.
 
-**Table 11.1: headline numbers at `aca4a28` (`docs/bench.md`, Table 1).**
+**Table 11.1: headline numbers, TACO at `8cbfde9` and TabPFN v2 at `aca4a28`
+(`docs/bench.md`, Table 1).**
 
 | Model | N | One-time latency | Nodes | Node-minutes | Proofs (binary) | One-time verifier | Query prover | Query proof | Query verifier |
 |---|---|---|---|---|---|---|---|---|---|
-| TACO | 1024 | 92 s | 1 | 1.5 | 42.9 MB | 0.64 s | 1.59 s | 1.50 MB | 0.17 s |
-| TACO | 4096 | 258 s | 2 | 8.6 | 124.0 MB | 1.00 s | 1.54 s | 1.53 MB | 0.18 s |
-| TACO | 8192 | 711 s | 6 | 71.1 | 329.4 MB | 1.19 s | 1.60 s | 1.55 MB | 0.17 s |
+| TACO | 1024 | 94 s | 1 | 1.6 | 42.9 MB | 0.65 s | 1.58 s | 1.50 MB | 0.17 s |
+| TACO | 4096 | 262 s | 2 | 8.7 | 124.0 MB | 0.98 s | 1.56 s | 1.53 MB | 0.18 s |
+| TACO | 8192 | 708 s | 6 | 70.8 | 329.4 MB | 1.17 s | 1.61 s | 1.55 MB | 0.18 s |
 | TabPFN v2 | 2048 | 86 s | 6 | 8.6 | 51.7 MB | 2.88 s | 3.03 s | 1.67 MB | 0.19 s |
 
-We observe that a TACO query stays at 1.5 to 1.6 s and 1.5 MB at every `N`, its cache
-growing from 11 to 82 keys, while the latency of its one-time phase grows by 2.8 times
-per factor of 4 in pairs, and its node time by 5.7 and 8.3 times. The node time at
+We observe that a TACO query stays at 1.6 s and 1.5 MB at every `N`, its cache
+growing from 11 to 82 keys, while the latency of its one-time phase grows by 2.7 to 2.8
+times per factor of 4 in pairs, and its node time by 5.6 and 8.1 times. The node time at
 `N = 8192` is that of its memory. A TabPFN v2 query is 1.9 times TACO's at `N = 8192`,
 since its cache is the whole training set.
 
@@ -121,20 +123,20 @@ Table 11.2 gives the cost of one block chunk, the unit of the one-time phase.
 
 | Model | N | Prover | Peak | Proof |
 |---|---|---|---|---|
-| TACO compressor | 1024 | 26.8 to 29.9 s | 10.4 to 11.2 GiB | 2.90 to 3.05 MB |
-| TACO compressor | 4096 | 182.4 to 193.7 s | 59.9 to 62.0 GiB | 9.78 to 9.97 MB |
-| TACO compressor | 8192 | 520.3 to 566.8 s | 196.7 to 201.3 GiB | 27.8 to 28.2 MB |
+| TACO compressor | 1024 | 27.0 to 29.9 s | 10.5 to 11.0 GiB | 2.90 to 3.07 MB |
+| TACO compressor | 4096 | 177.3 to 197.9 s | 59.2 to 61.8 GiB | 9.77 to 10.02 MB |
+| TACO compressor | 8192 | 513.1 to 563.5 s | 196.7 to 201.3 GiB | 27.8 to 28.2 MB |
 | TabPFN v2 | 2048 | 55.2 to 59.5 s | 19.3 to 24.0 GiB | |
 
 We observe that a block chunk at `N = 8192` takes 2.9 times the prover of one at
 `N = 4096` for 4 times its pairs, and 3.3 times its memory. The other chunks of TACO are
-off the path: at `N = 8192` the test rows take 175.8 s and the predictor 42.0 s.
+off the path: at `N = 8192` the test rows take 182.8 s and the predictor 41.5 s.
 
 *Smaller pieces.* The preprocessing proof is about 0.6 s, 0.6 MB and 0.7 GB at
 `N = 1024` (`docs/m9.md`, Table 5). The setup, `commit-params`, commits `com_W` and makes
 its views proof once per checkpoint; under WHIR the views proof was measured at 5.0 s to
 prove, 0.09 s to verify and 3.4 MB before the joint openings (`docs/whir.md`, "The
-pipeline"). A query from its raw row costs 1.4 to 1.8% more proof than from its model
+pipeline"). A query from its raw row costs 1.4 to 1.7% more proof than from its model
 inputs, with no measurable prover (`docs/bench.md`, Table 4). A batch of 8 TACO queries
 costs about 1 s and 0.92 MB per query.
 

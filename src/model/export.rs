@@ -725,13 +725,16 @@ pub fn export_dir_v2p() -> PathBuf {
 }
 
 /// The directory of the TACO exports (T0), `params_g.safetensors`,
-/// `params_f.safetensors` and the runs: `$ZKTFM_EXPORT_DIR_TACO`, else the `taco`
-/// subdirectory of the default export directory.
+/// `params_f.safetensors` and the runs: `$ZKTFM_EXPORT_DIR_TACO`, else the
+/// `taco_cuda` subdirectory of the default export directory, i.e. the model with the
+/// column embeddings TACO draws on CUDA, which are those of its checkpoint. The `taco`
+/// subdirectory holds the exports made with the draws of the CPU generator, another
+/// model, kept for the record (`docs/bench.md`).
 pub fn export_dir_taco() -> PathBuf {
     if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR_TACO") {
         return dir.into();
     }
-    default_export_dir().join("taco")
+    default_export_dir().join("taco_cuda")
 }
 
 /// The run files of an export directory, `run_<name>.safetensors`, as `(name, path)`

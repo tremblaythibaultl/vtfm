@@ -36,7 +36,11 @@ echo "node $(hostname), job $SLURM_JOB_ID, out $OUT"
 cat "$T/bin/PROVENANCE"
 lscpu | grep -E '^Model name|^NUMA node[0-9]' || true
 mkdir -p "$SLURM_TMPDIR/exports"
-cp -rL /lustre09/project/6066561/louistt/t2o1/exports/{taco,v2} "$SLURM_TMPDIR/exports/"
+# TACO's exports are those of the model with the column embeddings drawn on CUDA.
+# t3.md measured those of t2o1/exports/taco, made with the draws of the CPU generator,
+# i.e. another model (docs/bench.md).
+cp -rL /lustre09/project/6066561/louistt/t2o1/exports/v2 "$SLURM_TMPDIR/exports/"
+cp -rL "${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco_cuda}" "$SLURM_TMPDIR/exports/taco"
 export ZKTFM_EXPORT_DIR=$SLURM_TMPDIR/exports
 export ZKTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/exports/taco
 export ZKTFM_EXPORT_DIR_V2=$SLURM_TMPDIR/exports/v2

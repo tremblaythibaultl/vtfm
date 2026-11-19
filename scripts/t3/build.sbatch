@@ -25,6 +25,9 @@ cp "$CARGO_TARGET_DIR/release/zktfm" "$T/bin/zktfm"
 cp PROVENANCE "$T/bin/PROVENANCE"
 sha256sum "$T/bin/zktfm" | tee -a "$T/bin/PROVENANCE"
 echo "build done"
-export ZKTFM_EXPORT_DIR_TACO=/lustre09/project/6066561/louistt/t2o1/exports/taco
+# The exports of the model with the column embeddings drawn on CUDA. t3.md measured
+# those of /lustre09/project/6066561/louistt/t2o1/exports/taco, made with the draws of
+# the CPU generator, i.e. another model (docs/bench.md).
+export ZKTFM_EXPORT_DIR_TACO=${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco_cuda}
 RAYON_NUM_THREADS=64 cargo test --release --offline --test taco_offline -- --include-ignored
 echo "tests done"

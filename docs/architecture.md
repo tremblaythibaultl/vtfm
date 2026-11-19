@@ -75,15 +75,15 @@ fractional bits, so that their products, the scores, index an exponential table 
 `2^16` entries with no rescale, and the softmax division deferred from the attention
 pairs to the attention outputs. It agrees with the float model on 99.959% of 109,836
 test predictions over 216 runs, 99.964% with the fixed-point preprocessing (Part 4), and
-TACO's integer version on 99.958% (Part 3, Section 3.11). The proven function has the
+TACO's integer version on 99.949% (Part 3, Section 3.11). The proven function has the
 clamps of the linear layers and attention outputs proven, and no clamp at the scores,
 the residuals, the embedding's addition and wide variances, which never clip on the
 evaluation runs.
 
-At `aca4a28`, a TACO query proves in 1.5 to 1.6 s on 16 threads, with a proof of 1.5 MB
-verified in 0.17 s, at every `N` from 1024 to 8192, and TACO's one-time phase at
-`N = 8192` takes 711 s on 6 nodes for 329 MB of proofs verified in 1.2 s. A TabPFN v2
-query at `N = 2048` proves in 3.0 s (Part 11, `docs/bench.md`, Table 1).
+At `8cbfde9`, a TACO query proves in 1.6 s on 16 threads, with a proof of 1.5 MB
+verified in 0.17 to 0.19 s, at every `N` from 1024 to 8192, and TACO's one-time phase at
+`N = 8192` takes 708 s on 6 nodes for 329 MB of proofs verified in 1.2 s. At `aca4a28`,
+a TabPFN v2 query at `N = 2048` proves in 3.0 s (Part 11, `docs/bench.md`, Table 1).
 
 ## Technical overview
 

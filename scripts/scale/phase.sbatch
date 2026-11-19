@@ -34,7 +34,7 @@
 #SBATCH --output=%x-%j.out
 set -euo pipefail
 REPO=${REPO:-$HOME/zktfm-mem}
-TACO=${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco}
+TACO=${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco_cuda}
 OUT=${OUT:-$REPO/runs/$SLURM_JOB_NAME-$SLURM_JOB_ID}
 SHARED=/scratch/louistt/zktfm-scale/$SLURM_JOB_ID
 CUT=${CUT:-block}

@@ -71,8 +71,8 @@ enum Command {
         /// `--taco`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// The TACO exports (T2): `$ZKTFM_EXPORT_DIR_TACO`, else `taco` in the export
-        /// directory.
+        /// The TACO exports (T2): `$ZKTFM_EXPORT_DIR_TACO`, else `taco_cuda` in the
+        /// export directory.
         #[arg(long)]
         taco: bool,
         /// TACO's compression rate in percent, which the checkpoint digest binds
@@ -99,8 +99,8 @@ enum Command {
         /// `--raw`, or the TACO exports under `--taco`).
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// The TACO exports (T2): `$ZKTFM_EXPORT_DIR_TACO`, else `taco` in the export
-        /// directory. A directory with `params_f.safetensors` is TACO's in any case.
+        /// The TACO exports (T2): `$ZKTFM_EXPORT_DIR_TACO`, else `taco_cuda` in the
+        /// export directory. A directory with `params_f.safetensors` is TACO's in any case.
         #[arg(long)]
         taco: bool,
         /// The run, e.g. `cmc_s0_N128`.

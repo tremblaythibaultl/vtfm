@@ -229,7 +229,7 @@ since a test cell may lie beyond 64 standard deviations of the training rows: 5 
 cells of the 216 runs do, all at `N = 128`, while no training cell does (`docs/m9.md`,
 Table 2). This is a second construction of a proven clamp, besides the one of Part 2,
 Section 2.5, suited to the 36-bit excesses which a 40-bit raw value can reach. The raw
-row adds one opening, of `com_S`, and 1.1 to 1.8% of proof, with no measurable prover
+row adds one opening, of `com_S`, and 1.4 to 1.7% of proof, with no measurable prover
 cost (`docs/bench.md`, Table 4). From the model inputs on, the graph is that of a query
 from its model inputs, byte for byte.
 

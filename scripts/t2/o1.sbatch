@@ -1,6 +1,6 @@
 #!/bin/bash
 # Invariant O1 of taco.md on a whole idle CPU node: the query of every TACO run of
-# exports/taco, one row and a batch of 8, from the model inputs and from the raw rows,
+# the staged TACO exports (common.sh), one row and a batch of 8, from the model inputs and from the raw rows,
 # against today's TabPFN v2 query of the same dataset and N, from the v2 exports and
 # from the v2p exports with raw rows where they exist; at 16 threads, under WHIR, the
 # same binary, three runs of each with the repeats interleaved.

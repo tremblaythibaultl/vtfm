@@ -406,8 +406,8 @@ on the 216 evaluation runs (18 OpenML datasets, 3 seeds,
 | `zktfm-v1` | 99.922% | 99.80% (cmc) | 85 | `docs/semantics.md`, Table 5 |
 | `zktfm-v2`, float preprocessing | 99.959% | 99.84% (steel-plates-fault) | 45, all with float margin below 0.05 | `docs/semantics.md`, Table 5 |
 | `zktfm-v2`, fixed-point preprocessing (M9) | 99.964% | | 40 disagreeing rows | `docs/m9.md`, Table 3 |
-| `taco-qk10-v2w`, `r = 1%` | 99.958% | 99.79% (mfeat-morphological) | 46 | `docs/t0.md`, Table 3 |
-| `taco-qk10-v2w`, `r = 4%` | 99.965% | 99.92% (jungle_chess) | 38 | `docs/t0.md`, Table 3 |
+| `taco-qk10-v2w`, `r = 1%` | 99.949% | 99.79% (mfeat-morphological) | 56 | `docs/t0.md`, Table 3 |
+| `taco-qk10-v2w`, `r = 4%` | 99.975% | 99.92% (mfeat-morphological) | 27 | `docs/t0.md`, Table 3 |
 
 `zktfm-v1` is v2 without its two deferrals: scores rescaled to 4 fractional bits, a
 table of 4096 entries, and a division per pair. We observe that the deferral improves

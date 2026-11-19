@@ -22,13 +22,13 @@ def main(results: Path, out: Path, dataset: str, seed: int, n: int, check: bool)
     if check:
         for m in (128, 256, 512, 1024):
             f = np.load(results / "float_baseline" / f"{dataset}_s{seed}_N{m}.npz")
-            t = np.load(results / "taco_reference" / f"{dataset}_s{seed}_N{m}_r1_m4096.npz")
+            t = np.load(results / "taco_reference_cuda" / f"{dataset}_s{seed}_N{m}_r1_m4096.npz")
             x = f["model_x"][:, 0]
             assert np.array_equal(x[:m], t["model_x"], equal_nan=True), m
             assert np.array_equal(x[m:], t["model_x_test"], equal_nan=True), m
             assert np.array_equal(f["model_y"], t["model_y"]) and np.array_equal(f["y_test"], t["y_test"]), m
             print(f"N = {m}: the TACO record has the float baseline's split")
-    refs = sorted((results / "taco_reference").glob(f"{dataset}_s{seed}_N{n}_r*_m*.npz"))
+    refs = sorted((results / "taco_reference_cuda").glob(f"{dataset}_s{seed}_N{n}_r*_m*.npz"))
     t = np.load(refs[0])
     for p in refs[1:]:
         assert all(np.array_equal(np.load(p)[k], t[k], equal_nan=True) for k in ("model_x", "model_y", "model_x_test", "y_test")), p

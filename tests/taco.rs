@@ -1,8 +1,9 @@
 //! Integer TACO against the exports of `export_taco.py`: the model of T1, bit for bit,
 //! and the setup and the queries of T2 (`docs/t1.md`, `docs/t2.md`).
 //!
-//! The exports are found through `$ZKTFM_EXPORT_DIR_TACO`, else the `taco`
-//! subdirectory of the export directory. As the tests of the v2 exports do, a test
+//! The exports are found through `$ZKTFM_EXPORT_DIR_TACO`, else the `taco_cuda`
+//! subdirectory of the export directory, the model with the column embeddings TACO
+//! draws on CUDA. As the tests of the v2 exports do, a test
 //! skips when they are absent, and fails when the variable names a directory without
 //! them. The parameters, the small case's bit-exactness, the model inputs from the
 //! raw rows, the checkpoint digest, the relations of the small case's query and the
@@ -38,7 +39,7 @@ mod common;
 use common::{first_real, forge, holds};
 
 const SMALL_CASE: &str = "small_jm1_N40";
-/// The runs of `exports/taco` (`t0.md`, The export): the small case, cmc and
+/// The runs of `exports/taco_cuda` (`t0.md`, The export): the small case, cmc and
 /// PhishingWebsites at N = 128 and 1024, and PhishingWebsites at N = 4096 in one shard
 /// and in four.
 const RUNS: [&str; 7] = [
@@ -162,8 +163,9 @@ fn small_case_is_bit_identical() {
     check(&params, SMALL_CASE, &path);
 }
 
-/// Every run of the export but the small case. The directory holds exactly the runs
-/// of `RUNS`.
+/// Every run of the export but the small case. The directory holds the runs of
+/// `RUNS` at least; on the cluster it also holds the runs of the benchmarks at
+/// N = 2048 and 8192 (`bench.md`, Section 2), which are checked as the others.
 #[test]
 #[ignore = "the runs take minutes; run with --release -- --ignored"]
 fn every_run_is_bit_identical() {
@@ -171,7 +173,8 @@ fn every_run_is_bit_identical() {
     let params = TacoParams::load(&dir).unwrap();
     let runs = run_files(&dir).unwrap();
     let names: BTreeSet<&str> = runs.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, RUNS.into_iter().collect(), "in {}", dir.display());
+    let missing: Vec<&str> = RUNS.into_iter().filter(|r| !names.contains(r)).collect();
+    assert!(missing.is_empty(), "no {missing:?} in {}", dir.display());
     for (name, path) in runs.iter().filter(|(n, _)| n != SMALL_CASE) {
         check(&params, name, path);
     }
@@ -488,7 +491,7 @@ fn k_tot(n: usize, r: f64, n_max: usize) -> usize {
 /// the suffix of the site, its output and input sizes (`E` = 192, `X` = 768, 10
 /// logits, 2 features per group), whether it has a bias, the fractional bits of its
 /// output, its clamp, and its shift in TabPFN v2 at its narrowest over the blocks and in
-/// the predictor at its widest (the files of `exports/v2` and `exports/taco`). The
+/// the predictor at its widest (the files of `exports/v2` and `exports/taco_cuda`). The
 /// clamps are TabPFN v2's widest, which O3 caps the predictor's query sites at.
 /// `(suffix, out, in, bias, out_frac_bits, clamp, v2 shift, predictor shift)`.
 type SiteKind = (&'static str, usize, usize, bool, u32, u32, u32, u32);
@@ -908,10 +911,13 @@ fn verdict(
     )
 }
 
+/// The quotients of a linear layer which a GELU reads, in the predictor of a query.
+const GELU_INPUTS: [&str; 2] = ["block0.mlp.in", "head.in"];
+
 /// The classes of advice of a query from its model inputs and the relation which
 /// rejects a change of one, those of `mutations_are_rejected` in `tests/tabpfn.rs`
 /// (`tabpfn.md`, Acceptance).
-const CLASSES: [(&str, &str); 47] = [
+const CLASSES: [(&str, &str); 45] = [
     ("embed.features", "zero-check embed.features:rescale"),
     ("embed.target.rem", "zero-check embed.target:rescale"),
     ("block0.feature.q", "lookup exp"),
@@ -962,10 +968,9 @@ const CLASSES: [(&str, &str); 47] = [
         "zero-check block0.feature.out:rescale",
     ),
     ("block0.item.out", "zero-check block0.item.out:rescale"),
-    ("block0.mlp.in", "lookup gelu"),
-    // The first quotient of the head's input sits where GELU is flat, its output the
-    // same at q and q + 1 (checked below): the lookup holds and the rescale rejects.
-    ("head.in", "zero-check head.in:rescale"),
+    // The quotients which enter a GELU, `block0.mlp.in` and `head.in`, are mutated at
+    // positions chosen in the witness (`GELU_INPUTS`): which relation rejects depends on
+    // the value.
     ("head.in.rem", "zero-check head.in:rescale"),
     ("head.out.rem", "zero-check head.out:rescale"),
     // The attention output of block 4, the site O3 clamps (`t0.md`, Table 7).
@@ -1017,17 +1022,34 @@ fn mutations_are_rejected() {
                 ));
             }
         };
-        let at = first_real(&graph, "head.in");
-        let q = unembed(given.values["head.in"].at(at)).unwrap();
-        let bound = f.tables.gelu.bound.unwrap();
-        let gelu = |x: i64| f.gelu[(x + bound) as usize];
-        assert_eq!(
-            gelu(q),
-            gelu(q + 1),
-            "GELU at the first quotient of head.in"
-        );
         for (name, relation) in CLASSES {
             mutate(name, first_real(&graph, name), F::ONE, relation);
+        }
+        // A quotient q which enters a GELU, raised by one. Where GELU(q + 1) is not
+        // GELU(q), the pair (q + 1, GELU(q)) is no row of the table and the lookup
+        // rejects. Where GELU is flat at q, the lookup holds and the rescale of the
+        // linear layer rejects. Both positions are found in the witness, so that the
+        // test does not rest on the values of one export: the first quotient of
+        // `block0.mlp.in` sat where GELU steps in the exports of the CPU draws and
+        // where it is flat in those of the CUDA draws. A site must have a position
+        // where GELU steps; a flat one is mutated where there is one.
+        let bound = f.tables.gelu.bound.unwrap();
+        let gelu = |x: i64| usize::try_from(x + bound).ok().and_then(|i| f.gelu.get(i));
+        for site in GELU_INPUTS {
+            let values = given.values[site].to_vec();
+            let mask = graph.node(site).unwrap().layout.mask_table::<F>();
+            let flat = |x: usize| {
+                let q = unembed(values[x]).unwrap();
+                gelu(q).zip(gelu(q + 1)).map(|(a, b)| a == b)
+            };
+            let real = || (0..values.len()).filter(|&x| !mask[x].is_zero());
+            let step = real()
+                .find(|&x| flat(x) == Some(false))
+                .unwrap_or_else(|| panic!("no quotient of {site} where GELU steps"));
+            mutate(site, step, F::ONE, "lookup gelu");
+            if let Some(level) = real().find(|&x| flat(x) == Some(true)) {
+                mutate(site, level, F::ONE, &format!("zero-check {site}:rescale"));
+            }
         }
         // The select of a pair beyond the table set to 0: the index is then past the
         // table, which the lookup of the exponential rejects.
