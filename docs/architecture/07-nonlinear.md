@@ -403,7 +403,7 @@ variance times `2^max(−s, 0)` is below `2^60` and the mantissa times `2^max(s,
 below `2^44`. The widest honest integers are the attention accumulator at
 41 bits and the LayerNorm product at 40 bits for v2 (`docs/plan.md`, Section 4), and
 the 46-bit differences of the reciprocal square root. The preprocessing has constant
-assertions of its own (Part 4, Section 4.6, `src/tabpfn/prep.rs:94-100`).
+assertions of its own (Part 4, Section 4.6, `src/tabpfn/prep.rs:117-123`).
 
 ## 7.9 The tables of a proof
 

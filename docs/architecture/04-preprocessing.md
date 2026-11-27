@@ -52,7 +52,7 @@ millimetres. Every later width (deviations, sums of squares, the divisor) can th
 fixed once for every dataset. Above 4096 training rows the grid is one bit coarser, 18
 rather than 19, so that the larger sums keep within the same checks (`sigma_bits`,
 `qtab/intprep.py:93-95`; Section 4.6). The schema also holds the number of classes `K`.
-The digests of `com_R` and `com_S` bind it (`src/tabpfn/prep.rs:602-617`).
+The digests of `com_R` and `com_S` bind it (`src/tabpfn/prep.rs:625-640`).
 
 ## 4.3 The statistics
 
@@ -75,8 +75,8 @@ deviation divided by `√κ`, in units of the raw grid, with `h = 5` more bits s
 divisor has 23 to 24 significant bits. The float clip at `±100` disappears: it comes
 before a scale of at least 1, and the clamp of the model inputs at 64 (Section 4.4) is
 tighter (`docs/m9.md`, "No clip at ±100"). The four statistics `m`, `μ`, `D'` and `T` are
-the tensor `(stat, group, slot)` committed as `com_S` (`src/tabpfn/prep.rs:102-107`,
-`src/tabpfn/prep.rs:559`); `Q` is not committed, since the proof recomputes it.
+the tensor `(stat, group, slot)` committed as `com_S` (`src/tabpfn/prep.rs:125-130`,
+`src/tabpfn/prep.rs:582`); `Q` is not committed, since the proof recomputes it.
 
 ## 4.4 The model inputs
 
@@ -144,7 +144,7 @@ inequalities, `4^5 Q − D'² · 3 = 82,236,453 ≥ 0` and
 ## 4.6 The preprocessing proof of the training rows
 
 *Statement.* The data owner commits to the raw training rows as `com_R`, three tensors
-(`com_r_layouts`, `src/tabpfn/prep.rs:548-557`):
+(`com_r_layouts`, `src/tabpfn/prep.rs:571-580`):
 
 | Tensor | Layout |
 |---|---|
@@ -152,22 +152,22 @@ inequalities, `4^5 Q − D'² · 3 = 82,236,453 ≥ 0` and
 | `raw.codes` | `(row, group, slot)` |
 | `raw.labels` | `(row)` |
 
-Its digest binds `N`, `G` and the schema (`com_r_digest`, `src/tabpfn/prep.rs:602`). The
+Its digest binds `N`, `G` and the schema (`com_r_digest`, `src/tabpfn/prep.rs:625`). The
 prover fits the statistics and commits them as `com_S`, and commits the model inputs as
 `com_X`. The proof shows that `com_X` and `com_S` are functions of `com_R`, entry by
 entry. Its transcript is `zktfm-prep` then the digest of the three digests
-(`src/tabpfn/prep.rs:1439-1453`). On acceptance its verifier returns `com_X` with its
+(`src/tabpfn/prep.rs:1524-1538`). On acceptance its verifier returns `com_X` with its
 digest, which the verifier of phase A trusts, and `com_S` with its digest and the
 schema, which the verifier of queries trusts.
 
-*Relations* (`prep_graph`, `src/tabpfn/prep.rs:984-1221`; `docs/m9.md`, "The graphs").
-The graph has 95 to 96 nodes. With `φ` the finite flag of a cell and
+*Relations* (`prep_graph`, `src/tabpfn/prep.rs:1027-1283`; `docs/m9.md`, "The graphs").
+The graph has 102 to 103 nodes. With `φ` the finite flag of a cell and
 `x' = φ r + (1 − φ) m`:
 
 1. the padding slot is masked out of the raw tensors, by a product with the public
    mask of the real slots;
 2. the finite flags are looked up from the codes, `(ι / 2, φ)` in a table of 4 rows
-   (`indicator_table`, `src/tabpfn/prep.rs:692-700`), so that `φ` is the flag of a
+   (`indicator_table`, `src/tabpfn/prep.rs:715-723`), so that `φ` is the flag of a
    valid code;
 3. the imputation value by `2 Σ φ r + n = 2 n m + ρ` with `ρ` and `2n − 1 − ρ`
    range-checked, `n = Σ φ` the finite cells; the mean `μ` likewise over `x'`;
@@ -179,29 +179,49 @@ The graph has 95 to 96 nodes. With `φ` the finite flag of a cell and
    the padding slot, is range-checked to 25 bits (24 above 4096 rows) and pinned by
    the two inequalities `D² (N − 1) κ ≤ 4^h Q < (D + 1)² (N − 1) κ`, each gap
    range-checked to 40 bits, so that no square root is ever a witness;
-6. each cell's value is read from `com_X` and checked by the division
-   `d · 2^(13+h) + D' = 2D' · v + ρ` with `ρ` and `2D' − 1 − ρ` range-checked to 26 bits,
-   and `v` range-checked to the 19 bits of the input site: the honest training values
-   never clip, so that the range check is the clamp. Each indicator is `2^12 ι`;
+6. each cell's value `v` is read from `com_X` and shown to be the clamp of the quotient
+   of its division. The quotient is `q = v + over − under` for two committed excesses,
+   the division is `d · 2^(13+h) + D' = 2D' · q + ρ` with `ρ` and `2D' − 1 − ρ`
+   range-checked to 26 bits, `v` is range-checked to the 19 bits of the input site and
+   the excesses to 20 bits, and `over · (2^18 − 1 − v) = 0` and `under · (v + 2^18) = 0`.
+   This is the clamp of a query cell (Section 4.7) with narrower excesses. Each
+   indicator is `2^12 ι`;
 7. the targets are `(2^12 y, 0)`; each label is the index of its committed one-hot over
    the `K` classes, a bit per class summing to one; each class's count is shown nonzero
    by an inverse witness; and `T` comes from `N T = Σ y + ρ` with `ρ ∈ [0, N)`.
 
+A training cell needs the clamp, not a range check of its quotient. One outlying cell
+of a feature which is otherwise constant lies at about `√N` standard deviations, and at
+`√(2N)` for the lone feature of a group, i.e. beyond the 64 of the input site from
+about 4,097 rows on, or about 2,049. `qtab.intprep` clamps such a cell, `com_X` holds the clamped
+value, and a range check of the quotient would leave the training set without a
+witness. This happens on recorded training sets (`docs/clamps.md`, "The clamp of the
+training cells"). The excesses fit their 20 bits for every training set: `d² ≤ Q` and
+`4^h Q < (D' + 1)² (N − 1) κ` give `|q| < 2^13 √(2 (N − 1)) + 1/2` for any divisor
+`D' ≥ 1`, at most `2^20 − 2` at 8192 rows, which a constant assertion checks
+(`TRAIN_EXCESS_BITS`, `src/tabpfn/prep.rs:92-109`). The range check of an excess takes
+the width of a limb when the limbs are wider, 22 bits in the one-time phase, so that it
+needs no table of its own.
+
 None of the model inputs is new advice: the values are those of `com_X`, and the proof
-commits only the flags, the remainders, the inverses and the one-hots. The widths hold
+commits only the flags, the remainders, the excesses, the inverses and the one-hots.
+The widths hold
 for `2 ≤ N ≤ 8192` (`MAX_ROWS`), which the graph enforces. Constant assertions check
 that no relation wraps: `N · 2^(2·26 − 2) ≤ 2^63` for the sum of squares, and
 `2^(2·25) (N − 1) · 2 < 2^63` up to 4096 rows and `2^(2·24) (N − 1) · 2 < 2^63` up to
-8192 for the two sides of the inequalities (`src/tabpfn/prep.rs:94-100`). This is why the
+8192 for the two sides of the inequalities (`src/tabpfn/prep.rs:117-123`). This is why the
 grid is one bit coarser above 4096 rows: the deviations of `N` rows grow as
 `2^19 √N`, and halving the grid keeps them, their squares and the divisor within the
 same checks (`docs/m9.md`, "The fixed-point preprocessing"). `docs/m9.md` still says in
 two places that the graph refuses `N` past 4096; that was the bound before TACO needed
-8192 rows, and the code takes 8192 (`src/tabpfn/prep.rs:65-67`).
+8192 rows, and the code takes 8192 (`src/tabpfn/prep.rs:66-68`). It also says that the
+training rows never clip and are range-checked, which item 6 replaces.
 
 The proof costs about 0.6 s, 0.6 MB and 0.7 GB at `N = 1024` on the laptop, a hundredth
 of a block chunk; four fifths of its prover is the commitment of the multiplicities of
-its range tables (`docs/m9.md`, Table 5).
+its range tables (`docs/m9.md`, Table 5). The clamp of the training cells adds two
+committed values per cell, 3.6% of the committed entries at `N = 1024` and 30 features,
+and 0.9% of proof (`docs/clamps.md`, Table 8).
 
 ## 4.7 A query from its raw row
 
@@ -210,8 +230,8 @@ as a raw row: the values and codes `(G, 2)` on the grid of the public schema, ag
 the statistics under `com_S` (Part 10, Section 10.1). The verifier checks the raw row
 itself: every code in `{0, −2, 2, 4}`, a value zero where its cell is not finite and at
 the padding slot, and at most 40 signed bits (`RawRows::check`,
-`src/tabpfn/prep.rs:238-270`). The graph then derives the model inputs from the raw row
-and `com_S` (`query_inputs`, `src/tabpfn/prep.rs:755-876`), adding 40 to 50 nodes
+`src/tabpfn/prep.rs:261-293`). The graph then derives the model inputs from the raw row
+and `com_S` (`query_inputs`, `src/tabpfn/prep.rs:819-916`), adding 40 to 50 nodes
 (`docs/m9.md`, "The graphs"):
 
 | Step | Relation |
@@ -226,9 +246,11 @@ The clamp works as follows. The excesses are nonnegative, so that `q ≥ x` when
 range when `over ≠ 0` and to the bottom when `under ≠ 0`. As such, at most one excess is
 nonzero, and `x = clamp_19(q)`. A query cell needs a clamp rather than a range check,
 since a test cell may lie beyond 64 standard deviations of the training rows: 5 test
-cells of the 216 runs do, all at `N = 128`, while no training cell does (`docs/m9.md`,
-Table 2). This is a second construction of a proven clamp, besides the one of Part 2,
-Section 2.5, suited to the 36-bit excesses which a 40-bit raw value can reach. The raw
+cells of the 216 runs do, all at `N = 128`, while no training cell of these runs does
+(`docs/m9.md`, Table 2). A training cell takes the same clamp from larger training sets
+on, with excesses of 20 bits (Section 4.6, item 6). This is a second construction of a
+proven clamp, besides the one of Part 2, Section 2.5, suited to the 36-bit excesses
+which a 40-bit raw value can reach. The raw
 row adds one opening, of `com_S`, and 1.4 to 1.7% of proof, with no measurable prover
 cost (`docs/bench.md`, Table 4). From the model inputs on, the graph is that of a query
 from its model inputs, byte for byte.

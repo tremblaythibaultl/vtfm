@@ -27,11 +27,12 @@
 //! the deviations range-checked so that their squares do not wrap, the sum of squares
 //! shown nonzero at every feature, which is the precondition of the statement (the
 //! library drops the features constant on the training rows), the divisor by two
-//! inequalities, each cell's value by its division and a range check to the input
-//! site, since the honest values of the training rows never clip, and the targets
-//! and the test target code from the labels. A query reads `com_S` and derives its
-//! model inputs from its public raw row: the division and the clamp of each value,
-//! the indicators and the target column from public values and the test target code.
+//! inequalities, each cell's value by its division and the clamp of its quotient to
+//! the input site, which a training cell beyond 64 standard deviations needs
+//! (`TRAIN_EXCESS_BITS`), and the targets and the test target code from the labels. A
+//! query reads `com_S` and derives its model inputs from its public raw row: the
+//! division and the clamp of each value, the indicators and the target column from
+//! public values and the test target code.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -88,6 +89,28 @@ const GAP_BITS: u32 = 40;
 /// What a clamp takes off a value of a query, which the division bounds by
 /// `2^RAW_BITS · 2^(13+h) / 2` over a divisor of at least `2^(h+17)` on the schema.
 const EXCESS_BITS: u32 = 36;
+/// The bits of what a clamp takes off the value of a training cell, its excess: the
+/// quotient of a training cell is below `2^20` in magnitude for every training set of
+/// at most `MAX_ROWS` rows, whatever its grid.
+///
+/// A deviation `d` is one of those whose squares sum to `Q`, so that `d² ≤ Q`, and
+/// the divisor `D ≥ 1` of a feature has `4^h Q < (D + 1)² (N − 1) κ`, which the proof
+/// checks. Then `|d| · 2^h < (D + 1) √((N − 1) κ)`, and the quotient
+/// `q = ⌊(d · 2^(13+h) + D) / (2D)⌋`, within a half of `d · 2^(12+h) / D`, has
+/// `|q| < 2^12 √((N − 1) κ) · (D + 1) / D + 1/2 ≤ 2^13 √(2 (N − 1)) + 1/2` for `κ ≤ 2`,
+/// i.e. `|q| ≤ ⌊√(2^27 (N − 1))⌋ + 1`, which the assertion below puts at most at
+/// `2^20 − 2`. An excess is at most `|q|`. On the grid of the schema the divisor is
+/// near `2^23` and the quotient below `2^12 √((N − 1) κ)`, half of this bound: a cell
+/// clips from about 4,097 rows on, or about 2,049 for the lone feature of a group.
+const TRAIN_EXCESS_BITS: u32 = 20;
+const _: () = assert!(
+    ((MAX_ROWS as u128 - 1) << 27)
+        < ((1u128 << TRAIN_EXCESS_BITS) - 2) * ((1u128 << TRAIN_EXCESS_BITS) - 2)
+);
+/// The most bits of the range check of an excess of a training cell and of the input
+/// site, so that the side `2 D' q + ρ` of a cell's division, with `D' ≤ 2^25` and
+/// `|q| < 2^36` for a value of the site and its excesses, stays below `2^63`.
+const TRAIN_EXCESS_MAX: u32 = 35;
 /// The test target code, a class code below 16.
 const LABEL_BITS: u32 = 4;
 
@@ -752,6 +775,47 @@ fn remainder(
     Ok(())
 }
 
+/// The clamp of a quotient `q = x + over − under` to the `input_bits` signed bits of
+/// the input site, given its value `x` and its two excesses: `x` range-checked to the
+/// site, the excesses to `excess_bits`, and `over · (2^(b − 1) − 1 − x) = 0` and
+/// `under · (x + 2^(b − 1)) = 0`. The excesses are nonnegative, `over` zero unless `x`
+/// is the top of the range and `under` zero unless it is the bottom, so that at most
+/// one is nonzero and `x = clamp(q)`. The caller states `q = x + over − under`.
+fn clamp_excesses(
+    b: &mut Builder,
+    x: Id,
+    over: Id,
+    under: Id,
+    input_bits: u32,
+    excess_bits: u32,
+) -> Result<()> {
+    let layout = b.layout_of(x).clone();
+    let all: Vec<String> = layout.axes().iter().map(|a| a.name.clone()).collect();
+    b.range_check(x, input_bits, true)?;
+    b.range_check(over, excess_bits, false)?;
+    b.range_check(under, excess_bits, false)?;
+    let top = pow2(input_bits - 1);
+    let to_top = b.linear(
+        "prep.to_top",
+        &layout,
+        vec![term(x, F::NEG_ONE)],
+        vec![(top - F::ONE, all.clone())],
+        "activation",
+    )?;
+    let to_bottom = b.linear(
+        "prep.to_bottom",
+        &layout,
+        vec![term(x, F::ONE)],
+        vec![(top, all)],
+        "activation",
+    )?;
+    let po = b.hadamard("prep.over.top", over, to_top, "activation")?;
+    b.zero_check("prep.over", &[(po, F::ONE)])?;
+    let pu = b.hadamard("prep.under.bottom", under, to_bottom, "activation")?;
+    b.zero_check("prep.under", &[(pu, F::ONE)])?;
+    Ok(())
+}
+
 /// The model inputs of a query from its public raw row and `com_S`: the features
 /// `(column, feature)` on the `G` feature columns and the targets `(column, target)`
 /// on the target column, which the embedding of M5 reads.
@@ -765,7 +829,6 @@ pub(super) fn query_inputs(b: &mut Builder, params: &Params, dims: QueryDims) ->
         ));
     }
     let cells = Layout::new(&[("group", g), ("slot", SLOTS)])?;
-    let all: Vec<String> = vec!["group".into(), "slot".into()];
     b.scope("proof: input", "input");
     let raw = b.input("in.raw", &cells)?;
     let missing = b.input("in.missing", &cells)?;
@@ -802,7 +865,8 @@ pub(super) fn query_inputs(b: &mut Builder, params: &Params, dims: QueryDims) ->
     let q = b.advice("prep.q", &cells)?;
     division(b, "prep.div", num, q, dv, &[])?;
     // The clamp: `q = x + over − under`, each part nonnegative, `over` zero unless
-    // `x` is the top of the range and `under` zero unless it is the bottom.
+    // `x` is the top of the range and `under` zero unless it is the bottom
+    // (`clamp_excesses`).
     let x = b.advice("prep.x", &cells)?;
     let over = b.advice("prep.over", &cells)?;
     let under = b.advice("prep.under", &cells)?;
@@ -815,28 +879,7 @@ pub(super) fn query_inputs(b: &mut Builder, params: &Params, dims: QueryDims) ->
             (under, F::ONE),
         ],
     )?;
-    b.range_check(x, input_bits, true)?;
-    b.range_check(over, EXCESS_BITS, false)?;
-    b.range_check(under, EXCESS_BITS, false)?;
-    let top = pow2(input_bits - 1);
-    let to_top = b.linear(
-        "prep.to_top",
-        &cells,
-        vec![term(x, F::NEG_ONE)],
-        vec![(top - F::ONE, all.clone())],
-        "activation",
-    )?;
-    let to_bottom = b.linear(
-        "prep.to_bottom",
-        &cells,
-        vec![term(x, F::ONE)],
-        vec![(top, all)],
-        "activation",
-    )?;
-    let po = b.hadamard("prep.over.top", over, to_top, "activation")?;
-    b.zero_check("prep.over", &[(po, F::ONE)])?;
-    let pu = b.hadamard("prep.under.bottom", under, to_bottom, "activation")?;
-    b.zero_check("prep.under", &[(pu, F::ONE)])?;
+    clamp_excesses(b, x, over, under, input_bits, EXCESS_BITS)?;
     // The values of group `k` at the slots of feature kind 0 of column `k`, and the
     // public indicators at kind 1.
     let placed = Layout::new(&[("column", c), ("kind", 2), ("slot", SLOTS)])?;
@@ -1001,6 +1044,16 @@ pub fn prep_graph(
     }
     check_dims(schema, dims)?;
     schema.check(params)?;
+    // The excesses of a training cell's clamp are of `TRAIN_EXCESS_BITS` bits at most,
+    // and checked in one limb where the limbs are as wide: a wider check costs no
+    // table of its own and bounds the quotient as well.
+    let excess_bits = TRAIN_EXCESS_BITS.max(settings.limb_bits);
+    if excess_bits > TRAIN_EXCESS_MAX || input_bits > TRAIN_EXCESS_MAX {
+        return Err(TabpfnError::Statement(format!(
+            "limbs of {} bits and an input site of {input_bits}, beyond the clamp of the training cells",
+            settings.limb_bits
+        )));
+    }
     let nf = F::from_u64(n as u64);
     let mut b = Builder::new(settings.policy.clone(), settings.limb_bits);
     let rows = Layout::new(&[("row", n), ("group", g), ("slot", SLOTS)])?;
@@ -1139,8 +1192,11 @@ pub fn prep_graph(
     b.range_check(hi, GAP_BITS, false)?;
 
     b.scope("preprocessing", "prep.cells");
-    // Each cell's value, the slot of feature kind 0 of com_X, by its division; the
-    // honest values of the training rows do not clip, so the clamp is a range check.
+    // Each cell's value, the slot of feature kind 0 of com_X, is the clamp of the
+    // quotient of its division: `q = x + over − under` for the value `x` of com_X and
+    // two committed excesses (`clamp_excesses`). A cell beyond the input site, which
+    // one outlying cell of a feature is from some 2,049 rows on, has its clamped value
+    // under com_X, and a range check of the quotient alone would leave it no witness.
     let split = Layout::new(&[("row", n), ("group", g), ("kind", 2), ("slot", SLOTS)])?;
     let split = b.reshape("prep.inputs", feats, &split, "relabel")?;
     let v = b.select("prep.inputs.value", split, &[("kind", 0)], "relabel")?;
@@ -1155,8 +1211,15 @@ pub fn prep_graph(
         vec![],
         "activation",
     )?;
-    division(&mut b, "prep.div", num, v, dv, &["row"])?;
-    b.range_check(v, input_bits, true)?;
+    let over = b.advice("prep.over", &rows)?;
+    let under = b.advice("prep.under", &rows)?;
+    let quotient = b.combine(
+        "prep.q",
+        &[(v, F::ONE), (over, F::ONE), (under, F::NEG_ONE)],
+        "activation",
+    )?;
+    division(&mut b, "prep.div", num, quotient, dv, &["row"])?;
+    clamp_excesses(&mut b, v, over, under, input_bits, excess_bits)?;
     b.zero_check("prep.indicators", &[(iv, F::ONE), (rc, -pow2(frac))])?;
 
     b.scope("preprocessing", "prep.targets");
@@ -1246,7 +1309,8 @@ fn prep_public(schema: &Schema) -> Result<BTreeMap<String, Tensor<F>>> {
 }
 
 /// The advice of the preprocessing proof of a run: the finite flags, the remainders
-/// of the divisions and the inverses of the sums of squares.
+/// of the divisions, the excesses of the clamp of each cell and the inverses of the
+/// sums of squares.
 fn prep_witness(params: &Params, run: &Run, stats: &Stats) -> Result<Witness> {
     let schema = Schema::of_run(params, run)?;
     let p = prep_of(run)?;
@@ -1300,6 +1364,30 @@ fn prep_witness(params: &Params, run: &Run, stats: &Stats) -> Result<Witness> {
         "prep.target.rem",
         Tensor::<F>::from_int(&["slot"], &target_rem)?,
     );
+    // What the clamp takes off each cell, zero unless the cell clips. The bound of
+    // `TRAIN_EXCESS_BITS` holds for every training set, so that a larger excess is an
+    // error of this crate.
+    let excess = |sign: i64| -> Result<IntTensor> {
+        let data: Vec<i64> = c
+            .quotient
+            .data
+            .iter()
+            .zip(&c.value.data)
+            .map(|(&q, &x)| (sign * (q - x)).max(0))
+            .collect();
+        if data.iter().any(|&e| e >> TRAIN_EXCESS_BITS != 0) {
+            return Err(TabpfnError::Witness(format!(
+                "the quotient of a training cell is beyond the {TRAIN_EXCESS_BITS} bits of its clamp"
+            )));
+        }
+        Ok(IntTensor::new(c.value.shape.clone(), data))
+    };
+    for (name, sign) in [("prep.over", 1), ("prep.under", -1)] {
+        w.insert(
+            name,
+            Tensor::<F>::from_int(&["row", "group", "slot"], &excess(sign)?)?,
+        );
+    }
     let inv: Vec<F> = stats
         .squares
         .data
@@ -1341,9 +1429,6 @@ fn prep_witness(params: &Params, run: &Run, stats: &Stats) -> Result<Witness> {
         inv[c] = F::from_u64(m).try_inverse().unwrap_or(F::ZERO);
     }
     w.insert("prep.class.inv", Tensor::new(lay, inv)?);
-    if c.quotient != c.value {
-        return Err(TabpfnError::Witness("a training cell clips".into()));
-    }
     Ok(w)
 }
 

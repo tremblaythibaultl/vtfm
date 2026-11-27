@@ -924,3 +924,268 @@ fn clamped_rows() {
     )
     .unwrap();
 }
+
+/// A training set of `n` rows of three features on the parameters of `template`, i.e.
+/// of a full group and of a group of one feature: feature `at` is zero on every row
+/// but the last, whose cell is `outlier` on the raw grid, and the other features
+/// take seven values of a spread of `2^18`. The statistics are fitted and the model
+/// inputs derived from the raw rows, the outlying cell clamped as `qtab.intprep`
+/// clamps it; one test row at the origin.
+fn outlying(params: &Params, template: &Run, n: usize, at: usize, outlier: i64) -> Run {
+    let (features, g) = (3usize, 2usize);
+    let (bits, frac) = prep::input_format(params).unwrap();
+    let mut values = vec![0i64; n * g * 2];
+    for i in 0..n {
+        for f in 0..features {
+            values[i * g * 2 + f] = if f != at {
+                ((i + f) % 7) as i64 * (1 << 17) - (3 << 17)
+            } else if i == n - 1 {
+                outlier
+            } else {
+                0
+            };
+        }
+    }
+    let raw = RawRows {
+        values: IntTensor::new(vec![n, g, 2], values),
+        codes: IntTensor::new(vec![n, g, 2], vec![0; n * g * 2]),
+    };
+    let k = template.dims.n_classes;
+    let labels = IntTensor::new(vec![n], (0..n).map(|i| (i % k) as i64).collect());
+    let schema = Schema {
+        exponents: vec![0; features],
+        classes: k,
+    };
+    let stats = Stats::fit(&raw, &labels, &schema).unwrap();
+    let test = RawRows {
+        values: IntTensor::new(vec![1, g, 2], vec![0; g * 2]),
+        codes: IntTensor::new(vec![1, g, 2], vec![0; g * 2]),
+    };
+    let mut run = template.clone();
+    run.name = format!("outlying_N{n}");
+    run.dims.N = n;
+    run.dims.M = 1;
+    run.dims.G = g;
+    run.dims.C = g + 1;
+    run.train_features = prep::features(&stats, &raw, bits, frac).unwrap();
+    run.train_targets = IntTensor::new(
+        vec![n, 2],
+        labels.data.iter().flat_map(|&y| [y << frac, 0]).collect(),
+    );
+    run.test_features = prep::features(&stats, &test, bits, frac).unwrap();
+    run.test_targets = IntTensor::new(
+        vec![1, 2],
+        vec![stats.test_target << frac, prep::NAN_CODE << frac],
+    );
+    run.cache_keys.clear();
+    run.cache_values.clear();
+    let p = run.prep.as_mut().unwrap();
+    p.meta.exponents = schema.exponents.clone();
+    p.train_values = raw.values;
+    p.train_codes = raw.codes;
+    p.labels = labels;
+    p.test_values = test.values;
+    p.test_codes = test.codes;
+    p.impute = stats.impute.clone();
+    p.mean = stats.mean.clone();
+    p.squares = stats.squares.clone();
+    p.divisor = stats.divisor.clone();
+    p.test_target = stats.test_target;
+    run
+}
+
+/// The training sets with a cell beyond the input site, as `(N, feature, outlier,
+/// excess)`, the excess their clamp takes off the cell when it is stated: one outlying
+/// cell of a feature otherwise constant, of a full group just above the 4,097 rows
+/// at which it does not clip and of the lone feature of a group just above its 2,049,
+/// at the top and at the bottom of the range; the largest on the grid of a schema, at
+/// `MAX_ROWS` rows; and the largest we find on any grid, a divisor of 1 at `MAX_ROWS`
+/// rows, whose quotient is `7 · 2^17`, seven eighths of the bound of the clamp.
+const OUTLYING: [(usize, usize, i64, i64); 7] = [
+    (4100, 0, 1 << 24, 0),
+    (4100, 0, -(1 << 24), 0),
+    (2052, 2, 1 << 24, 0),
+    (2052, 2, -(1 << 24), 0),
+    (prep::MAX_ROWS, 2, 1 << 24, 0),
+    (prep::MAX_ROWS, 2, 7, (7 << 17) - (1 << 18) + 1),
+    (prep::MAX_ROWS, 2, -7, (7 << 17) - (1 << 18)),
+];
+
+/// A training cell beyond the input site has a witness (`docs/clamps.md`): the value
+/// under `com_X` is the clamp of its quotient, the excess is nonzero at that cell
+/// alone and within its range check, and every relation of the preprocessing graph
+/// holds, checked directly. One row short of each threshold nothing clips.
+#[test]
+fn clipping_training_cells_relations() {
+    let Some((params, template)) = load(SMALL) else {
+        return;
+    };
+    let settings = Settings::default();
+    let bits = params.clamp_bits["input.features:input"];
+    let top = 1i64 << (bits - 1);
+    for (n, at, outlier, excess) in OUTLYING {
+        let run = outlying(&params, &template, n, at, outlier);
+        prep::check_run(&params, &run).unwrap();
+        let schema = Schema::of_run(&params, &run).unwrap();
+        let graph = prep::prep_graph(&params, train_dims(&run), &schema, &settings).unwrap();
+        let stats = Stats::of_run(&run).unwrap();
+        let given = prep::given_witness(&graph, &params, &run, &stats).unwrap();
+        let (name, clamped) = if outlier > 0 {
+            ("prep.over", top - 1)
+        } else {
+            ("prep.under", -top)
+        };
+        assert_eq!(
+            run.train_features.data[(n - 1) * 8 + (at / 2) * 4 + at % 2],
+            clamped,
+            "N = {n}"
+        );
+        let layout = &graph.node(name).unwrap().layout;
+        let cell = layout.flat_index(&[n - 1, at / 2, at % 2]);
+        let taken = unembed(given.values[name].at(cell)).unwrap();
+        assert!(
+            taken > 0 && taken < 1 << 20,
+            "N = {n}: an excess of {taken}"
+        );
+        if excess != 0 {
+            assert_eq!(taken, excess, "N = {n}");
+        }
+        for other in ["prep.over", "prep.under"] {
+            let nonzero = given.values[other]
+                .to_vec()
+                .iter()
+                .filter(|v| **v != F::ZERO)
+                .count();
+            assert_eq!(nonzero, usize::from(other == name), "N = {n}: {other}");
+        }
+        let full = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+        holds(&graph, &full).unwrap_or_else(|e| panic!("N = {n}: {e}"));
+    }
+    for (n, at) in [(4097, 0), (2049, 2)] {
+        let run = outlying(&params, &template, n, at, 1 << 24);
+        let stats = Stats::of_run(&run).unwrap();
+        let c = prep::cells(&stats, &RawRows::train(&run).unwrap(), bits).unwrap();
+        assert_eq!(c.quotient, c.value, "N = {n}");
+    }
+}
+
+/// The preprocessing of the training sets of `OUTLYING` proven and verified, and the
+/// forgeries of a clamp rejected at the relation each breaks, on the first of them:
+/// the value under `com_X` left at its quotient, beyond the input site; a value within
+/// the site moved to its top or its bottom with the excess which keeps the quotient;
+/// and the quotient of the clipping cell moved by one, with its remainder as it is and
+/// moved by one divisor.
+#[test]
+#[ignore]
+fn clipping_training_cells() {
+    let Some((params, template)) = load(SMALL) else {
+        return;
+    };
+    let pcs = TrivialPcs;
+    let settings = Settings::default();
+    for (n, at, outlier, _) in OUTLYING {
+        let run = outlying(&params, &template, n, at, outlier);
+        let com_r = prep::commit_raw(&pcs, &params, &run).unwrap();
+        let (proof, com, _) = prep::prove(&pcs, &params, &com_r, &run, &settings).unwrap();
+        let schema = Schema::of_run(&params, &run).unwrap();
+        let trusted = TrustedRaw::of(&com_r, train_dims(&run), schema);
+        let accepted = prep::verify(&pcs, &params, &trusted, &settings, &proof).unwrap();
+        assert_eq!(accepted.com_x_digest, com.com_x.digest(), "N = {n}");
+    }
+    // The first under WHIR too, and under the limbs of the one-time phase.
+    let (n, at, outlier, _) = OUTLYING[0];
+    let run = outlying(&params, &template, n, at, outlier);
+    let schema = Schema::of_run(&params, &run).unwrap();
+    let dims = train_dims(&run);
+    let whir = WhirPcs::default();
+    let com_r = prep::commit_raw(&whir, &params, &run).unwrap();
+    let trusted = TrustedRaw::of(&com_r, dims, schema.clone());
+    for settings in [Settings::default(), Settings::one_time()] {
+        let (proof, _, _) = prep::prove(&whir, &params, &com_r, &run, &settings).unwrap();
+        prep::verify(&whir, &params, &trusted, &settings, &proof).unwrap();
+    }
+
+    let com_r = prep::commit_raw(&pcs, &params, &run).unwrap();
+    let trusted = TrustedRaw::of(&com_r, dims, schema.clone());
+    let graph = prep::prep_graph(&params, dims, &schema, &settings).unwrap();
+    let com = PrepCommitments::new(&pcs, &params, &run).unwrap();
+    let given = prep::given_witness(&graph, &params, &run, &com.stats).unwrap();
+    // The verdict on a witness, against the model inputs it holds committed as com_X.
+    let verdict = |w: &Witness| -> Result<(), TabpfnError> {
+        let mut tensors = zktfm::tabpfn::chunk_advice::input_tensors(&run).unwrap();
+        tensors.insert("in.features".into(), w.values["in.features"].to_tensor());
+        let com = PrepCommitments {
+            com_x: Commitments::of(&pcs, "com_X", &tensors).unwrap(),
+            com_s: prep::commit_stats(&pcs, &schema, dims, &com.stats).unwrap(),
+            stats: com.stats.clone(),
+        };
+        let (proof, _) = prep::prove_witness(&pcs, &com_r, &com, &graph, &forge(&graph, w))?;
+        prep::verify(&pcs, &params, &trusted, &settings, &proof).map(|_| ())
+    };
+    verdict(&given).unwrap();
+    let top = 1i64 << (params.clamp_bits["input.features:input"] - 1);
+    let cells = &graph.node("prep.over").unwrap().layout;
+    let inputs = &graph.node("in.features").unwrap().layout;
+    // The clipping cell, and a cell of the same feature within the site.
+    let (clip, clip_x) = (
+        cells.flat_index(&[n - 1, 0, 0]),
+        inputs.flat_index(&[n - 1, 0, 0]),
+    );
+    let (inside, inside_x) = (cells.flat_index(&[0, 0, 0]), inputs.flat_index(&[0, 0, 0]));
+    let over = unembed(given.values["prep.over"].at(clip)).unwrap();
+    let q0 = unembed(given.values["in.features"].at(inside_x)).unwrap();
+    let d = com.stats.divisor.data[0];
+    assert!(over > 0 && q0.abs() < top - 1);
+    let moved = |changes: &[(&str, usize, i64)]| {
+        let mut w = given.clone();
+        for &(name, x, by) in changes {
+            w = w.mutated(name, x, embed::<F>(by)).unwrap();
+        }
+        w
+    };
+    let mut failures = Vec::new();
+    for (what, changes, relation) in [
+        (
+            "the value left at its quotient",
+            vec![("in.features", clip_x, over), ("prep.over", clip, -over)],
+            "lookup srange",
+        ),
+        (
+            "a value within the site moved to the top",
+            vec![
+                ("in.features", inside_x, top - 1 - q0),
+                ("prep.under", inside, top - 1 - q0),
+            ],
+            "zero-check prep.under",
+        ),
+        (
+            "a value within the site moved to the bottom",
+            vec![
+                ("in.features", inside_x, -top - q0),
+                ("prep.over", inside, q0 + top),
+            ],
+            "zero-check prep.over",
+        ),
+        (
+            "the quotient + 1",
+            vec![("prep.over", clip, 1)],
+            "zero-check prep.div",
+        ),
+        (
+            "the quotient + 1, rem − 2D'",
+            vec![("prep.over", clip, 1), ("prep.div.rem", clip, -2 * d)],
+            "lookup range",
+        ),
+        (
+            "the quotient − 1, rem + 2D'",
+            vec![("prep.over", clip, -1), ("prep.div.rem", clip, 2 * d)],
+            "lookup range",
+        ),
+    ] {
+        let result = verdict(&moved(&changes));
+        if !rejected_at(&result, relation) {
+            failures.push(format!("{what}: expected {relation}, got {result:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

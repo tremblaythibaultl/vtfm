@@ -32,7 +32,7 @@ The row is given in one of two forms.
    `(G, 2)` on the grid of the public schema, against the statistics under `com_S`. The
    verifier checks that every code is one of `{0, −2, 2, 4}`, that a value is zero where
    its cell is not finite and at the padding slot, and that a value has at most 40
-   signed bits (`RawRows::check`, `src/tabpfn/prep.rs:240`). The graph derives the model
+   signed bits (`RawRows::check`, `src/tabpfn/prep.rs:263`). The graph derives the model
    inputs from the raw row and `com_S` (Section 10.3 and Part 4, Section 4.7).
 
 The verifier (`verify_rows_from`, `src/tabpfn.rs:706-767`) holds `com_W` as a `ComW`
@@ -96,7 +96,7 @@ pairs, against `6 · C · N²` for phase A.
 Under `raw`, the embedding reads its inputs from `prep::query_inputs` rather than from
 public model inputs (`src/tabpfn/query.rs:243-245`). The public tensors are the raw
 values, the missing flags, the indicators `ι · 2^12` already on the feature columns, and
-the target column `(0, −2^13)` (`query_public`, `src/tabpfn/prep.rs:878-922`). The graph
+the target column `(0, −2^13)` (`query_public`, `src/tabpfn/prep.rs:921-965`). The graph
 adds the imputation, the rounded division and the clamp of each cell, and the
 placement of the values and of `2^12 T`, 40 to 50 nodes in all; Part 4, Section 4.7,
 gives the relations and why a query cell needs a clamp rather than a range check. The
@@ -129,7 +129,7 @@ A query reads three commitments made once:
 
 The verifier of queries pairs `com_KV` and `com_S` itself: both come from verifiers of
 the same training set, and neither digest binds the other
-(`Accepted::trusted_queries`, `src/tabpfn/prep.rs:1422`; `docs/m9.md`, "The statement").
+(`Accepted::trusted_queries`, `src/tabpfn/prep.rs:1507`; `docs/m9.md`, "The statement").
 For TACO the cache is `K_tot` keys of the predictor, and the verifier derives `com_Sq`
 itself from the `com_S_0` the one-time verifier accepted (Part 9, Section 9.5).
 

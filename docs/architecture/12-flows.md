@@ -111,14 +111,14 @@ prove-online
 ## 12.3 The one-time phase of TabPFN v2, prepared and by chunks
 
 *Preprocessing* (`zktfm prove-prep`, `prove_prep`, `src/main.rs:924`):
-`prep::commit_raw` commits `com_R` (`src/tabpfn/prep.rs:667`); `prep::prove`
-(`src/tabpfn/prep.rs:1538`) builds `prep_graph` (`src/tabpfn/prep.rs:984`), fits the
-statistics and checks them against the export (`check_run`, `src/tabpfn/prep.rs:482`,
+`prep::commit_raw` commits `com_R` (`src/tabpfn/prep.rs:690`); `prep::prove`
+(`src/tabpfn/prep.rs:1623`) builds `prep_graph` (`src/tabpfn/prep.rs:1027`), fits the
+statistics and checks them against the export (`check_run`, `src/tabpfn/prep.rs:505`,
 through `Stats::fit`, which refuses labels other than the class codes,
-`src/tabpfn/prep.rs:304`), commits `com_X` and `com_S` (`PrepCommitments`,
-`src/tabpfn/prep.rs:1469`), derives the advice, and proves the graph on the transcript `zktfm-prep`
+`src/tabpfn/prep.rs:327`), commits `com_X` and `com_S` (`PrepCommitments`,
+`src/tabpfn/prep.rs:1554`), derives the advice, and proves the graph on the transcript `zktfm-prep`
 seeded with the digest of `com_R`, `com_X` and `com_S`; `prep::verify`
-(`src/tabpfn/prep.rs:1590`) returns `com_X` and `com_S` with their digests.
+(`src/tabpfn/prep.rs:1675`) returns `com_X` and `com_S` with their digests.
 
 *Statement, once per node* (`zktfm prove-offline --prepare DIR`, `prove_offline`,
 `src/main.rs:1173`):

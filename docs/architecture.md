@@ -256,9 +256,6 @@ disagree with it as follows:
 ## What remains open
 
 The statement leaves a few things out, which the parts state where they arise. TACO is
-proven on one shard (`N ≤ N_max`). The preprocessing proof range-checks the training
-cells to the input clamp where the model clamps them, so that a training set with a
-cell beyond that clamp has no witness, which a feature with one outlying cell reaches
-from about 4096 rows (`docs/clamps.md`, "What remains"). The selection and recoding of
+proven on one shard (`N ≤ N_max`). The selection and recoding of
 the columns and the encoding of the float cells stay outside the statement. The soundness figures are union bounds at 100 bits per
 term; `docs/m8.md` recommends 110. The proofs are not zero-knowledge.

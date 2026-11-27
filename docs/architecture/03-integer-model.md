@@ -365,7 +365,7 @@ are not those of the file: the loader derives them as the worst case of their op
 
 | Sites | Widths | In the proof |
 |---|---|---|
-| model inputs: features, targets | 19, 17 | range checks in phase A, public and checked by the verifier in a query, a proven clamp for a raw query row (Part 4) |
+| model inputs: features, targets | 19, 17 | range checks in phase A, public and checked by the verifier in a query, a proven clamp for a training row in the preprocessing proof and for a raw query row (Part 4) |
 | column embeddings | 15 | none needed: parameters under `com_W`, whose widths the verifier knows from the checkpoint |
 | linear layers (124) | 13 to 22 | proven clamp |
 | attention outputs (36 sites) | 15 to 18 | proven clamp |

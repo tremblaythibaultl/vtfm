@@ -115,9 +115,9 @@ refusing a mismatch.
 | Parameter file metadata | public | architecture, formats, LayerNorm constants, table sizes and shifts, layer shifts, widths and clamps, site clamps | in `com_W`'s label | `src/tabpfn/setup.rs:335` |
 | `com_W` | commitment, two views | pre-shifted weights, biases, column embeddings, value columns of `exp` and `gelu` | configuration, hash, scheme, metadata, every commitment | `src/tabpfn/setup.rs:569` |
 | `com_Wg`, `com_Wf` | as `com_W` | TACO's compressor and MLP; predictor | checkpoint name and SHA-256, `r`, `N_max`, both digests | `src/tabpfn/taco.rs:54` |
-| `com_R` | commitment by the data owner | raw values, codes, labels | `N`, `G`, schema | `src/tabpfn/prep.rs:602` |
+| `com_R` | commitment by the data owner | raw values, codes, labels | `N`, `G`, schema | `src/tabpfn/prep.rs:625` |
 | `com_X` | commitment | model inputs of the training rows | `N`, `G` through the layouts | `src/tabpfn/offline.rs:73` |
-| `com_S` | commitment | `m`, `μ`, `D'`, `T` per slot | `N`, `G`, schema | `src/tabpfn/prep.rs:610` |
+| `com_S` | commitment | `m`, `μ`, `D'`, `T` per slot | `N`, `G`, schema | `src/tabpfn/prep.rs:633` |
 | `com_KV` | commitment | `(kv, block, column, key, dim)` | `N`, `C` | `src/tabpfn/setup.rs:532` |
 | boundaries | commitments, one per boundary or per column | streams, `x1`, `q`, `k`, `v`, `y` of a cut | names, layouts, commitments | `src/tabpfn/offline.rs:815` |
 | `com_KVg_0`, `com_Z_0` | commitments (TACO) | compressor cache, its test rows' output | sizes | `src/tabpfn/taco_offline.rs:300-305` |
@@ -143,7 +143,7 @@ transcript observes the digests it depends on before any challenge.
    `src/tabpfn/taco.rs:54`);
 2. the preprocessing proof's transcript is `zktfm-prep` then
    `H("zktfm preprocessing" ‖ d(com_R) ‖ d(com_X) ‖ d(com_S))`
-   (`src/tabpfn/prep.rs:1439-1451`);
+   (`src/tabpfn/prep.rs:1524-1536`);
 3. the statement digest of phase A is
    `H("zktfm offline" ‖ d(com_W) ‖ d(com_X) ‖ d(com_KV) ‖ cut ‖ d(boundaries))`
    (`src/tabpfn/offline.rs:459-474`), and each chunk's transcript is `zktfm-offline`, the

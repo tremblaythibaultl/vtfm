@@ -11,7 +11,9 @@ sites for every input the verifier accepts. The code is `Arith::saturate` in
 `src/tabpfn/setup.rs`; the tests are `clipping_row_relations`,
 `clamps_reach_every_accepted_input` and `clipping_row_query` of `tests/tabpfn.rs`.
 The sites which this change left without a clamp, the scores, the sums and the
-LayerNorm, are closed by the worst-case widths of the section of that name below.
+LayerNorm, are closed by the worst-case widths of the section of that name below, and
+the model inputs of the training rows by the clamp of the training cells, in the
+section of that name.
 
 ## Why
 
@@ -218,10 +220,15 @@ Wider sums would need a wider variance and, from 25 bits on, the finer bound
 
 *The model.* The Rust model reads the derived widths, and the exported runs, none of
 which clips at these sites, are bit-identical under them (`tests/model.rs`,
-`tests/taco.rs`). The Python model still clamps at the calibrated widths. On the 10
-recorded runs of Table 3 its scores are clamped where the Rust model's are not, so
-that it must take the derived widths before these runs are exported
-(`QuantOps.total_bits`, `qtab/quant.py`).
+`tests/taco.rs`). The Python model derives the same widths under
+`QConfig.derived_widths` (`qtab/widths.py`), which `zktfm-v2` and every configuration
+built from it set, and they are those of the Rust loader key by key on the exported
+checkpoints. On the small case with test rows at 16, 32 and 64 standard deviations on
+every other model input, the Rust model agrees bit for bit with the run which the
+Python model exports, where it differed at the scores of `block0.feature` from the run
+exported under the calibrated widths. The exports which the tests read predate this
+and declare the calibrated widths, which the loader does not read, and the 10 recorded
+runs of Table 3 have not been run again.
 
 *The cost.* The wider scores cost the softmax in two ways. A site in a wide table
 gets a table of `2^(b − 1 − σ)` rows for scores of `b` bits and a table shift of `σ`,
@@ -282,23 +289,115 @@ them) and proves a proof 1.7% larger in a time we cannot tell from before, its s
 taking 5.5 s where it took 3.6 s, of 36 s. We did not run the one-time phase above
 N = 128, for which Table 5 is the estimate.
 
+## The clamp of the training cells
+
+This section brings the clamp of the model inputs of the training rows into the
+preprocessing proof. The code is `clamp_excesses` and `prep_graph` in
+`src/tabpfn/prep.rs`; the tests are `clipping_training_cells_relations` and
+`clipping_training_cells` of `tests/prep.rs`.
+
+*Why.* The preprocessing proof range-checked the quotient of each training cell to the
+input clamp of 19 bits, where the model clamps it, on the ground that a standardised
+training value cannot exceed 64 standard deviations. This holds for small training
+sets only. A feature with one outlying cell among `N` rows puts that cell at about
+`√N` standard deviations, and the lone feature of a group, whose scale is `√2` larger,
+at about `√(2N)`. The quotient then passes the edge of the clamp from about 4,097 rows
+on, and from about 2,049 for a lone feature, a row or two either way depending on the
+grid. `qtab.intprep` clamps such a cell, `com_X` holds the clamped value, and the
+prover refused the training set ("a training cell clips"). Table 7 gives the recorded
+training sets of TACO with such a cell, found by `qtab.intprep` on the rows of each
+shard, the quotients taken before their clamp.
+
+**Table 7: the recorded training sets with a training cell beyond the input clamp,
+i.e. without a preprocessing proof before this change.**
+
+| Training set | N | Training cells beyond the clamp | Largest |
+|---|---|---|---|
+| TabArena, `coil2000_insurance_policies`, fold 1 | 6548 | 1 | 66.1 standard deviations |
+| TabArena, `jm1`, fold 0 | 7256 | 2 | 66.5 |
+| TabArena, `taiwanese_bankruptcy_prediction`, folds 0, 1 and 2 | 4546 | 7, 5 and 8 | 67.4 |
+| folktexts, `ACSMobility`, fold 0 | 8192 | 1 | 90.5 |
+
+We observe that 5 of the 71 TabArena runs of Table 3 have such a cell, on 3 of the 24
+datasets, of which `coil2000_insurance_policies` clips nowhere else. None of the 12
+shards of the 6 TabArena runs of two shards has one, nor any of the 510 shards of the
+large runs. The 216 evaluation runs are of at most 1024 rows, below the threshold, and
+we did not check them again. The Python model's counter of clipped inputs does not show
+these cells, since the preprocessing clamps them before the model reads them. We did
+not run the prover on these training sets, none of which is exported; the tests prove
+synthetic training sets of the same kind.
+
+*The relation.* The proof commits two excesses per cell, `over` and `under`, and takes
+the quotient as `q = v + over − under` for the value `v` of `com_X`. The division
+`d · 2^(13+h) + D' = 2D' · q + ρ` is that of before on `q`. The value is range-checked
+to the 19 bits of the input site and each excess to 20 bits, and two products vanish:
+`over · (2^18 − 1 − v) = 0` and `under · (v + 2^18) = 0`. This is the clamp of a query
+cell (Part 4 of the architecture note, Section 4.7) with excesses of 20 bits where a
+query's are of 36. Per cell it costs two committed values, two lookups and two
+element-wise products. The clamp of the linear layers (`Arith::saturate`) would cost
+four committed values, the quotient and `u`, `hi` and `lo`, two lookups and one
+product, so that we keep the query's.
+
+*Completeness.* The excesses fit their range check for every training set of at most
+8192 rows. A deviation `d` is one of those whose squares sum to `Q`, so that `d² ≤ Q`,
+and the divisor of a feature satisfies `4^h Q < (D' + 1)² (N − 1) κ`, which the proof
+checks. As such, `|q| < 2^12 √((N − 1) κ) · (D' + 1) / D' + 1/2`, at most
+`2^13 √(2 (N − 1)) + 1/2` for any divisor `D' ≥ 1`, i.e. at most `2^20 − 2` at 8192
+rows. A constant assertion of `prep.rs` checks this bound (`TRAIN_EXCESS_BITS`), and an
+excess is at most `|q|`. On the grid of a fitted schema the divisor is near `2^23` and
+the quotient half of the bound. The largest excess we could build is of 655,361, on a
+grid which leaves a feature of 8192 rows a divisor of 1, and the tests prove it.
+
+*Soundness.* The value is in the range of the input site and the excesses are
+nonnegative and below `2^20`, or below `2^22` under the limbs of the one-time phase,
+whose table the range check then shares. The quotient is therefore an integer below
+`2^23` in magnitude, both sides of its division are below `2^50`, and the division,
+with its remainder in `[0, 2D')`, pins `q` over the integers. The two products involve
+integers below `2^42`. They force `v` to the top of the range when `over ≠ 0` and to
+the bottom when `under ≠ 0`, so that at most one excess is nonzero and `v` is the clamp
+of `q`: within the range `v = q`, above it `v` is the top, below it the bottom. The
+value under `com_X` is then determined by the raw rows, as before. The tests reject a
+value left at its quotient beyond the site (at its range check), a value within the
+site moved to the top or the bottom (at the product of its excess), and a quotient
+moved by one (at the division, or at the range check of its remainder).
+
+*The cost.* Table 8 gives the preprocessing proof before and after, under `prove-prep`
+on the development machine, and the committed entries of its graph at larger sizes,
+counted without a witness.
+
+**Table 8: the preprocessing proof before and after. Times and sizes are measured, the
+range of two runs, WHIR, limbs of 20 bits; the last four rows are counts of the graph
+of 30 features and 2 classes, under the limbs of `prove-prep` and of the one-time
+phase.**
+
+| | Prover (s) | Verifier (s) | Proof (B) | Committed entries |
+|---|---|---|---|---|
+| cmc, N = 128, before | 0.19 to 0.20 | 0.006 | 363,258 | 1,591,580 |
+| after | 0.20 | 0.006 to 0.007 | 366,266 | 1,595,676 |
+| PhishingWebsites, N = 1024, before | 0.23 to 0.24 | 0.008 | 438,330 | 1,840,826 |
+| after | 0.25 to 0.28 | 0.008 | 442,218 | 1,906,362 |
+| N = 4096, limbs of 20 bits, before | | | | 2,643,642 |
+| after | | | | 2,905,786 |
+| N = 8192, limbs of 20 bits, before | | | | 3,712,666 |
+| after | | | | 4,236,954 |
+| N = 4096, limbs of 22 bits, before | | | | 6,574,688 |
+| after | | | | 6,836,832 |
+| N = 8192, limbs of 22 bits, before | | | | 7,643,740 |
+| after | | | | 8,168,028 |
+
+We observe that the proof grows by 0.8 to 0.9%. The prover takes about 0.01 s more at
+`N = 128` and 0.02 to 0.04 s more at `N = 1024`, where two runs differ by as much. The
+committed entries grow
+by two per cell of the padded tensor of the raw rows: 0.3% at `N = 128`, 3.6% at
+`N = 1024`, and 4.0 to 14.1% at 4096 and 8192 rows, where the range tables no longer
+dominate. No table is added, since the range check of an excess shares the table of
+the limbs. The preprocessing proof is a small part of the one-time phase: 0.20 s for
+cmc at `N = 128` under `prove-prep`, against the 36 to 37 s of TACO's one-time phase on
+the same training set (Table 6). We did not time the preprocessing proof inside that
+phase, which runs it under limbs of 22 bits, nor above `N = 1024`.
+
 ## What remains
 
-The preprocessing proof range-checks the model inputs of the training rows to the
-input clamp of 19 bits, where the model clamps them, on the ground that a standardised
-training value cannot exceed it. This holds for small training sets only. A feature
-with one outlying cell among `N` rows puts that cell at about `√N` standard
-deviations, and the lone feature of a group, whose scale is `√2` larger, at about
-`√(2N)`. We checked it on synthetic rows of one outlying cell per feature, through
-`Stats::fit` and `prep::cells`, in a test we did not keep: the quotient passes the
-edge of the clamp from `N = 4096` to 4098 rows, depending on the grid, for a feature of
-a full group, and from `N = 2048` to 2050 for a lone feature. Such a training set has no
-witness: the prover refuses it ("a training cell clips", `src/tabpfn/prep.rs`). Two
-recorded TabArena runs of `taiwanese_bankruptcy_prediction` at `N = 4546` have a model
-input at the edge of the clamp, which we did not trace to a training or a test cell.
-The clamp of a query cell is proven (Part 4 of the architecture note), and the same
-relation on the training cells would close this gap, at its cost per training cell.
-We leave it open here.
-
-The other preconditions of the statement are unchanged: a feature constant on the
-training rows is outside it, and TACO is proven on one shard.
+A feature constant on the training rows is outside the statement, and TACO is proven
+on one shard. A schema whose grid leaves a feature a divisor of zero has no division
+and no witness; the grid of a fitted schema puts the divisor near `2^23`.
