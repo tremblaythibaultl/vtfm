@@ -75,10 +75,11 @@ fractional bits, so that their products, the scores, index an exponential table 
 `2^16` entries with no rescale, and the softmax division deferred from the attention
 pairs to the attention outputs. It agrees with the float model on 99.959% of 109,836
 test predictions over 216 runs, 99.964% with the fixed-point preprocessing (Part 4), and
-TACO's integer version on 99.949% (Part 3, Section 3.11). The proven function has the
-clamps of the linear layers and attention outputs proven, and no clamp at the scores,
-the residuals, the embedding's addition and wide variances, which never clip on the
-evaluation runs.
+TACO's integer version on 99.949% (Part 3, Section 3.11). The clamps of the linear
+layers and attention outputs are proven. The scores, the residual sums, the embedding's
+sum and the LayerNorm outputs have no clamp in the proven function. Their widths are
+the worst case of their operands, which no input reaches, so that every input the
+verifier accepts has a witness there (`docs/clamps.md`, "Worst-case widths").
 
 At `8cbfde9`, a TACO query proves in 1.6 s on 16 threads, with a proof of 1.5 MB
 verified in 0.17 to 0.19 s, at every `N` from 1024 to 8192, and TACO's one-time phase at
@@ -255,8 +256,9 @@ disagree with it as follows:
 ## What remains open
 
 The statement leaves a few things out, which the parts state where they arise. TACO is
-proven on one shard (`N ≤ N_max`). The scores, residuals, embedding addition and
-variances beyond 36 bits keep no proven clamp, so that a row far out on every feature
-has no witness. The selection and recoding of the columns and the encoding of the float
-cells stay outside the statement. The soundness figures are union bounds at 100 bits per
+proven on one shard (`N ≤ N_max`). The preprocessing proof range-checks the training
+cells to the input clamp where the model clamps them, so that a training set with a
+cell beyond that clamp has no witness, which a feature with one outlying cell reaches
+from about 4096 rows (`docs/clamps.md`, "What remains"). The selection and recoding of
+the columns and the encoding of the float cells stay outside the statement. The soundness figures are union bounds at 100 bits per
 term; `docs/m8.md` recommends 110. The proofs are not zero-knowledge.

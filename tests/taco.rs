@@ -36,7 +36,7 @@ use zktfm::tabpfn::{
 };
 
 mod common;
-use common::{first_real, forge, holds};
+use common::{first_real, forge, holds, worst_case_holds};
 
 const SMALL_CASE: &str = "small_jm1_N40";
 /// The runs of `exports/taco_cuda` (`t0.md`, The export): the small case, cmc and
@@ -585,7 +585,7 @@ fn synthetic(taco: bool) -> Params {
     }
     let table = |size: usize, shift: u32, bound: Option<i64>| TableMeta { size, bound, shift };
     let exp: Vec<i64> = (0..=1usize << 16).map(|j| ((1 << 16) - j) as i64).collect();
-    Params {
+    let mut params = Params {
         config_name: "zktfm-v2".into(),
         config_hash: "synthetic".into(),
         config: serde_json::json!({}),
@@ -630,7 +630,35 @@ fn synthetic(taco: bool) -> Params {
             checkpoint_sha256: String::new(),
         }),
         arch,
+    };
+    // The scores, the sums and the LayerNorm outputs at the worst case of their
+    // operands, as a loaded file has them.
+    zktfm::model::widths::apply(&mut params, None).unwrap();
+    params
+}
+
+/// The sites without a proven clamp of both networks of the export hold the worst
+/// case of their operands (`common::worst_case_holds`): the compressor's from its
+/// embedding, the predictor's from its embedding in a query and from the context,
+/// of the width of the MLP's proven clamp, in the one-time phase. The predictor's
+/// widths as TabPFN v2 alone derives them hold the context of this export too, and a
+/// chunk of the predictor refuses a context wider than its first sum allows.
+#[test]
+fn widths_hold_every_accepted_input() {
+    let Some(dir) = exports() else { return };
+    let params = TacoParams::load(&dir).unwrap();
+    let context = params.g.clamp_bits["z_to_pred.residual:add"];
+    eprintln!("{}", worst_case_holds("compressor", &params.g, None));
+    eprintln!(
+        "{}",
+        worst_case_holds("predictor", &params.f, Some(context))
+    );
+    for p in [&params.g, &params.f] {
+        zktfm::tabpfn::bounds::bounds(p).unwrap();
     }
+    zktfm::tabpfn::bounds::worst_case(&params.f, Some(context)).unwrap();
+    let err = zktfm::tabpfn::bounds::worst_case(&params.f, Some(30)).unwrap_err();
+    assert!(matches!(err, TabpfnError::Statement(m) if m.contains("block0.feature.residual")));
 }
 
 /// Invariant O2 on synthetic parameters (`taco.md`, Section 3): at N ∈ {128, 1024,
@@ -848,8 +876,12 @@ fn every_run_queries() {
 // -------------------------------------------------------------------------------------
 
 /// Refused at `relation`.
+/// Whether a proof is rejected at a relation, or at one of several separated by
+/// ` | ` when the change breaks more than one and the first instance the verifier
+/// reaches is a matter of the order of its tables.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
-    matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m))) if m.starts_with(relation))
+    matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
+        if relation.split(" | ").any(|r| m.starts_with(r)))
 }
 
 /// The forger's own statement: its logits are those its witness implies.
@@ -928,7 +960,9 @@ const CLASSES: [(&str, &str); 45] = [
     ("block0.feature.max", "lookup exp"),
     ("block0.feature.e", "lookup exp"),
     ("block0.feature.exp.rem", "lookup exp"),
-    ("block0.feature.beyond", "lookup exp"),
+    // σ = 1 on a pair within the table breaks the lookup of (ι, e, σ) and makes
+    // σ · (h − 2^16) negative, which its range check rejects.
+    ("block0.feature.beyond", "lookup exp | lookup range"),
     ("block0.feature.y", "zero-check block0.feature.div"),
     ("block0.feature.div.rem", "zero-check block0.feature.div"),
     ("block0.norm1.mean", "zero-check block0.norm1.mean"),
@@ -940,7 +974,9 @@ const CLASSES: [(&str, &str); 45] = [
     ("block0.norm1.pow.c", "lookup lnpow"),
     ("block0.norm1.pow.f", "lookup lnpow"),
     ("block0.norm1.mantissa", "zero-check block0.norm1.mantissa"),
-    ("block0.norm1.mantissa.rem", "lookup range12"),
+    // One more than a remainder at the top of [0, 2^c) is rejected by the range check
+    // of 2^c − 1 − ρ, of the 20 bits of `S_MAX`.
+    ("block0.norm1.mantissa.rem", "lookup range20"),
     ("block0.norm1.rsqrt", "lookup range"),
     ("block0.norm1", "zero-check block0.norm1:rescale"),
     ("block0.norm1.rem", "zero-check block0.norm1:rescale"),
@@ -948,7 +984,7 @@ const CLASSES: [(&str, &str); 45] = [
     ("block0.item.test.max", "lookup exp"),
     ("block0.item.test.e", "lookup exp"),
     ("block0.item.test.exp.rem", "lookup exp"),
-    ("block0.item.test.beyond", "lookup range20"),
+    ("block0.item.test.beyond", "lookup exp | lookup range"),
     ("block0.item.test.y", "zero-check block0.item.test.div"),
     (
         "block0.item.test.div.rem",

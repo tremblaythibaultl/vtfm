@@ -84,18 +84,28 @@ pub(super) struct Arith<'a> {
     wide_exp: Option<WideExp>,
 }
 
-/// The bits of the wide table in which a softmax of `pairs` real pairs on scores of
-/// `score_bits` bits looks its exponential up, if the policy makes the site wide: the
-/// bits of its indices `h < 2^(score_bits − shift)`, under the shift `shift` of the
-/// exponential's index (`params.tables.exp_body.shift`), at least those of a table
-/// which holds the exponentials and one zero.
+/// The bits of the differences `max − s` of a softmax on scores of `score_bits` bits:
+/// one less than the width of the scores. The width `b` of a score site is at least
+/// the worst case of its queries and keys (`bounds::worst_case`), whose magnitude is
+/// at most `2^(b − 2)` (`model::widths`). Only products of the lower ends of two
+/// clamps reach that magnitude, and they are positive: a score is in
+/// `(−2^(b − 2), 2^(b − 2)]` and a difference below `2^(b − 1)`.
+pub(super) fn difference_bits(score_bits: u32) -> u32 {
+    score_bits.saturating_sub(1)
+}
+
+/// The bits of the wide table in which a softmax of `pairs` real pairs whose
+/// differences have `diff_bits` bits looks its exponential up, if the policy makes
+/// the site wide: the bits of its indices `h < 2^(diff_bits − shift)`, under the shift
+/// `shift` of the exponential's index (`params.tables.exp_body.shift`), at least
+/// those of a table which holds the exponentials and one zero.
 pub(super) fn wide_site(
     wide_exp: Option<WideExp>,
-    score_bits: u32,
+    diff_bits: u32,
     shift: u32,
     pairs: usize,
 ) -> Option<u32> {
-    let bits = score_bits.saturating_sub(shift).max(EXP_BITS + 1);
+    let bits = diff_bits.saturating_sub(shift).max(EXP_BITS + 1);
     wide_exp
         .is_some_and(|w| bits <= EXP_WIDE_MAX && w.holds(bits, pairs))
         .then_some(bits)
@@ -336,13 +346,17 @@ impl<'a> Arith<'a> {
     /// two lookups, where the select commits `ρ`, `σ`, `e` and one or two limbs and
     /// makes three or four. The relation proven is the same: `d = 2^s h + ρ ≥ 0` with
     /// `ρ` in `[0, 2^s)`, and `e = T[min(h, 2^16)]`.
+    ///
+    /// The scores have no clamp here. `diff_bits` bounds the differences `d` for
+    /// every input (`difference_bits`), so that the index of every pair is in its
+    /// wide table, or the part of it beyond the table within its range check.
     pub fn softmax(
         &mut self,
         site: &str,
         scores: Id,
         rows: &Layout,
         key: &str,
-        score_bits: u32,
+        diff_bits: u32,
     ) -> Result<(Id, Id)> {
         let pair = self.b.layout_of(scores).clone();
         self.b.scope("softmax", site);
@@ -367,7 +381,7 @@ impl<'a> Arith<'a> {
         // Under a wide table, which holds every index of the site, one lookup of
         // `(h, e)` gives the exponential, 0 from `2^16` on, and `h ≥ 0`.
         let pairs: usize = pair.real_sizes().iter().product();
-        if let Some(bits) = wide_site(self.wide_exp, score_bits, self.exp_shift, pairs) {
+        if let Some(bits) = wide_site(self.wide_exp, diff_bits, self.exp_shift, pairs) {
             let table = format!("{EXP_WIDE}{bits}");
             if self.b.table_named(&table).is_none() {
                 self.b.table(exp_wide_table(self.params, bits)?)?;
@@ -409,11 +423,8 @@ impl<'a> Arith<'a> {
             &[(sh, F::ONE), (sigma, -pow2(EXP_BITS))],
             "activation",
         )?;
-        self.b.range_check(
-            over,
-            score_bits.saturating_sub(self.exp_shift).max(1),
-            false,
-        )?;
+        self.b
+            .range_check(over, diff_bits.saturating_sub(self.exp_shift).max(1), false)?;
         let leaves = self.b.linear(
             &format!("{site}.leaves"),
             &pair,
@@ -471,6 +482,10 @@ impl<'a> Arith<'a> {
     /// batched over the instances, the softmax over the keys, the weighted sum of the
     /// raw exponentials with the values `(inst, keys, dim)` and the division per
     /// output. Returns the attention output `(inst, rows, dim)`.
+    ///
+    /// The scores are the products themselves. The model clamps them to the width of
+    /// `clamps:scores`, the worst case of the queries and keys, which no score
+    /// reaches, so that the model's scores are these on every input.
     pub fn attention(
         &mut self,
         site: &str,
@@ -501,8 +516,8 @@ impl<'a> Arith<'a> {
             &pair,
             "scores",
         )?;
-        let score_bits = self.clamp(&format!("{clamps}:scores"))?;
-        let (e, sum) = self.softmax(site, scores, &row_layout, axes.keys, score_bits)?;
+        let diff_bits = difference_bits(self.clamp(&format!("{clamps}:scores"))?);
+        let (e, sum) = self.softmax(site, scores, &row_layout, axes.keys, diff_bits)?;
         self.b.scope("attention products", &format!("{site}.out"));
         let en = self.b.name(e).to_string();
         let lo = Self::layout(&[(axes.inst, inst), (axes.rows, rows), ("dim", d)])?;
@@ -519,11 +534,16 @@ impl<'a> Arith<'a> {
 
     /// The LayerNorm of Section 5 as amended on `x` of tokens by `lane`: the mean and
     /// the variance with their remainders in `[0, E)`, the mean range-checked to the
-    /// clamp of the residual site which produced `x`, the variance to its calibrated
-    /// width, the even exponent looked up at `s / 2`, the mantissa and its remainder
-    /// checked directly, the reciprocal square root by `r − 1 ∈ [0, 2²⁰)` and two
-    /// differences of 46 bits, and the output rescaled by the fixed shift
-    /// `t + S_MAX / 2 − f` and range-checked to the clamp of the site.
+    /// width of the residual site which produced `x`, the variance to
+    /// `VARIANCE_BITS`, the even exponent looked up at `s / 2`, the mantissa and its
+    /// remainder checked directly, the reciprocal square root by `r − 1 ∈ [0, 2²⁰)` and
+    /// two differences of 46 bits, and the output rescaled by the fixed shift
+    /// `t + S_MAX / 2 − f` and range-checked to the width of the site.
+    ///
+    /// The sum `x` and the output have no clamp here. Their widths are the worst case
+    /// of their operands, and the variance of every input is below `VARIANCE_BITS`
+    /// (`bounds::worst_case`), so that each of these checks holds on every input the
+    /// verifier accepts, and the model's clamps of both sites change nothing.
     pub fn layernorm(&mut self, site: &str, x: Id, residual: &str) -> Result<Id> {
         let ln = &self.params.layernorm;
         let (eps, mantissa, t) = (ln.eps_int, ln.mantissa_bits, ln.rsqrt_bits);

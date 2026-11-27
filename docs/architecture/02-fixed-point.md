@@ -149,9 +149,10 @@ i.e. the fractional bits, the integer bits of the largest value seen, one bit of
 and one bit of sign (`QuantOps::total_bits`, `qtab/quant.py:156-163`). For example, a
 site at `f = 12` whose largest calibration output is `5.3` gets
 `b = 12 + 3 + 1 + 1 = 17` bits, i.e. the range `[−16, 16)`: three times the largest
-value seen. The calibrated widths of the v2 export run from 13 to 33 bits, the scores
-being the widest. On the 216 evaluation runs, only the model inputs ever clip, 0.012% of
-them (`docs/semantics.md`, "Integer widths").
+value seen. The calibrated widths of the v2 export run from 13 to 22 bits at the linear
+layers and the attention outputs. The scores, the sums and the LayerNorm outputs are
+not calibrated (below). On the 216 evaluation runs, only the model inputs ever clip,
+0.012% of them (`docs/semantics.md`, "Integer widths").
 
 *The proven clamp.* The statement contains the clamp: on an input where the model
 clips, the proof must give the clipped value. zktfm proves `y = clamp_b(x)` for an
@@ -191,13 +192,20 @@ worst accepted input of each layer is at most 6 bits beyond its clamp, which lea
 bits of margin. Its cost is three committed values (`u`, `hi`, `lo`), one lookup, one
 range check of `b − 1` bits and one product per clamped value.
 
-*Clamps the proof leaves out.* The model also clamps the scores, the residual
-additions, the addition of the column embeddings and, implicitly, the LayerNorm
-variance beyond 36 bits. The proof does not: at these sites the proven function is the
-model without the clamp. The calibrated clamps never clip there on the evaluation runs,
-and every such value stays below `2^62` by the widths of its inputs, so that this is a
-gap of completeness on outlying inputs (no witness exists when the model clips there),
-not of soundness (Part 7, Section 7.5).
+*Sites without a proven clamp.* The model also clamps the scores, the residual sums,
+the sum of the column embeddings and the LayerNorm outputs. The proof does not: at
+these sites the proven function is the model without the clamp, and the checks which
+follow are sized by the width of the site. A calibrated width would leave an input
+which exceeds it without a witness, which happens on real training sets
+(`docs/clamps.md`, "Worst-case widths"). The widths of these sites are therefore not
+calibrated. Each is the worst case of the operands of its site, which the proven
+clamps of the linear layers bound for every input: `bq + bk + 5` bits for a score of
+32 products of a query of `bq` bits and a key of `bk`, one bit above the wider term
+for a sum, and 17 bits for a LayerNorm output (`src/model/widths.rs`). The loader
+overwrites the widths of the file with them, and the graph builder refuses a width
+below its worst case (`bounds::worst_case`, `src/tabpfn/bounds.rs`). As such, the
+model's clamp changes nothing at these sites, and the proven function is the model's
+on every input the verifier accepts (Part 7, Section 7.5).
 
 ## 2.6 Functions as tables
 

@@ -9,6 +9,8 @@
 //! checks of a run against its export, which the tests and `check-model` share.
 //! `taco_export` and `taco` are the files and the forward pass of TACO (T1): the
 //! compressor, the MLP and the predictor from a stream, on the same primitives.
+//! `widths` derives the widths of the sites whose clamp no proof contains, the scores,
+//! the sums and the LayerNorm outputs, as the worst case of their operands.
 //! Nothing here computes in floating point: the tables are inputs.
 
 pub mod check;
@@ -19,6 +21,7 @@ pub mod taco;
 pub mod taco_export;
 pub mod tensor;
 pub mod trace;
+pub mod widths;
 
 pub use check::{CheckError, RunCheck, check_one_shot, check_rows, check_run};
 pub use export::{Params, Run};

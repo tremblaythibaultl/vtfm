@@ -286,7 +286,8 @@ fn boundary(boundaries: &BTreeMap<String, Tensor<F>>, name: &str) -> Result<IntT
 }
 
 /// The raw products `q · kᵀ` of `(B, S, D)` queries and `(B, K, D)` keys against the
-/// model's clamped scores `(B, S, K)`: equal when no clip.
+/// model's scores `(B, S, K)`, clamped to a width no product reaches
+/// (`model::widths`): equal on every input.
 fn check_scores(site: &str, q: &IntTensor, k: &IntTensor, scores: &IntTensor) -> Result<()> {
     let (b, s, d) = (q.shape[0], q.shape[1], q.shape[2]);
     let keys = k.shape[1];

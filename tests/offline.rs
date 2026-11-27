@@ -130,9 +130,12 @@ fn statement_of<'t>(
 }
 
 /// Refused at `relation`.
+/// Whether a proof is rejected at a relation, or at one of several separated by
+/// ` | ` when the change breaks more than one and the first instance the verifier
+/// reaches is a matter of the order of its tables.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
     matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
-        if m.starts_with(relation))
+        if relation.split(" | ").any(|r| m.starts_with(r)))
 }
 
 /// The last block of the small case, cut by blocks, without its proof: the pass of
@@ -487,14 +490,19 @@ fn mutations_are_rejected() {
                 ("embed.features", "zero-check embed.features:rescale"),
                 ("embed.target.rem", "zero-check embed.target:rescale"),
                 ("block0.feature.q", "lookup exp"),
-                ("block0.feature.k", "lookup exp"),
+                // A key moves the scores of every query: the index of a pair leaves
+                // the table, and the part of a pair beyond the table leaves the range
+                // check of its two limbs.
+                ("block0.feature.k", "lookup exp | lookup range"),
                 (
                     "block0.feature.v.rem",
                     "zero-check block0.feature.v:rescale",
                 ),
                 ("block0.feature.h0.max", "lookup exp"),
                 ("block0.feature.h0.exp.rem", "lookup exp"),
-                ("block0.feature.h0.beyond", "lookup exp"),
+                // σ = 1 on a pair within the table breaks the lookup of (ι, e, σ) and
+                // makes σ · (h − 2^16) negative, which its range check rejects.
+                ("block0.feature.h0.beyond", "lookup exp | lookup range"),
                 ("block0.feature.h0.e", "lookup exp"),
                 ("block0.feature.h5.y", "zero-check block0.feature.h5.div"),
                 (
@@ -530,8 +538,7 @@ fn mutations_are_rejected() {
                 ("block0.item.train.h0.max", "lookup exp"),
                 ("block0.item.train.h0.exp.rem", "lookup exp"),
                 ("block0.item.train.h0.e", "lookup exp"),
-                // σ = 1 on a pair within the table makes σ · (h − 2^16) negative.
-                ("block0.item.train.h0.beyond", "lookup range"),
+                ("block0.item.train.h0.beyond", "lookup exp | lookup range"),
                 (
                     "block0.item.train.h3.y",
                     "zero-check block0.item.train.h3.div",
@@ -599,9 +606,10 @@ fn mutations_are_rejected() {
             Chunk::Post(0),
             owned(&[
                 ("block0.item.out", "zero-check block0.item.out:rescale"),
-                // The first token's remainder is at the top of its 12 bits: one more
-                // leaves [0, 2^c), which the direct range check rejects.
-                ("block0.norm2.mantissa.rem", "lookup range12"),
+                // The first token's remainder is at the top of its 12 bits, c = 12:
+                // one more leaves [0, 2^c), which the range check of 2^c − 1 − ρ, of
+                // the 20 bits of `S_MAX`, rejects.
+                ("block0.norm2.mantissa.rem", "lookup range20"),
                 ("block0.mlp.gelu", "lookup gelu"),
                 ("block0.norm3.mean", "zero-check block0.norm3.mean"),
             ]),

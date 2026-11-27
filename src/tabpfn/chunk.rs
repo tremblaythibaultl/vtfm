@@ -1046,6 +1046,16 @@ impl<'a> ChunkGraph<'a> {
             Chunk::Pre(_) | Chunk::Column(..) => (true, context),
             Chunk::Post(_) => (false, true),
         };
+        // Block 0 of the predictor reads the context, of the width of the proven
+        // clamp of the MLP: the widths of the predictor must hold that worst case too.
+        if let (Net::Predictor, Some(g)) = (net, mlp) {
+            let key = format!("{}:add", crate::model::taco_export::MLP_RESIDUAL);
+            let context = *g
+                .clamp_bits
+                .get(&key)
+                .ok_or_else(|| TabpfnError::Statement(format!("no clamp width for {key}")))?;
+            super::bounds::worst_case(params, Some(context))?;
+        }
         let mut g = Self {
             a: Arith::new(params, policy, limb_bits, tables)?,
             dims,

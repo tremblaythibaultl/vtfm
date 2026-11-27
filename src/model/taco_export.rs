@@ -109,7 +109,7 @@ impl TacoParams {
         let (sha256_g, sha256_f) = (file_g.sha256(), file_f.sha256());
         let g = Params::from_file(file_g, false)?;
         // The predictor is a TabPFN v2 parameter file: the loader of `Params::load`.
-        let f = Params::from_v2_file(file_f)?;
+        let mut f = Params::from_v2_file(file_f)?;
         // Both parts of one checkpoint, which the digest of each `com_W` binds.
         let (Some(tg), Some(tf)) = (&g.taco, &f.taco) else {
             return Err(invalid("a TACO file without its part".into()));
@@ -146,9 +146,12 @@ impl TacoParams {
             }
         }
         let residual = format!("{MLP_RESIDUAL}:add");
-        if !g.clamp_bits.contains_key(&residual) {
+        let Some(&context) = g.clamp_bits.get(&residual) else {
             return Err(invalid(format!("no clamp width for {residual}")));
-        }
+        };
+        // Block 0 of the predictor reads the context in the one-time phase and the
+        // embedding in a query: its first sum takes the worst case of both.
+        super::widths::apply(&mut f, Some(context))?;
         Ok(Self {
             g,
             f,

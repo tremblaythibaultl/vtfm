@@ -31,15 +31,15 @@ v2 export).**
 | Quantity | Fractional bits | Width | Notes |
 |---|---|---|---|
 | Model inputs (features, targets) | 12 | 19, 17 | Part 4 |
-| Residual stream, linear outputs, LayerNorm and GELU outputs | 12 | 13 to 22 per site | |
+| Residual stream, linear outputs, LayerNorm and GELU outputs | 12 | 13 to 23 per site | |
 | Weights | per output channel, 16-bit mantissas | 17 to 23 after the pre-shift | Section 3.2 |
 | Queries and keys of every attention | 8 (10 in TACO's compressor) | 13 to 18 | Section 3.5 |
 | Values | 12 | 17 to 18 | |
-| Scores `Q · Kᵀ` | 16 (20), no rescale | clamp of 25 to 33, not proven | |
+| Scores `Q · Kᵀ` | 16 (20), no rescale | 31 to 39, the worst case of the queries and keys | Section 3.9 |
 | `max − score`, index of the exponential | 16, shifted right by 7 (11) | | |
 | Exponentials | 16, in `[0, 2^16]` | | |
 | Attention outputs | 12 | 15 to 18 | |
-| LayerNorm internals | integer mean, variance below `2^36`, mantissa of 24 bits, `r` at 31 | | Section 3.6 |
+| LayerNorm internals | integer mean, variance below `2^44`, mantissa of 24 bits, `r` at 31 | | Section 3.6 |
 | Logits | 12 | 20 | the output of the statement |
 
 The choices which matter for the proof are the two exceptions to the 12 fractional bits
@@ -119,15 +119,15 @@ accumulators are much narrower: 44 bits at most with the pre-shifted weights
 ## 3.4 The additions
 
 The residual additions `x + f(x)` and the addition of the column embeddings are
-integer sums at 12 fractional bits, exact. The model clamps their result to the
-calibrated width of the site (`Ops::add`, `src/model/ops.rs:265-287`). The proof does
-not: the sum is a linear relation of the graph with no witness, and the proven function
-has no clamp there. This is one of the four sites without a proven clamp (Part 7,
-Section 7.5). It costs nothing in soundness: the sum of two bounded integers is
-bounded: two terms of at most 22 signed bits sum to at most 23. It costs completeness on
-outlying inputs, since on a row where the model clips a residual, the proven function
-differs from the model and the honest prover has no witness. The calibrated clamps
-never clip there on the 216 evaluation runs.
+integer sums at 12 fractional bits, exact. The model clamps their result to the width
+of the site (`Ops::add`, `src/model/ops.rs:265-287`). The proof does not: the sum is a
+linear relation of the graph with no witness, and the proven function has no clamp
+there. This is one of the sites without a proven clamp (Part 7, Section 7.5). It costs
+nothing in soundness, since the sum of two bounded integers is bounded. It costs
+nothing in completeness either, since the width of the site is not calibrated: it is
+the worst case of its two terms, one bit above the wider, e.g. 23 bits for a
+LayerNorm output of 17 and a linear output clamped at 22 (`src/model/widths.rs`). The
+model's clamp then never binds, and the proven function is the model's on every input.
 
 ## 3.5 The attention
 
@@ -267,7 +267,7 @@ and the whole root is `√m` times a shift. The mantissa of 24 bits keeps `r` at
 of precision: for `m ∈ [2^22, 2^24)`, `r ∈ [2^19, 2^20]`. `2^62 = 4^31` is the largest
 power of four which fits a signed 64-bit integer, which fixes `t = 31`. The bounds of
 `s` follow from `V`: `V ≥ ε = 168 ≥ 2^7` gives `s ≥ 8 − 24 = −16`, and the range check
-of `V` to 36 bits gives `s ≤ 12` (`src/tabpfn/setup.rs:39-46`). There is no table and
+of `V` to 44 bits gives `s ≤ 20` (`src/tabpfn/setup.rs:39-51`). There is no table and
 no float: every quantity is an integer which an equality or an inequality determines.
 
 *Worked example.* We take a token of `E = 4` lanes (the code takes `E` from the
@@ -294,19 +294,28 @@ branch where the bit length gives an odd negative `s`, which is rounded up towar
 *What the proof checks* (`Arith::layernorm`, `src/tabpfn/arith.rs:520-655`): the mean
 and the variance as divisions by the constant `E` with remainders in `[0, E)`, looked up
 in a table of `E` rows; `μ` range-checked to the width of the residual which produced
-`x`; `V` range-checked to 36 bits; `s` looked up at `s/2` in a table of 15 rows which
-also returns `2^max(−s,0)`, `2^max(s,0)` and `2^((12 − s)/2)`; the mantissa relation
+`x`; `V` range-checked to 44 bits; `s` looked up at `s/2` in a table of 19 rows which
+also returns `2^max(−s,0)`, `2^max(s,0)` and `2^((20 − s)/2)`; the mantissa relation
 and `m ∈ [2^22, 2^24)`; the root by its two inequalities (Part 2, Section 2.8); and the
-output as a rescale by the fixed shift `31 + 12/2 − 12 = 25` of `c_i · r · 2^((12−s)/2)`,
+output as a rescale by the fixed shift `31 + 20/2 − 12 = 29` of `c_i · r · 2^((20−s)/2)`,
 which equals the model's shift for every `s`, with `y` range-checked to the width of the
 site. Part 7, Section 7.7, gives the relations one by one. On the example, the table
-row of `s = 2` is `(2^0, 2^2, 2^5)`, the mantissa relation is
+row of `s = 2` is `(2^0, 2^2, 2^9)`, the mantissa relation is
 `58,720,424 · 1 = 14,680,106 · 4 + 0`, and the output relation is
-`c_i · 560,486 · 32 = 2^25 · y_i + r_i`.
+`c_i · 560,486 · 512 = 2^29 · y_i + r_i`.
+
+The 44 bits of `V` are not calibrated. The input of a LayerNorm is a residual sum of
+magnitude at most `M`, the worst case of its two terms, and its variance is then at
+most `M² + ε`. On the exported checkpoints the widest sum has `M = 2^16 + 2^21`, i.e. a
+variance below `2^42.1`, and the graph builder refuses a checkpoint whose sums would
+exceed the 44 bits (`bounds::worst_case`, `src/tabpfn/bounds.rs`).
 
 The output needs a range check, not a clamp: since `c_i² ≤ Q < E · V`, every output is
 below `√E · 2^12 + 1 < 2^16` in absolute value (`docs/clamps.md`, "Completeness"), so
-that the 18-bit clamp of every LayerNorm site never binds. DeepProve's LayerNorm and
+that the 17 bits of every LayerNorm site, the least width which holds this bound, are
+never exceeded and the model's clamp never binds. The file of the v2 export declares
+18 bits and that of TACO's compressor 16 at two sites, which the bound exceeds; the
+loader replaces both by the 17 (`src/model/widths.rs`). DeepProve's LayerNorm and
 RMSNorm prove the output only up to an error bound on its sum of squares (its Protocols
 10 and 11); we prove the exact integer function, at eight committed values per token
 besides the output and its remainder.
@@ -347,8 +356,10 @@ the logits itself.
 ## 3.9 The calibrated clamps, site by site
 
 Table 3.2 gives the widths of the v2 export by kind of site and whether the proof
-proves the clamp, checks a range or leaves it out. We read the widths from the metadata
-of `params.safetensors` (272 site keys).
+proves the clamp, checks a range or leaves it out. We read the calibrated widths from
+the metadata of `params.safetensors` (272 site keys). The widths of the last four rows
+are not those of the file: the loader derives them as the worst case of their operands
+(`src/model/widths.rs`), so that no input reaches them.
 
 **Table 3.2: the clamps of the v2 export.**
 
@@ -358,10 +369,10 @@ of `params.safetensors` (272 site keys).
 | column embeddings | 15 | none needed: parameters under `com_W`, whose widths the verifier knows from the checkpoint |
 | linear layers (124) | 13 to 22 | proven clamp |
 | attention outputs (36 sites) | 15 to 18 | proven clamp |
-| LayerNorm outputs (36) | 18 | range check, never binding (Section 3.6) |
-| residual additions (36), column embedding addition | 18 to 22, 20 | none |
-| scores (36) | 25 to 33 | none; their width sizes the range checks of the softmax |
-| LayerNorm variance | 36 (a constant, `VARIANCE_BITS`) | range check; the model never reaches it |
+| LayerNorm outputs (36) | 17, derived (18 in the file) | range check, never binding (Section 3.6) |
+| residual additions (36), column embedding addition | 18 to 23, 21, derived (18 to 22, 20 in the file) | none; one bit above the wider term |
+| scores (36) | 31 to 39, derived (25 to 33 in the file) | none; their width less one sizes the checks of the softmax |
+| LayerNorm variance | 44 (a constant, `VARIANCE_BITS`) | range check; no accepted input reaches it |
 
 ## 3.10 The widest integers and the field
 

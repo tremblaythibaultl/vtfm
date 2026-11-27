@@ -1,14 +1,14 @@
-# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9; the 9 lines under WHIR move with the rates of its rounds, 2^-2 more per round where p3-whir halves the domain (docs/speed.md, Section 5), and the trivial query stands; the 3 lines of the defaults of the binary and of the wide tables added with them (docs/speed.md, Sections 6 and 7); the 12 lines under WHIR move with the trees of stacks, whose width the label of WHIR binds (docs/whir.md, "Trees of stacks"), and the trivial query stands; the 12 lines under WHIR move with the commitments of a proof opened together, by one WHIR proof whose label binds it (docs/whir.md, "Commitments opened together"), and the trivial query stands
-views: febeee68d56cbdbf59139ba4779d291b5583fde5a1f626eadde572147b5d9eb1
-query: dc3c0d9fe88e23de8bffaaf5cf109ef5f4e866c78389330ae36220c88c2e3284
-batch of 2: 475be6b274d5f0926c0858956756b3bd08d8c1cd3b77fc31e366a547cd60a7af
-block 3: 7f230781633589eaca1feac94a41c0e44c80d63c3f3d39e263c4a130ef23f3df
+# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9; the 9 lines under WHIR move with the rates of its rounds, 2^-2 more per round where p3-whir halves the domain (docs/speed.md, Section 5), and the trivial query stands; the 3 lines of the defaults of the binary and of the wide tables added with them (docs/speed.md, Sections 6 and 7); the 12 lines under WHIR move with the trees of stacks, whose width the label of WHIR binds (docs/whir.md, "Trees of stacks"), and the trivial query stands; the 12 lines under WHIR move with the commitments of a proof opened together, by one WHIR proof whose label binds it (docs/whir.md, "Commitments opened together"), and the trivial query stands; 12 of the 13 lines move with the worst-case widths of the scores, the sums and the LayerNorm outputs and the wider variance of the LayerNorm, which the graphs and the digest of com_W read (docs/clamps.md, "Worst-case widths"), and the preprocessing proof stands
+views: fa0b93852d87c27c18b4d759747e93ade4bb7b261d2b96f34e391251ae58623f
+query: 486a66932cce1554d815c2cd51728da306dcfca02dbc5cfb373b628636c31798
+batch of 2: edce2606a8c894653c66cb93714280ae471f81228f21351bc2104c1a77a25356
+block 3: cd9942583084bcf9e288462519874bad776adb1cdf4c2008f8acdd97af703655
 prep: 8b6ba4587dc78e70ed11891160267b11079e3c53aabb0ebf2be7837d33e8e4db
-raw query: 63252454445dbf5f1c231b0b5ea6105fe4405947b44032b3f85e85e64ae40fb4
-block 3, reduced quotients: 1f5a609a0ceea3674d213dce541831beeca66a1bf3d870ed80a123c27068d36a
-query, limbs of 16: 033eb10d7f676da15d8aa2d87af5ef901e91606cbf5398a88927b481336aa9d3
-query, the defaults of prove-online: 9d1ebffbe047f869f644162fbfff37cd275137143ee269fd2e457cf960b007b4
-block 3, the defaults of prove-offline: 04be7c019fa7dc54872ca2e9f5d84a5a37a92562b18a0bbc4cd6c753654c9852
-block 3, wide tables at every site: 7b902ff9fcea93c046796cbf4c67b9c4df1d5d747055641d44b301bca1670ae6
-column 3 0: 3210e7b194239848e98e556f6b584eb7f3746003308822335b2129daa0a5ad54
-trivial query: fb4f60cd52e06264b999a39de44b23c3f3784f2378ce6410a5030fd8b11e4049
+raw query: ac5558477b17cbc610537c9630fabeee51ca979d8dc637a674c4cac59c3f0e22
+block 3, reduced quotients: dad13a619efc5bab95b796a390e28f78823a845cc355a3c479ad553314f157d1
+query, limbs of 16: b599676b2b00194137e6b34fd40ac1205397f5db21a448cf0b5ce4daf5e063a0
+query, the defaults of prove-online: bf190f7a5920eeee46ceb14dd3c2878ecf741ab0b11793eb070ff2d38441fc2a
+block 3, the defaults of prove-offline: a7f644403bd854cd1c0eaeff74ca3d460d1d380bb91964d6eabc7159b84c8749
+block 3, wide tables at every site: 5bea6ed3e8a3fcaa4ddb10f8439036929dbb784770f7e51b3087d4bc525af23e
+column 3 0: c0f6bfa4ec2cfaafc52b19e8f54049066f615db05e6fc68cf4d159513c30f801
+trivial query: 00675552ae32dd5f5c6870d8c3bca59a25aea11a9351a0cec7437d17ff59f21c

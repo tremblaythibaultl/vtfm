@@ -92,11 +92,12 @@ TabPFN v2 against `com_Wf` and a cache of `K_tot` keys.
 
 In every case the statement is of the integer function exactly. The clamps of the linear
 layers and of the attention outputs are proven, so that the function is the model's at
-these sites for every accepted input. The scores, the residual additions, the addition of
-the column embeddings and the LayerNorm variance beyond 36 bits are unclamped in the
-proven function; the model clamps them, but the calibrated clamps never clip on the
-evaluation runs, and their values stay below the field in every case (Part 7, Section
-7.5). This is a gap of completeness on outlying inputs, not of soundness.
+these sites for every accepted input. The scores, the residual sums, the sum of the
+column embeddings and the LayerNorm outputs are unclamped in the proven function. The
+model clamps them to widths which are the worst case of their operands, so that its
+clamp never binds and the function is the model's at these sites too, for every
+accepted input (Part 7, Section 7.5). The widths are derived from the clamps of the
+linear layers when the parameters are loaded, and the digest of `com_W` binds them.
 
 ## 1.3 What is public, committed and digested
 

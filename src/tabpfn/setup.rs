@@ -40,10 +40,15 @@ use crate::sumcheck::{Claim, Transcript};
 /// it below by `2^7`, i.e. `s ≥ −16` with a mantissa of 24 bits, and the range check
 /// of the variance to `VARIANCE_BITS` bounds it above.
 pub const S_MIN: i32 = -16;
-/// The calibrated width of the LayerNorm variance (plan, Section 5), and the largest
-/// even exponent it allows with a mantissa of 24 bits.
-pub const VARIANCE_BITS: u32 = 36;
-pub const S_MAX: i32 = 12;
+/// The width of the LayerNorm variance, and the largest even exponent it allows with
+/// a mantissa of 24 bits. The variance of a LayerNorm whose input has a magnitude of
+/// at most `M` is at most `M² + ε`: 44 bits hold the input of every LayerNorm up to
+/// `M < 2^22`, i.e. a residual sum of a LayerNorm output and of a linear layer clamped
+/// at up to 22 bits, the widest of the exported checkpoints. `bounds::worst_case`
+/// refuses a checkpoint whose sums are wider, so that no accepted input has a
+/// variance beyond these constants.
+pub const VARIANCE_BITS: u32 = 44;
+pub const S_MAX: i32 = 20;
 
 /// The attention exponential: `T[j]` at index `j < 2^16`, the trailing 0 at `2^16`,
 /// and the select column, 1 at the trailing row only, so that a looked-up select is

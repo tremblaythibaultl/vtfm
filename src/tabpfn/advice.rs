@@ -10,9 +10,11 @@
 //! accumulator against the quotient, the maxima, exponential remainders and selects
 //! from the scores against the exponentials, each division remainder against
 //! `[0, S)`, and the LayerNorm witnesses from `model::layernorm_stats`, the model's
-//! own routine, against its output. A clamp which clips, which the proven function
-//! does not have, shows here as a disagreement. Nothing is computed in floating
-//! point.
+//! own routine, against its output. The sites which the proven function leaves
+//! without a clamp, the scores, the sums and the LayerNorm outputs, are of a width no
+//! value reaches (`model::widths`), so that the model and the proven function agree
+//! on every accepted input, and a disagreement here is an error of this crate.
+//! Nothing is computed in floating point.
 
 use std::collections::BTreeMap;
 
@@ -305,7 +307,8 @@ impl<'a> Advice<'a> {
             .clamp_bits
             .get(&score_key)
             .ok_or_else(|| TabpfnError::Witness(format!("no clamp width for {score_key}")))?;
-        let wide = super::arith::wide_site(self.policy.wide_exp, score_bits, shift, scores.len())
+        let diff_bits = super::arith::difference_bits(score_bits);
+        let wide = super::arith::wide_site(self.policy.wide_exp, diff_bits, shift, scores.len())
             .map(|bits| 1i64 << bits);
         let keys = scores.last_dim();
         let rows = scores.len() / keys;
@@ -618,7 +621,8 @@ pub fn row_witness(
         )?;
         let (qh, kh, vh) = (q.heads(a.H), k.heads(a.H), v.heads(a.H));
         let scores = adv.trace.one(&format!("{fs}:scores"))?;
-        // The scores are the raw products, which the model clamps: equal when no clip.
+        // The scores are the raw products: the model clamps them to the worst case of
+        // the queries and keys, which no product reaches (`model::widths`).
         for h in 0..a.H {
             for qi in 0..queries {
                 for kj in 0..c {

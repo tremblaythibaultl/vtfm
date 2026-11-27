@@ -233,7 +233,10 @@ pub struct Params {
     pub exp_head: Vec<i64>,
     /// `2 * bound` entries indexed by `x + bound`.
     pub gelu: Vec<i64>,
-    /// Calibrated clamp width per `site:op` key.
+    /// Clamp width per `site:op` key: calibrated at the model inputs, the linear
+    /// layers and the attention outputs, whose clamp is proven or checked, and the
+    /// worst case of their operands at the scores, the sums and the LayerNorm outputs
+    /// (`widths`), where the file's width is not read.
     pub clamp_bits: BTreeMap<String, u32>,
     /// The part of a TACO checkpoint the file holds (T2), when its metadata says
     /// `model` = `taco`; `None` for TabPFN v2. The digest of `com_W` binds it.
@@ -412,7 +415,7 @@ impl Params {
             }),
             Some(other) => return Err(ExportError::Invalid(format!("the model {other}"))),
         };
-        Ok(Self {
+        let mut params = Self {
             config_name: file.string("config_name")?.to_string(),
             config_hash: file.string("config_hash")?.to_string(),
             config: file.json("config")?,
@@ -429,7 +432,11 @@ impl Params {
             gelu,
             clamp_bits,
             taco,
-        })
+        };
+        // The scores, the sums and the LayerNorm outputs take the worst case of their
+        // operands, not the calibrated width of the file (`widths`).
+        super::widths::apply(&mut params, None)?;
+        Ok(params)
     }
 
     pub fn n_values(&self) -> usize {

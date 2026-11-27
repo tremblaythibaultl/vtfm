@@ -218,14 +218,30 @@ N = 128 and nothing measurable on a query at N = 1024.
 
 *The sites without a clamp.* Four kinds of site keep no clamp in the proven function:
 the residual additions, the addition of the column embeddings to the embedded inputs,
-the scores, and the LayerNorm variance beyond 36 bits (`docs/plan.md`, Section 3.8,
-item 3; `docs/clamps.md`, "What remains"). The model clamps them, but the calibrated
-clamps never clip on the 216 evaluation runs or the exported runs. For an honest
-prover a clip there shows as a missing witness; against a malicious prover the
-statement is the function without these clamps. Their values stay bounded below the
-field in every case (Section 7.8), so that this is a matter of completeness, not of
-soundness. `docs/clamps.md`, Table 1, shows that a row with every other input at 32
-standard deviations clips the scores of `block0.feature` and has no witness.
+the scores and the LayerNorm outputs (`docs/plan.md`, Section 3.8, item 3). The model
+clamps them, and the checks which follow them in the graph are sized by their widths:
+the range check of a LayerNorm mean and of its variance, the wide table or the range
+check of a softmax, the range check of a LayerNorm output. While these widths were
+calibrated, an input beyond one of them had no witness, which `docs/clamps.md`,
+"Worst-case widths", reports on 3 of 24 new datasets. The widths are now the worst
+case of the operands of each site, which the proven clamps of the linear layers bound
+for every input (`src/model/widths.rs`):
+
+1. a score is a sum of `D = 32` products of a query of `bq` bits and a key of `bk`,
+   i.e. at most `2^(bq + bk + 3)` in magnitude, and its width is `bq + bk + 5` bits;
+2. a sum is one bit wider than the wider of its two terms, a LayerNorm output of 17
+   bits or the stream which enters block 0, and the clamped output of a linear layer;
+3. a LayerNorm output is below `√E · 2^f + 1` in magnitude whatever its input, i.e.
+   of 17 bits (Part 3, Section 3.6).
+
+The loader overwrites the widths of the file with these, the digest of `com_W` binds
+them, and the graph builder refuses a width below its worst case
+(`bounds::worst_case`, `src/tabpfn/bounds.rs`). As such, the model's clamp never binds
+at these sites, the proven function is the model's on every input the verifier
+accepts, and every such input has a witness. `clipping_row_relations` of
+`tests/tabpfn.rs` checks it on the rows of `docs/clamps.md`, Table 1, up to the edge
+of the input clamp. Their values stay bounded below the field in every case (Section
+7.8).
 
 ## 7.6 The softmax and the deferred division
 
@@ -264,15 +280,18 @@ trailing 0 at index `2^16`, so that the model computes `e = T[min(h, 2^16)]`
    element-wise product `σ · h`, and the triple `(ι, e, σ)` is looked up in the table
    whose third column is 1 at the trailing row only (`src/tabpfn/setup.rs:51`). As
    such, `σ` is a bit with no Boolean check, and is 1 exactly when the index is
-   `2^16`. Further, `σ · (h − 2^16)` is range-checked to the width of the scores less
-   `σ_e` bits: a `σ` of 0 beyond the table looks up an index past it, and a `σ` of 1
-   within it makes that product negative;
+   `2^16`. Further, `σ · (h − 2^16)` is range-checked to the bits of the differences
+   less `σ_e`: a `σ` of 0 beyond the table looks up an index past it, and a `σ` of 1
+   within it makes that product negative. The differences `d` have one bit less than
+   the width `b` of the scores, since a score is in `(−2^(b − 2), 2^(b − 2)]`
+   (`difference_bits`, `src/tabpfn/arith.rs`);
 2. *The wide table* (`src/tabpfn/arith.rs:367-388`, `docs/speed.md`, Section 6). One
    lookup of `(h, e)` into `expw<b>`, the exponential over every index below `2^b`,
    `T[j]` below `2^16` and 0 from there on (`src/tabpfn/setup.rs:72`). The lookup
    shows `h ∈ [0, 2^b)` and `e` at once, so that `σ`, its product and its range check
    disappear. A pair then commits `ρ` and `e` and makes two lookups, where the select
-   commits three to five values and makes three or four. A site is wide when its
+   commits three to five values and makes three or four. The indices of a site have
+   the bits of its differences less `σ_e`. A site is wide when its
    indices have at most `max_bits = 26` bits and its pairs are at least a quarter of
    the rows of its table (`WideExp::holds`, `src/gkr/graph.rs:203`), since a table
    larger than its lookups costs more than the select it replaces. The wide table is
@@ -314,18 +333,20 @@ variance plus `ε = 168`, writes the variance as `m · 2^s` with `s` even and
 quantity is an advice checked by inequalities. The relations are:
 
 1. *Mean.* `Σ_i x_i = E · μ + r_μ` with `r_μ ∈ [0, E)` looked up in `lnrem`, and `μ`
-   range-checked, signed, to the clamp of the residual site which produced `x`. The
-   sum is a `Sum` edge;
+   range-checked, signed, to the width of the residual site which produced `x`, the
+   worst case of its two terms. The sum is a `Sum` edge;
 2. *Centring.* `c_i = x_i − mask_lane · μ`, which is `mask_lane · (x_i − μ)` since the
    stream vanishes on the padded lanes;
 3. *Variance.* `Q = Σ_i c_i²` (an element-wise square and a sum) and
    `Q = E · V − E · ε · mask_tok + r_V`, i.e. `V = ⌊Q / E⌋ + ε`, with `r_V ∈ [0, E)` and
-   `V` range-checked to `VARIANCE_BITS = 36` (`src/tabpfn/setup.rs:45`). The check on
+   `V` range-checked to `VARIANCE_BITS = 44` (`src/tabpfn/setup.rs:50`). The check on
    `V` is needed: without it the relation on `Q` holds modulo `p` only and leaves `V`
-   one of `E` field elements, one per `r_V`;
+   one of `E` field elements, one per `r_V`. The 44 bits hold the variance `M² + ε` of
+   every input of magnitude `M < 2^22`, and the graph builder refuses a checkpoint
+   whose widest sum exceeds it;
 4. *Exponent and mantissa.* `s` is committed and looked up at `s/2` in `lnpow`, which
    returns `2^a`, `2^c` and `2^((s_max − s)/2)` for `a = max(−s, 0)`,
-   `c = max(s, 0)`, `s_max = 12`. Then `V · 2^a = m · 2^c + ρ_m` by a zero-check with
+   `c = max(s, 0)`, `s_max = 20`. Then `V · 2^a = m · 2^c + ρ_m` by a zero-check with
    two element-wise products, `ρ_m` and `2^c − 1 − ρ_m` range-checked to `s_max` bits
    (which forces `ρ_m = 0` when `c = 0`), and `m − 2^22 ∈ [0, 2^24)` and
    `2^24 − 1 − m ∈ [0, 2^24)` (`src/tabpfn/arith.rs:574-620`). The pair `(m, s)` is
@@ -342,8 +363,8 @@ quantity is an advice checked by inequalities. The relations are:
    `741,455` at `m = 2^23`, which passes both differences;
 6. *Output.* The shift `t + s/2 − f` depends on `s`, so it is normalised by the third
    power: `c_i · r · 2^((s_max − s)/2) = 2^(t + s_max/2 − f) · y_i + r_i`, a fixed shift
-   of 25 bits, `r_i` range-checked and `y_i` range-checked, signed, to the clamp of the
-   LayerNorm site (`src/tabpfn/arith.rs:649-653`).
+   of 29 bits, `r_i` range-checked and `y_i` range-checked, signed, to the 17 bits of
+   the LayerNorm site.
 
 DeepProve's RMSNorm and LayerNorm (Protocols 10 and 11, Appendix C) also avoid the
 square root and the inverse, but prove the output only up to an error bound on the sum
@@ -372,7 +393,14 @@ after the embedding, each bounded by its range check, its lookup or its clamp. A
 of `n` inputs and `w`-bit weights then accumulates at most `⌈log2 n⌉ + w + x` bits
 (one more with a bias), and the clamped quotient pins the other side of its rescale to
 `clamp + CLIP_BITS − 2 + s + 1` bits. A layer whose bound reaches 63 bits is refused
-when the graph is built. The widest honest integers are the attention accumulator at
+when the graph is built. The relations of a LayerNorm are bounded in the same way from
+the width `b` of the sum it reads (`bounds::worst_case`): its input and its mean are
+below `2^(b − 1)` in magnitude and a centred value below `2^b`, so that the sum of
+the squares is below `E · 4^b` and the output product `c · r · 2^((s_max − s)/2)` below
+`2^(b + 20 + 18)` whatever exponent the prover looks up, i.e. `2^61` at the widest sum
+of the v2 export, of 23 bits. A checkpoint whose bound reaches 63 bits is refused. The
+variance times `2^max(−s, 0)` is below `2^60` and the mantissa times `2^max(s, 0)`
+below `2^44`. The widest honest integers are the attention accumulator at
 41 bits and the LayerNorm product at 40 bits for v2 (`docs/plan.md`, Section 4), and
 the 46-bit differences of the reciprocal square root. The preprocessing has constant
 assertions of its own (Part 4, Section 4.6, `src/tabpfn/prep.rs:94-100`).
@@ -389,7 +417,7 @@ columns live.
 | `exp` | `2^16 + 1` over 17 variables | index, `e`, `beyond` | value columns under `com_W` | `src/tabpfn/setup.rs:51` |
 | `expw<b>`, `b ≤ 26` | `2^b` | index, `e` | public, evaluated by the verifier | `src/tabpfn/setup.rs:72` |
 | `gelu` | `2^20` at offset `−2^19` | index, `y` | value column under `com_W` | `src/tabpfn/setup.rs:91` |
-| `lnpow` | 15 at offset `−8` | index, `pa`, `pc`, `pf` | public | `src/tabpfn/setup.rs:108` |
+| `lnpow` | 19 at offset `−8` | index, `pa`, `pc`, `pf` | public | `src/tabpfn/setup.rs:113` |
 | `lnrem` | `E = 192` | index | public | `src/tabpfn/setup.rs:123` |
 | `clip` | `2^10` at offset `−2^9` | index, `hi`, `lo` | public | `src/tabpfn/setup.rs:135` |
 | `range<w>`, `srange<w>` | `2^w` | index | public | `src/logup/table.rs:202-217` |

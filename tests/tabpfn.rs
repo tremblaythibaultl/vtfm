@@ -5,6 +5,7 @@
 //! the cache and the parameters are `#[ignore]` and run with
 //! `cargo test --release --test tabpfn -- --ignored`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
@@ -16,14 +17,14 @@ use zktfm::pcs::{TrivialPcs, WhirPcs};
 use zktfm::poly::{EF, Evals, F, unembed};
 use zktfm::sumcheck::{Transcript, new_transcript};
 use zktfm::tabpfn::bounds::{FIELD_BITS, bounds};
-use zktfm::tabpfn::setup::CLIP_BITS;
+use zktfm::tabpfn::setup::{CLIP_BITS, VARIANCE_BITS};
 use zktfm::tabpfn::{
     self, Commitments, Query, QueryDims, QueryGraph, Settings, TabpfnError, Trusted, cache_tensor,
     com_w_digest, commit_cache, commit_params, row_witness,
 };
 
 mod common;
-use common::{first_real, forge, holds};
+use common::{first_real, forge, holds, worst_case_holds};
 
 const SMALL: &str = "small_segment_N40";
 const RUNS: [&str; 6] = [
@@ -135,8 +136,13 @@ fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Setti
 
 /// Row 0 of a run with every other model input at `1/k` of the edge of the input
 /// clamp, which the verifier accepts, and its logits from the model; with the sites
-/// whose calibrated clamp the model applies, and how many values each changes.
-fn clipping_run(params: &Params, run: &Run, k: i64) -> (Run, Vec<(String, usize)>) {
+/// whose clamp the model applies, and how many values each changes, and the largest
+/// magnitude the model saw at each site before its clamp.
+fn clipping_run(
+    params: &Params,
+    run: &Run,
+    k: i64,
+) -> (Run, Vec<(String, usize)>, BTreeMap<String, i64>) {
     let bits = params.clamp_bits["input.features:input"];
     let edge = ((1i64 << (bits - 1)) - 1) / k;
     let mut run = run.clone();
@@ -163,38 +169,88 @@ fn clipping_run(params: &Params, run: &Run, k: i64) -> (Run, Vec<(String, usize)
         .filter(|(_, s)| s.clips > 0)
         .map(|(key, s)| (key.clone(), s.clips))
         .collect();
+    let widest = ops
+        .stats
+        .iter()
+        .map(|(key, s)| (key.clone(), s.max_abs))
+        .collect();
     let n_out = params.arch.n_out;
     run.logits.data[..n_out].copy_from_slice(&logits.data);
-    (run, clipped)
+    (run, clipped, widest)
 }
 
-/// A row which the verifier accepts and on which the model clamps a linear layer:
-/// row 0 of the small case with every other input at a quarter of the edge of the
-/// input clamp, i.e. 16 standard deviations, clips the output projection of block
-/// 0's feature attention. The graph proves the clamps of the linear layers and of the
-/// attention outputs (`Arith::saturate`), so that the row's advice is the model's and
-/// every relation holds, where a range check of the quotients left it with no
-/// witness. A selector moved off the honest clamp, set or unset, breaks a check.
+/// Whether a site has no proven clamp: a score, a sum or a LayerNorm output.
+fn unproven(key: &str) -> bool {
+    [":scores", ":add", ":layernorm"]
+        .iter()
+        .any(|op| key.ends_with(op))
+}
+
+/// The widths which calibration gave at two sites of block 0, and which the worst
+/// case replaces (`model::widths`): the file of the export declares 29 bits for the
+/// scores of the feature attention, and 36 bits bounded the variance of a LayerNorm.
+const CALIBRATED_SCORES: u32 = 29;
+const CALIBRATED_VARIANCE: u32 = 36;
+
+/// Rows which the verifier accepts and on which values leave their calibrated
+/// widths: row 0 of the small case with every other input at 16, 32 and 64 standard
+/// deviations, i.e. at a quarter, a half and the whole of the edge of the input clamp
+/// (`docs/clamps.md`, Table 1). Each has a witness, the model's, on which every
+/// relation holds, and its logits are the model's.
 ///
-/// At the edge itself the model also clamps the scores of that attention, a site
-/// which the proven function leaves unclamped (plan, Section 3.8, item 3), and the
-/// row has no witness there yet.
+/// At 16 standard deviations the model clamps the output projection of block 0's
+/// feature attention, which the graph proves (`Arith::saturate`). From 32 on, the
+/// scores of that attention exceed the 29 bits which the export calibrated, and the
+/// row had no witness while the check of that site was sized by calibration. The
+/// widths of the scores, the sums and the LayerNorm outputs are now the worst case of
+/// their operands, which no input reaches, so that the model clamps nothing there.
+/// A selector moved off the honest clamp, set or unset, breaks a check.
 #[test]
 fn clipping_row_relations() {
     let Some((params, run)) = load(SMALL) else {
         return;
     };
     let settings = Settings::default();
-    let (edge, clipped) = clipping_run(&params, &run, 1);
-    assert!(clipped.iter().any(|(key, _)| key.ends_with(":scores")));
-    let query = Query::of_run(&params, &edge, 0).unwrap();
+    let query = Query::of_run(&params, &run, 0).unwrap();
     let graph = tabpfn::graph(&params, query.dims, &settings).unwrap();
-    match row_witness(&graph, &params, &edge, 0, &settings.policy) {
-        Err(TabpfnError::Witness(e)) => assert!(e.contains("the score"), "{e}"),
-        other => panic!("a witness where the scores clip: {:?}", other.map(|_| ())),
+    let scores = "block0.feature:scores";
+    let variance = |given: &Witness| -> u64 {
+        graph
+            .nodes
+            .iter()
+            .filter(|n| n.name.ends_with(".var") && n.name.contains(".norm"))
+            .flat_map(|n| given.values[&n.name].to_vec())
+            .map(|v| v.as_canonical_u64())
+            .max()
+            .unwrap()
+    };
+    for (k, beyond_scores) in [(4, false), (2, true), (1, true)] {
+        let (edge, clipped, widest) = clipping_run(&params, &run, k);
+        assert!(!clipped.is_empty(), "1/{k} of the edge clips nothing");
+        assert!(
+            clipped.iter().all(|(key, _)| !unproven(key)),
+            "1/{k} of the edge: {clipped:?}"
+        );
+        assert_eq!(
+            widest[scores] >= 1 << (CALIBRATED_SCORES - 1),
+            beyond_scores,
+            "1/{k} of the edge: scores of up to {}",
+            widest[scores]
+        );
+        let query = Query::of_run(&params, &edge, 0).unwrap();
+        let (given, logits) = row_witness(&graph, &params, &edge, 0, &settings.policy).unwrap();
+        assert_eq!(logits.data, query.logits.data);
+        let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+        holds(&graph, &w).unwrap();
+        let v = variance(&given);
+        eprintln!(
+            "1/{k} of the edge: clamped {clipped:?}, scores of {} bits, variance of {} bits",
+            64 - widest[scores].leading_zeros() + 1,
+            64 - v.leading_zeros()
+        );
     }
 
-    let (run, clipped) = clipping_run(&params, &run, 4);
+    let (run, clipped, _) = clipping_run(&params, &run, 4);
     let keys: Vec<&str> = clipped.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(keys, ["block0.feature.out:linear"]);
     let query = Query::of_run(&params, &run, 0).unwrap();
@@ -218,6 +274,40 @@ fn clipping_row_relations() {
         let rejected = complete(&graph, &bad, &mut CostSheet::default())
             .map_or(true, |w| holds(&graph, &w).is_err());
         assert!(rejected, "{n} moved by {delta} at {at}");
+    }
+}
+
+/// The sites without a proven clamp, the scores, the sums and the LayerNorm outputs
+/// and variances, hold the worst case of their operands (`common::worst_case_holds`),
+/// so that every input the verifier accepts has a witness there. A width of the file,
+/// which calibration gave, is refused when the graph is built.
+#[test]
+fn widths_hold_every_accepted_input() {
+    let Some((params, run)) = load(SMALL) else {
+        return;
+    };
+    eprintln!("{}", worst_case_holds("TabPFN v2", &params, None));
+    bounds(&params).unwrap();
+    let dims = QueryDims {
+        n: run.dims.N,
+        g: run.dims.G,
+    };
+    let s = Settings::default();
+    for (key, bits) in [
+        ("block0.feature:scores", CALIBRATED_SCORES),
+        ("block0.mlp.residual:add", 22),
+        ("block3.norm2:layernorm", 16),
+        ("block3.norm2:layernorm", 18),
+    ] {
+        let mut calibrated = params.clone();
+        calibrated.clamp_bits.insert(key.to_string(), bits);
+        assert!(
+            matches!(
+                QueryGraph::build(&calibrated, dims, s.policy.clone(), s.limb_bits, s.grouping),
+                Err(TabpfnError::Statement(m)) if m.contains("worst case")
+            ),
+            "{key} at {bits} bits"
+        );
     }
 }
 
@@ -301,18 +391,69 @@ fn clamps_reach_every_accepted_input() {
     }
 }
 
-/// The proof of the clipping row of `clipping_row_relations`, at a quarter of the edge
-/// of the input clamp, verifies.
+/// A LayerNorm whose variance is beyond the 36 bits which bounded it under
+/// calibration. No row of the small case reaches it through the exported weights,
+/// whose variances stay below 2^35 with every input at the edge of its clamp, so the
+/// output projection of block 0's MLP is made 64 times louder: its quotients are then
+/// clamped at 22 bits on most lanes, by the proven clamp, and the third LayerNorm of
+/// the block reads a sum whose variance is of more than 40 bits. The row has a
+/// witness on which every relation holds, its logits are the model's, and the
+/// variance, its exponent and their remainders are bound.
+#[test]
+fn wide_variance_relations() {
+    let Some((params, mut run)) = load(SMALL) else {
+        return;
+    };
+    let mut loud = params.clone();
+    for w in &mut loud.layers.get_mut("block0.mlp.out").unwrap().weight.data {
+        *w *= 64;
+    }
+    let logits = model_logits(&loud, &run, 0);
+    run.logits.data[..logits.len()].copy_from_slice(&logits.data);
+    let settings = Settings::default();
+    let query = Query::of_run(&loud, &run, 0).unwrap();
+    let graph = tabpfn::graph(&loud, query.dims, &settings).unwrap();
+    let (given, logits) = row_witness(&graph, &loud, &run, 0, &settings.policy).unwrap();
+    assert_eq!(logits.data, query.logits.data);
+    let w = complete(&graph, &given, &mut CostSheet::default()).unwrap();
+    holds(&graph, &w).unwrap();
+    let site = "block0.norm3";
+    let var = given.values[&format!("{site}.var")].to_vec();
+    let (at, widest) = var
+        .iter()
+        .map(|v| v.as_canonical_u64())
+        .enumerate()
+        .max_by_key(|&(_, v)| v)
+        .unwrap();
+    eprintln!("{site}: a variance of {} bits", 64 - widest.leading_zeros());
+    assert!((1 << 40..1 << VARIANCE_BITS).contains(&widest));
+    assert!(widest >= 1 << CALIBRATED_VARIANCE);
+    for part in ["var", "var.rem", "exp", "mantissa", "mantissa.rem", "rsqrt"] {
+        let name = format!("{site}.{part}");
+        for delta in [F::ONE, F::NEG_ONE] {
+            let bad = given.mutated(&name, at, delta).unwrap();
+            let rejected = complete(&graph, &bad, &mut CostSheet::default())
+                .map_or(true, |w| holds(&graph, &w).is_err());
+            assert!(rejected, "{name} moved by {delta} at {at}");
+        }
+    }
+}
+
+/// The proofs of the rows of `clipping_row_relations` at a quarter of the edge of the
+/// input clamp, where a proven clamp clips, and at the edge itself, 64 standard
+/// deviations, where the scores and a variance leave their calibrated widths, verify.
 #[test]
 #[ignore]
 fn clipping_row_query() {
     let Some((params, run)) = load(SMALL) else {
         return;
     };
-    let (run, clipped) = clipping_run(&params, &run, 4);
-    assert!(!clipped.is_empty());
-    let s = setup(&params, &run);
-    prove_row(&params, &run, &s, 0, &Settings::default());
+    for k in [4, 1] {
+        let (run, clipped, _) = clipping_run(&params, &run, k);
+        assert!(!clipped.is_empty());
+        let s = setup(&params, &run);
+        prove_row(&params, &run, &s, 0, &Settings::default());
+    }
 }
 
 /// The query of the small case without its proof: the row's advice satisfies every
@@ -364,10 +505,17 @@ fn bounds_from_the_widths_of_the_checkpoint() {
         .filter(|site| site.range && site.name.starts_with("embed:"))
         .count();
     assert_eq!(checked, 0);
+    // A column embedding beyond the clamp of its input site, which the model would
+    // clamp and the graph would not, is refused.
     let mut wide = params.clone();
     wide.column_embeddings.data[0] = 1 << 22;
     assert!(b.embed < 26);
-    assert_eq!(bounds(&wide).unwrap().embed, 26);
+    assert!(matches!(
+        bounds(&wide),
+        Err(TabpfnError::Statement(m)) if m.contains("column embeddings")
+    ));
+    eprintln!("widest LayerNorm relation 2^{}", b.layernorm);
+    assert!(b.layernorm < FIELD_BITS);
     let mut too_wide = params.clone();
     too_wide
         .layers
@@ -457,9 +605,12 @@ fn settings_verify() {
 }
 
 /// Refused at `relation`.
+/// Whether a proof is rejected at a relation, or at one of several separated by
+/// ` | ` when the change breaks more than one and the first instance the verifier
+/// reaches is a matter of the order of its tables.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
     matches!(result, Err(TabpfnError::Gkr(GkrError::Rejected(m)))
-        if m.starts_with(relation))
+        if relation.split(" | ").any(|r| m.starts_with(r)))
 }
 
 /// The forger's own statement: its logits are those its witness implies.
@@ -508,7 +659,9 @@ fn mutations_are_rejected() {
         ("block0.feature.max", "lookup exp"),
         ("block0.feature.e", "lookup exp"),
         ("block0.feature.exp.rem", "lookup exp"),
-        ("block0.feature.beyond", "lookup exp"),
+        // σ = 1 on a pair within the table breaks the lookup of (ι, e, σ) and makes
+        // σ · (h − 2^16) negative, which its range check rejects.
+        ("block0.feature.beyond", "lookup exp | lookup range"),
         ("block0.feature.y", "zero-check block0.feature.div"),
         ("block0.feature.div.rem", "zero-check block0.feature.div"),
         ("block0.norm1.mean", "zero-check block0.norm1.mean"),
@@ -520,9 +673,10 @@ fn mutations_are_rejected() {
         ("block0.norm1.pow.c", "lookup lnpow"),
         ("block0.norm1.pow.f", "lookup lnpow"),
         ("block0.norm1.mantissa", "zero-check block0.norm1.mantissa"),
-        // The first token's remainder is at the top of its 12 bits: one more leaves
-        // [0, 2^c), which the direct range check rejects.
-        ("block0.norm1.mantissa.rem", "lookup range12"),
+        // The first token's remainder is at the top of its 12 bits, c = 12: one more
+        // leaves [0, 2^c), which the range check of 2^c − 1 − ρ, of the 20 bits of
+        // `S_MAX`, rejects.
+        ("block0.norm1.mantissa.rem", "lookup range20"),
         ("block0.norm1.rsqrt", "lookup range"),
         ("block0.norm1", "zero-check block0.norm1:rescale"),
         ("block0.norm1.rem", "zero-check block0.norm1:rescale"),
@@ -530,9 +684,7 @@ fn mutations_are_rejected() {
         ("block0.item.test.max", "lookup exp"),
         ("block0.item.test.e", "lookup exp"),
         ("block0.item.test.exp.rem", "lookup exp"),
-        // σ = 1 on a pair within the table makes σ · (h − 2^16) negative, which its
-        // range check rejects, before the instance of the exponential.
-        ("block0.item.test.beyond", "lookup range20"),
+        ("block0.item.test.beyond", "lookup exp | lookup range"),
         ("block0.item.test.y", "zero-check block0.item.test.div"),
         (
             "block0.item.test.div.rem",
@@ -546,8 +698,10 @@ fn mutations_are_rejected() {
         ("block11.norm3", "zero-check block11.norm3:rescale"),
         ("head.gelu", "lookup gelu"),
         ("head.out", "zero-check head.out:rescale"),
-        // The classes of the review of M5.
-        ("block0.feature.k", "lookup exp"),
+        // The classes of the review of M5. A key moves the scores of every query:
+        // the index of a pair leaves the table, and the part of a pair beyond the
+        // table leaves the range check of its two limbs.
+        ("block0.feature.k", "lookup exp | lookup range"),
         (
             "block0.feature.out",
             "zero-check block0.feature.out:rescale",
@@ -633,7 +787,9 @@ fn mutations_are_rejected() {
 /// site has no select, and a change of its maximum, of an exponential or of a
 /// remainder is rejected by the lookup of `(index, e)`, as is the exponential of a
 /// pair beyond the table set to a non-zero value and that of a pair within it set to
-/// zero.
+/// zero. The sites are those whose indices, of the worst case of their scores, have
+/// at most the 26 bits of a wide table; the feature attention of block 0, whose
+/// indices have 27, keeps its select.
 #[test]
 #[ignore]
 fn wide_exponential_mutations_are_rejected() {
@@ -650,9 +806,10 @@ fn wide_exponential_mutations_are_rejected() {
     let (given, _) = row_witness(&graph, &params, &run, 0, &settings.policy).unwrap();
     let honest = complete(&graph, &given, &mut CostSheet::default()).unwrap();
     run_query(&params, &s, &graph, &settings, &query, &honest).unwrap();
-    for site in ["block0.feature", "block0.item.test", "block11.item.test"] {
+    for site in ["block3.feature", "block0.item.test", "block11.item.test"] {
         assert!(graph.id(&format!("{site}.beyond")).is_none(), "{site}");
     }
+    assert!(graph.id("block0.feature.beyond").is_some());
     let mut failures = Vec::new();
     let mut check = |name: &str, bad: Witness| {
         let q = forged_query(&graph, &query, &bad);
@@ -662,11 +819,11 @@ fn wide_exponential_mutations_are_rejected() {
         }
     };
     for name in [
-        "block0.feature.q",
-        "block0.feature.k",
-        "block0.feature.max",
-        "block0.feature.e",
-        "block0.feature.exp.rem",
+        "block3.feature.q",
+        "block3.feature.k",
+        "block3.feature.max",
+        "block3.feature.e",
+        "block3.feature.exp.rem",
         "block0.item.q",
         "block0.item.test.max",
         "block0.item.test.e",

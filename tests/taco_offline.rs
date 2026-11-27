@@ -190,12 +190,58 @@ fn small_case_relations() {
     }
 }
 
+/// The softmax sites of a chunk's graph which keep their select under wide tables of
+/// the exponential of at most 26 bits at every site which fits one: each is a site
+/// whose indices, of the bits of the differences of the worst case of its scores less
+/// the shift of its network's table, have more than 26 bits, and the table of the
+/// select is in the graph exactly when there is one. Returns their number.
+fn selects_beyond_wide_tables(params: &TacoParams, c: TacoChunk, graph: &Graph) -> usize {
+    let p = match c.net {
+        Net::Compressor => &params.g,
+        _ => &params.f,
+    };
+    let shift = p.tables.exp_body.shift;
+    let selects: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.name.strip_suffix(".beyond"))
+        .collect();
+    for name in &selects {
+        // `<site>.h<head>` or `<site>.c<column>`, or the site itself.
+        let site = match name.rsplit_once('.') {
+            Some((site, last))
+                if last.len() > 1
+                    && last.starts_with(['h', 'c'])
+                    && last[1..].chars().all(|d| d.is_ascii_digit()) =>
+            {
+                site
+            }
+            _ => name,
+        };
+        let bits = p.clamp_bits[&format!("{site}:scores")] - 1 - shift;
+        assert!(
+            bits > 26,
+            "{}: {name} keeps its select at {bits} bits",
+            c.label()
+        );
+    }
+    assert_eq!(
+        graph.table("exp").is_err(),
+        selects.is_empty(),
+        "{}: the table of the select",
+        c.label()
+    );
+    selects.len()
+}
+
 /// The one-time phase of the small case's shard 0 under the settings of
 /// `Settings::one_time` with a wide table of the exponential at every softmax site
-/// (`CommitPolicy::wide_exp`), which the sizes of the small case would otherwise leave
-/// out: the graph and the advice agree on the wide sites under the shift of each
-/// network's table, 11 bits in the compressor and 7 in the predictor, no site keeps
-/// its select, every relation of every chunk holds, and the statement is proven and
+/// which fits one (`CommitPolicy::wide_exp`), which the sizes of the small case would
+/// otherwise leave out: the graph and the advice agree on the wide sites under the
+/// shift of each network's table, 11 bits in the compressor and 7 in the predictor, a
+/// site keeps its select only when its indices, of the worst case of its scores, have
+/// more than the 26 bits of a wide table, as the feature attention of the compressor's
+/// block 0 does, every relation of every chunk holds, and the statement is proven and
 /// verified, with the `com_KV` of the default settings. A verifier under the default
 /// settings rejects it.
 #[test]
@@ -231,16 +277,7 @@ fn small_case_wide_exponential() {
         .into_par_iter()
         .map(|c| {
             let graph = one.graph(&s.params, c, &settings).unwrap();
-            assert!(
-                graph.nodes.iter().all(|n| !n.name.ends_with(".beyond")),
-                "{}: a site keeps its select",
-                c.label()
-            );
-            assert!(
-                graph.table("exp").is_err(),
-                "{}: the table of the select",
-                c.label()
-            );
+            selects_beyond_wide_tables(&s.params, c, &graph);
             let wide = graph
                 .sites
                 .iter()
@@ -274,10 +311,10 @@ fn small_case_wide_exponential() {
 }
 
 /// The same on an exported run of one shard, cmc at N = 128, where
-/// `Settings::one_time` makes wide some sites of the compressor's blocks 5 to 9 only:
-/// a block of the compressor, its last block, its test rows and the predictor, every
-/// softmax site in a wide table. The indices of every pair are within the table of
-/// their site, of `2^(score bits - shift)` rows, which the advice checks, and each
+/// `Settings::one_time` makes no site wide: a block of the compressor, its last block,
+/// its test rows and the predictor, every softmax site whose indices have at most 26
+/// bits in a wide table. The indices of every pair are within the table of their
+/// site, of `2^(score bits − 1 − shift)` rows, which the advice checks, and each
 /// chunk is proven and verified.
 #[test]
 #[ignore]
@@ -319,11 +356,7 @@ fn cmc_wide_exponential() {
     ] {
         let start = Instant::now();
         let graph = one.graph(&s.params, c, &settings).unwrap();
-        assert!(
-            graph.nodes.iter().all(|n| !n.name.ends_with(".beyond")) && graph.table("exp").is_err(),
-            "{}: a site keeps its select",
-            c.label()
-        );
+        let selects = selects_beyond_wide_tables(&s.params, c, &graph);
         let tables: std::collections::BTreeSet<&str> = graph
             .sites
             .iter()
@@ -342,7 +375,7 @@ fn cmc_wide_exponential() {
             .verify_chunk(&pcs, &s.params, &settings, c, &proof)
             .unwrap_or_else(|e| panic!("{}: {e}", c.label()));
         eprintln!(
-            "{}: tables {tables:?}, proven and verified in {:.2?}",
+            "{}: tables {tables:?}, {selects} selects, proven and verified in {:.2?}",
             c.label(),
             start.elapsed()
         );
