@@ -2,7 +2,7 @@
 name = "vtfm"
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 description = "Proofs of correct inference of the integer-only TabPFN v2 and TACO with sumcheck, GKR, LogUp-GKR and WHIR over Goldilocks"
 repository = "https://github.com/tremblaythibaultl/vtfm"
 readme = "README.md"
