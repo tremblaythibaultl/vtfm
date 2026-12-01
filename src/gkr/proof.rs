@@ -1,4 +1,4 @@
-//! The prover and the verifier of a graph (plan, Sections 3.2 and 5), and the claim
+//! The prover and the verifier of a graph, and the claim
 //! manager between them. Both walk the graph in the same order, which is fixed by
 //! the graph alone:
 //!
@@ -14,7 +14,7 @@
 //!    node is reduced through its edge to claims on its inputs; the claim on a
 //!    committed node is kept for its opening, a committed derived node being both
 //!    opened and reduced through; a committed node which no edge defines keeps all
-//!    its claims unbatched, since its opening batches them (M8); a claim on a mask
+//!    its claims unbatched, since its opening batches them; a claim on a mask
 //!    is evaluated by the verifier;
 //! 5. open the kept claims on every commitment they reach, together (`open_batch`),
 //!    the claims on a public value being evaluated by the verifier.
@@ -614,7 +614,7 @@ where
 /// each, i.e. its public values and outputs, is bound after the commitments they
 /// share, the advice of all of them is one commitment, their constraints and sweeps
 /// follow each other on the transcript, and each commitment is opened once at the
-/// claims of all of them (M8). Every input and parameter is in `known` or public,
+/// claims of all of them. Every input and parameter is in `known` or public,
 /// since the witnesses share no commitment of their own.
 pub fn prove_batch<P, T>(
     graph: &Graph,
@@ -980,7 +980,7 @@ fn advice_members(graph: &Graph, advice: &[Id], k: usize) -> Vec<Member> {
 }
 
 /// The lookup instances of the witnesses of a proof, one instance of each table for
-/// all of them (M8), so that the table side and its multiplicities are proven once:
+/// all of them, so that the table side and its multiplicities are proven once:
 /// the sites of each witness in turn, against the sum of their multiplicities, whose
 /// claim is split into one per witness by the values of each, which the verifier
 /// adds up. The claims go to each witness's manager.
@@ -1986,7 +1986,7 @@ mod tests {
         (graph, witnesses)
     }
 
-    /// Several witnesses in one proof (M8), the weights committed once and opened
+    /// Several witnesses in one proof, the weights committed once and opened
     /// once for all, the range checks of all in one instance: accepted; refused when
     /// the statements are swapped, when one is left out, when the shares of the
     /// multiplicities are changed, when a witness breaks a relation, and when a

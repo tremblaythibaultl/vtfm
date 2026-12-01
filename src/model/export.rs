@@ -13,7 +13,7 @@ use super::tensor::IntTensor;
 
 const FORMAT: &str = "zktfm-export-1";
 /// The configuration this crate implements; `Params::load` refuses any other. v2 has
-/// the deferred arithmetisation of the plan, Section 3.8: the queries and keys at
+/// the deferred arithmetisation: the queries and keys at
 /// `qk_frac_bits` fractional bits, no score rescale, an exponential table indexed by
 /// the input shifted right by `tables.exp_body.shift`, and the softmax division
 /// deferred to the attention output.
@@ -238,7 +238,7 @@ pub struct Params {
     /// worst case of their operands at the scores, the sums and the LayerNorm outputs
     /// (`widths`), where the file's width is not read.
     pub clamp_bits: BTreeMap<String, u32>,
-    /// The part of a TACO checkpoint the file holds (T2), when its metadata says
+    /// The part of a TACO checkpoint the file holds, when its metadata says
     /// `model` = `taco`; `None` for TabPFN v2. The digest of `com_W` binds it.
     pub taco: Option<TacoPart>,
 }
@@ -285,7 +285,7 @@ impl Params {
     /// parameters fails on its zero row sum.
     pub(super) fn from_file(file: File, head_table: bool) -> Result<Self> {
         let formats: Formats = file.json("formats")?;
-        // The formats of v2 (the v1 semantics were removed): queries and keys of
+        // The formats of v2: queries and keys of
         // their own format and the deferred division.
         let Some(qk_frac_bits) = formats.qk_frac_bits.filter(|_| formats.deferred_division) else {
             return Err(ExportError::Invalid(
@@ -467,7 +467,7 @@ pub struct Dims {
 }
 
 /// The schema of the raw rows and the constants of the fixed-point preprocessing
-/// which produced a run's model inputs (`qtab.intprep`, M9).
+/// which produced a run's model inputs (`qtab.intprep`).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct PrepMeta {
     /// The exponent of the raw grid of each feature.
@@ -674,7 +674,7 @@ impl Run {
         Ok(())
     }
 
-    /// Number of cached integers, `2 * D * N * ((L - 1) * C + 1)` in the notation of the plan.
+    /// Number of cached integers, `2 * D * N * ((L - 1) * C + 1)`.
     pub fn cache_size(&self) -> usize {
         self.cache_keys
             .iter()
@@ -703,42 +703,42 @@ impl Run {
     }
 }
 
-/// The directory of the exports: `$ZKTFM_EXPORT_DIR`, else `../quantization_experiments/exports`
+/// The directory of the exports: `$VTFM_EXPORT_DIR`, else `../quantization_experiments/exports`
 /// next to the repository.
 pub fn default_export_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR") {
+    if let Ok(dir) = std::env::var("VTFM_EXPORT_DIR") {
         return dir.into();
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../quantization_experiments/exports")
 }
 
-/// The directory of the v2 exports: `$ZKTFM_EXPORT_DIR_V2`, else the `v2`
+/// The directory of the v2 exports: `$VTFM_EXPORT_DIR_V2`, else the `v2`
 /// subdirectory of the default export directory.
 pub fn export_dir_v2() -> PathBuf {
-    if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR_V2") {
+    if let Ok(dir) = std::env::var("VTFM_EXPORT_DIR_V2") {
         return dir.into();
     }
     default_export_dir().join("v2")
 }
 
 /// The directory of the v2 exports whose model inputs come from the fixed-point
-/// preprocessing, with their raw rows (M9): `$ZKTFM_EXPORT_DIR_V2P`, else the `v2p`
+/// preprocessing, with their raw rows: `$VTFM_EXPORT_DIR_V2P`, else the `v2p`
 /// subdirectory of the default export directory.
 pub fn export_dir_v2p() -> PathBuf {
-    if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR_V2P") {
+    if let Ok(dir) = std::env::var("VTFM_EXPORT_DIR_V2P") {
         return dir.into();
     }
     default_export_dir().join("v2p")
 }
 
-/// The directory of the TACO exports (T0), `params_g.safetensors`,
-/// `params_f.safetensors` and the runs: `$ZKTFM_EXPORT_DIR_TACO`, else the
+/// The directory of the TACO exports, `params_g.safetensors`,
+/// `params_f.safetensors` and the runs: `$VTFM_EXPORT_DIR_TACO`, else the
 /// `taco_cuda` subdirectory of the default export directory, i.e. the model with the
 /// column embeddings TACO draws on CUDA, which are those of its checkpoint. The `taco`
 /// subdirectory holds the exports made with the draws of the CPU generator, another
 /// model, kept for the record (`docs/bench.md`).
 pub fn export_dir_taco() -> PathBuf {
-    if let Ok(dir) = std::env::var("ZKTFM_EXPORT_DIR_TACO") {
+    if let Ok(dir) = std::env::var("VTFM_EXPORT_DIR_TACO") {
         return dir.into();
     }
     default_export_dir().join("taco_cuda")

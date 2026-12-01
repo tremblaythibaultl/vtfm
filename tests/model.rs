@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use zktfm::model::export::{export_dir_v2, run_files};
-use zktfm::model::{Params, Run, check_one_shot, check_rows, check_run};
+use vtfm::model::export::{export_dir_v2, run_files};
+use vtfm::model::{Params, Run, check_one_shot, check_rows, check_run};
 
 const SMALL_CASE: &str = "small_segment_N40";
 
@@ -22,7 +22,7 @@ fn exports_at(dir: PathBuf, env: &str) -> Option<PathBuf> {
 }
 
 fn exports_v2() -> Option<PathBuf> {
-    exports_at(export_dir_v2(), "ZKTFM_EXPORT_DIR_V2")
+    exports_at(export_dir_v2(), "VTFM_EXPORT_DIR_V2")
 }
 
 fn load_run(dir: &Path, name: &str) -> Run {
@@ -40,7 +40,6 @@ fn check_small_case(dir: &Path, config_name: &str) {
         "the small case carries the full trace"
     );
     let check = check_run(&params, &run).unwrap();
-    // The plan's range checks assume that the clamps change nothing.
     assert_eq!(check.clips(), 0, "the clamp changed a value");
 
     // Phase A then phase B is the one-shot pass.

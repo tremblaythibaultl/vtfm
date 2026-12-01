@@ -1,6 +1,6 @@
 # Part 6. The computation graph and the tensor GKR
 
-This part describes how zktfm turns one proof into a graph of tensor operations and
+This part describes how vtfm turns one proof into a graph of tensor operations and
 how it reduces a claim on the outputs to openings of commitments. It assumes the
 statement of Part 5 and the integer operations of Parts 2 and 3, and the standard
 cryptographic tools: multilinear extensions, the sumcheck protocol, GKR-style layered
@@ -25,8 +25,8 @@ provided none of its terms wraps (Part 2, Section 2.1); Part 7, Section 7.8, and
 model itself runs on `i64`.
 
 The extension is not a detail. A sumcheck round of degree `d` errs with probability
-`d / |K|`, and with `|K| = p² ≥ 2^127.99` a round of degree 3 is of 126.4 bits
-(`docs/whir.md`, "Parameters and security"). Over the base field alone, a LogUp
+`d / |K|`, and with `|K| = p² ≥ 2^127.99` a round of degree 3 is of 126.4 bits.
+Over the base field alone, a LogUp
 instance of `10^9` leaves would err with probability about `2^-33`.
 
 *Tensors as multilinear polynomials.* A tensor is a layout and a dense vector of
@@ -108,9 +108,6 @@ A derived node is defined by one of five edges (`src/gkr/graph.rs:50`):
 4. `Sum` over one axis, reduced at no cost (Section 6.4);
 5. `Relabel`, the relabelings above.
 
-`docs/gkr.md` lists four edges; the fifth, `Relabel`, was added afterwards and the
-note was not updated.
-
 The constraints are the relations the committed tensors must satisfy
 (`src/gkr/graph.rs:144`): a `ZeroCheck`, `Σ_j c_j T_j = 0` at every padded position of
 one layout, and a `ProductZero`, the product over one axis vanishes everywhere. The
@@ -147,7 +144,7 @@ of a LayerNorm or the contraction of a product, while the lookups read the real
 positions only. A committed tensor which no edge defines (an input, a parameter, an
 advice, a limb, a multiplicity) must therefore be zero off its real positions
 (`src/gkr/graph.rs:127`, `Kind::zero_padded`). Otherwise a value there is free advice.
-`docs/gkr.md` ("What wiring Section 5 showed") gives the forgery: queries and keys of
+For example, queries and keys of
 one token set to `2^8` on a padded lane, with remainders `−2^(8+s)` and recomposing
 limbs, satisfy every rescale and move a real score by `2^16`. The trivial commitment
 checks the zeros at the opening, and WHIR commits the real positions only (Part 8).
@@ -159,7 +156,7 @@ lanes (`src/gkr/graph.rs:892-897`).
 
 ## 6.3 Claims and the claim manager
 
-A claim is a named tensor, a point in `K^n` and a value (`src/sumcheck.rs:40`). The
+A claim is a named tensor, a point in `K^n` and a value (`src/sumcheck.rs:39`). The
 claim manager keeps a list of pending claims per node (`src/gkr/proof.rs:220`). Since a
 node's consumers come after it in node order, the backward sweep reaches a node once
 all its claims are known. The manager refuses a claim on a node the sweep has already
@@ -336,26 +333,26 @@ claims of all of them.
 
 *The cost sheet.* Every step adds its counts and its time to the row of its cost
 category, its site and its node type, in the columns of `qtab.cost`
-(`src/gkr/cost.rs:35`, `src/gkr/cost.rs:76`). This is how the notes attribute a
+(`src/gkr/cost.rs:35`, `src/gkr/cost.rs:76`). This is how we attribute a
 prover's time to the attention, the LayerNorm or the commitments.
 
 ## 6.6 How the linear layers and the attention use the graph
 
 A linear layer `clamp(⌊(x · Wᵀ + B) / 2^s⌋)` is built by `Arith::linear`
-(`src/tabpfn/arith.rs:241`):
+(`src/tabpfn/arith.rs:240`):
 
 1. a `Matmul` edge of the tokens `x` against the parameter `W` of `com_W`, the training
    rows as the instance axis and the columns as the free axis in the one-time phase
-   (`src/tabpfn/chunk.rs:261`), the columns alone in a query
-   (`src/tabpfn/query.rs:62`);
+   (`src/tabpfn/chunk.rs:257`), the columns alone in a query
+   (`src/tabpfn/query.rs:61`);
 2. a `Linear` edge for the bias, repeated over the real tokens (`Bias::Tokens`), or a
    `Hadamard` with a public one-hot to add it at the target column only (`Bias::Row`);
 3. a rescale by the layer's shift `s`, the remainder range-checked to `s` bits, the
    quotient committed or reduced through (`src/gkr/graph.rs:956`);
 4. the proven clamp of the quotient to the calibrated width of the site (Part 7,
-   `src/tabpfn/arith.rs:188`).
+   `src/tabpfn/arith.rs:187`).
 
-The attention of v2 is built by `Arith::attention` (`src/tabpfn/arith.rs:474`): the
+The attention of v2 is built by `Arith::attention` (`src/tabpfn/arith.rs:473`): the
 scores are a batched `Matmul` of the queries `(inst, rows, dim)` against the keys
 `(inst, keys, dim)` with no rescale; the softmax is Part 7; the weighted sum is a
 second `Matmul` of the raw exponentials `(inst, rows, keys)` against the values
@@ -363,12 +360,12 @@ second `Matmul` of the raw exponentials `(inst, rows, keys)` against the values
 are the instance axis of the feature attention, the columns that of the item
 attention. In a query, the item attention takes the six query heads as its free axis
 and the columns as its instances, so that the head-0 keys of the cache need no
-instance axis of their own (`src/tabpfn/query.rs:195-204`).
+instance axis of their own (`src/tabpfn/query.rs:194-203`).
 
 The embedding reads the column embeddings of `com_W` through a public selection of
-its first `G` rows, a `Matmul` against a public tensor (`src/tabpfn/query.rs:283-297`).
+its first `G` rows, a `Matmul` against a public tensor (`src/tabpfn/query.rs:282-296`).
 The cache is read by relabelings: the block's keys are the slice of `com_KV` at
-`(kv, block) = (0, i)` (`src/tabpfn/query.rs:173-194`).
+`(kv, block) = (0, i)` (`src/tabpfn/query.rs:172-193`).
 
 In the next part, we describe the non-linear relations which these products feed:
 the softmax, the division, the LayerNorm, GELU and the clamps.

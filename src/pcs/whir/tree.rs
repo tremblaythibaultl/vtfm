@@ -1,5 +1,5 @@
-//! Several stacks in one Merkle tree, opened by one WHIR proof (`docs/whir.md`, "Trees
-//! of stacks").
+//! Several stacks in one Merkle tree, opened by one WHIR proof
+//! (`docs/architecture/08-commitments.md`).
 //!
 //! The stacks of a tree have the same size. Each is encoded as WHIR encodes a stack,
 //! a matrix of `2^folding` columns, and the leaf at a row is the chain over the stacks
@@ -13,14 +13,13 @@
 //! leaf authenticates; every later round is WHIR's own. The prover encodes each
 //! stack again when it answers the queries, one stack at a time.
 //!
-//! The same run opens the trees of several commitments, of any sizes (`docs/whir.md`,
-//! "Commitments opened together"): a stack of `2^m` entries in a run of `2^n` is the
-//! polynomial of `n` variables equal to the stack on its first `m` and zero unless the
-//! others are, whose codeword's row `j` is the stack's row `j mod 2^(m + 1 − 4)`. The
-//! first oracle is then the combination of the stacks of every tree, each query
-//! answered by every tree at its own row, with a proof of its leaves under that tree's
-//! root. A tree of one stack is WHIR's own commitment, whose leaf is the hash of the
-//! stack's row rather than a chain.
+//! The same run opens the trees of several commitments, of any sizes: a stack of `2^m`
+//! entries in a run of `2^n` is the polynomial of `n` variables equal to the stack on
+//! its first `m` and zero unless the others are, whose codeword's row `j` is the
+//! stack's row `j mod 2^(m + 1 − 4)`. The first oracle is then the combination of the
+//! stacks of every tree, each query answered by every tree at its own row, with a
+//! proof of its leaves under that tree's root. A tree of one stack is WHIR's own
+//! commitment, whose leaf is the hash of the stack's row rather than a chain.
 
 use p3_commit::{Encoder, ExtensionMmcs, Mmcs as _};
 use p3_field::{Field, PrimeCharacteristicRing};

@@ -3,7 +3,7 @@
 which proved it, its wall time in that process (from the end of the chunk before, or
 of the statement, to its proof written), its prover time and binary proof size (the
 printout), its JSON file, and its peak, the largest resident memory sampled while it
-ran (ZKTFM_PROFILE_RSS, every 2 s), in GiB; under GNU time's peak for a process of one
+ran (VTFM_PROFILE_RSS, every 2 s), in GiB; under GNU time's peak for a process of one
 chunk. Then each kind's count and ranges.
     chunk_stats.py <run directory> [<csv out>]
 """

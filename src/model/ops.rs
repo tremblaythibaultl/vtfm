@@ -127,7 +127,7 @@ pub struct Ops<'a> {
     sink: &'a mut dyn TraceSink,
     /// Per `site:op` key.
     pub stats: BTreeMap<String, SiteStats>,
-    /// The time of each primitive, of the clamps and of the sink (`ZKTFM_PROFILE`).
+    /// The time of each primitive, of the clamps and of the sink (`VTFM_PROFILE`).
     pub times: crate::profile::Parts,
 }
 
@@ -480,8 +480,8 @@ impl Default for LayerNormExtrema {
     }
 }
 
-/// The statistics of one token of a LayerNorm, the witnesses of its relations in the
-/// plan, Section 5: the total and the mean, the sum of squares and the variance, the
+/// The statistics of one token of a LayerNorm, the witnesses of its relations: the
+/// total and the mean, the sum of squares and the variance, the
 /// even exponent `s` and the mantissa `m` with `variance ≈ m · 2^s`, and the exact
 /// reciprocal square root `r = ⌊2^t / √m⌋`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

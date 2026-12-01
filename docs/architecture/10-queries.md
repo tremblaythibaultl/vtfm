@@ -28,7 +28,7 @@ The row is given in one of two forms.
    of the input sites, 19 and 17 bits, which it can check itself since the inputs are
    public (`src/tabpfn.rs:155-172`). An input of 40 bits would otherwise wrap past `p`.
    This form trusts the float preprocessing and serves the benchmarks;
-2. *Raw row* (M9, `Query::raw_of_run`, `src/tabpfn.rs:113`). The values and codes
+2. *Raw row* (`Query::raw_of_run`, `src/tabpfn.rs:113`). The values and codes
    `(G, 2)` on the grid of the public schema, against the statistics under `com_S`. The
    verifier checks that every code is one of `{0, −2, 2, 4}`, that a value is zero where
    its cell is not finite and at the padding slot, and that a value has at most 40
@@ -50,7 +50,7 @@ a raw row, `com_S` with its digest and schema (`TrustedStats`). It works as foll
    `com_S` for a raw row, the public inputs as values it holds, and the logits as the
    output (`public`, `src/tabpfn.rs:305-351`);
 5. it observes the three digests (`observe_digests`, `src/tabpfn.rs:557`) on the
-   transcript `zktfm-query`, and runs the verifier of the graph, `gkr::verify_batch`
+   transcript `vtfm-query`, and runs the verifier of the graph, `gkr::verify_batch`
    (Part 6).
 
 For TACO, `taco::verify_queries` first checks that `com_W` is `com_Wf` of the trusted
@@ -63,16 +63,16 @@ a raw row, `com_Sq` (`src/tabpfn/taco.rs:401-451`).
 ## 10.2 The graph of a query
 
 The graph is phase B of v2 on the row's `C = G + 1` columns (`QueryGraph::build_from`,
-`src/tabpfn/query.rs:319-365`):
+`src/tabpfn/query.rs:318-364`):
 
-1. *Embedding* (`src/tabpfn/query.rs:231-304`). The features' linear layer runs on the
+1. *Embedding* (`src/tabpfn/query.rs:230-303`). The features' linear layer runs on the
    `(column, feature)` inputs, which are zero off their column; the target's linear
    layer adds its bias at the target column only, through the public one-hot
    `in.target_row` (`Bias::Row`); the column embeddings of `com_W` are read through a
    public selection of their first `G` rows, a matrix product; the three are added by a
    linear edge;
 2. *The cache* is one committed input `(kv, block, column, key, dim)`;
-3. *Twelve blocks* (`src/tabpfn/query.rs:84-228`). The feature attention is batched over
+3. *Twelve blocks* (`src/tabpfn/query.rs:83-227`). The feature attention is batched over
    the heads, the queries and keys transposed from `(column, head, dim)` to
    `(head, column, dim)` by relabelings. The item attention reads the block's head-0
    keys and values, slices of the cache at `(kv, block)`, and is batched over the
@@ -86,15 +86,15 @@ The graph is phase B of v2 on the row's `C = G + 1` columns (`QueryGraph::build_
    point and evaluates it from the public logits.
 
 The graph depends on the parameters' metadata and on `N` and `G` only, so that the
-verifier never takes its shape from the proof. At equal `N` it has about 3,700 nodes
-(`docs/taco.md`, Section 3, invariant O3). A head split, a transpose, a slice and an axis
+verifier never takes its shape from the proof. At equal `N` it has about 3,700 nodes.
+A head split, a transpose, a slice and an axis
 of size one cost nothing in the proof; the item attention of a query has `6 · C · N`
 pairs, against `6 · C · N²` for phase A.
 
 ## 10.3 A query from its raw row
 
 Under `raw`, the embedding reads its inputs from `prep::query_inputs` rather than from
-public model inputs (`src/tabpfn/query.rs:243-245`). The public tensors are the raw
+public model inputs (`src/tabpfn/query.rs:242-244`). The public tensors are the raw
 values, the missing flags, the indicators `ι · 2^12` already on the feature columns, and
 the target column `(0, −2^13)` (`query_public`, `src/tabpfn/prep.rs:921-965`). The graph
 adds the imputation, the rounded division and the clamp of each cell, and the
@@ -123,25 +123,25 @@ A query reads three commitments made once:
    graph are those of the trusted checkpoint;
 2. *`com_KV`*, the cache which the verifier of the one-time phase returned. A query
    makes two claims per block on it, slices at `(kv, block)` reached by relabelings, 24
-   in all, which the opening batches into one (`docs/plan.md`, Section 3.5);
+   in all, which the opening batches into one;
 3. *`com_S`*, for a raw row, the statistics which the preprocessing proof bound to
    `com_R`. A query opens the slices `m`, `μ` and `D'` of its groups and `T`.
 
 The verifier of queries pairs `com_KV` and `com_S` itself: both come from verifiers of
 the same training set, and neither digest binds the other
-(`Accepted::trusted_queries`, `src/tabpfn/prep.rs:1507`; `docs/m9.md`, "The statement").
+(`Accepted::trusted_queries`, `src/tabpfn/prep.rs:1507`).
 For TACO the cache is `K_tot` keys of the predictor, and the verifier derives `com_Sq`
 itself from the `com_S_0` the one-time verifier accepted (Part 9, Section 9.5).
 
 *Why TACO's query is cheaper.* A query's prover is `a + b · C' + c · C' · N'` with `N'`
-the padded keys of the cache (`docs/taco.md`, Section 3). TACO keeps the architecture of
-v2 for its predictor, so that `a` and `b` are unchanged under invariant O3 (every site a
-query reads has at most the width of v2's), while `N'` falls from `N` to `K_tot`. At
+the padded keys of the cache. TACO keeps the architecture of
+v2 for its predictor, so that `a` and `b` are unchanged (every site a query reads has at
+most the width of v2's), while `N'` falls from `N` to `K_tot`. At
 `N = 8192` and `r = 1%` the cache is of 82 keys. `docs/bench.md`, Table 1, measures a
 TACO query at 1.56 to 1.61 s and 1.50 to 1.55 MB at every `N` from 1024 to 8192, and a
 TabPFN v2 query at 3.03 s and 1.67 MB at `N = 2048`, growing by about 0.55 s per
 doubling of `N`. The `cargo test` suite compares the counts of both graphs at
-`N ∈ {128, 1024, 4096}` (invariant O2).
+`N ∈ {128, 1024, 4096}`.
 
 In the next part, we describe the performance architecture: memory, parallelism and the
 measured costs.

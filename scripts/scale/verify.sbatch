@@ -1,7 +1,7 @@
 #!/bin/bash
 # The verifier of TACO's one-time phase, timed apart from its provers: `verify-offline
 # --taco` on the chunk proofs of a run of scale/phase.sbatch (PHASE=<its output
-# directory>; the proofs are those it left in /scratch/louistt/zktfm-scale/<its job>/proofs,
+# directory>; the proofs are those it left in /scratch/$USER/vtfm-scale/<its job>/proofs,
 # checked against the SHA-256 of its proofs.txt), copied to the local disk of the node
 # first, REPS times (3) on each thread count of THREADS (default "32 1"): on the cores 0
 # to threads - 1 of one socket, the memory interleaved over the NUMA nodes of the socket
@@ -18,10 +18,10 @@
 #SBATCH --time=00:20:00
 #SBATCH --output=%x-%j.out
 set -euo pipefail
-REPO=${REPO:-$HOME/zktfm-mem}
+REPO=${REPO:-$HOME/vtfm-mem}
 TACO=${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco_cuda}
 OUT=${OUT:-$REPO/runs/$SLURM_JOB_NAME-$SLURM_JOB_ID}
-PROOFS=${PROOFS:-/scratch/louistt/zktfm-scale/${PHASE##*-}/proofs}
+PROOFS=${PROOFS:-/scratch/$USER/vtfm-scale/${PHASE##*-}/proofs}
 REPS=${REPS:-3}
 cd "$REPO"
 TIME_BIN=$(type -P time)
@@ -36,7 +36,7 @@ cp "$PROOFS"/chunk-*.json "$LOCAL/"
 grep -E '^[0-9a-f]{64} ' "$PHASE/proofs.txt" | diff -q - "$OUT/proofs.sha256" > /dev/null \
   || { echo "the proofs of $PROOFS are not those of $PHASE/proofs.txt"; exit 1; }
 echo "$(wc -l < "$OUT/proofs.sha256") chunk files of $(du -sb "$LOCAL" | cut -f1) B, those of $PHASE/proofs.txt"
-export ZKTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/taco
+export VTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/taco
 for rep in $(seq "$REPS"); do
   for threads in ${THREADS:-32 1}; do
     label=verify-t$threads-$rep

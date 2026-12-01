@@ -1,11 +1,10 @@
-//! LogUp-GKR (plan, Sections 3.2, 3.9 and 6, item 3): lookups of tuples of tensors
-//! into public tables, proven by the logarithmic-derivative identity with the
-//! fraction trees of `sumcheck::fraction`. A table is an index column and value
-//! columns (`table`); the lookups of a site are tuple columns of one layout with
-//! public scales, and the sites of a proof are grouped into instances by a policy,
-//! one instance per table by default (`group`); an instance is proven by one tree
-//! per site and one over the table (`instance`); range checks are lookups of limbs
-//! into range tables (`range`).
+//! LogUp-GKR: lookups of tuples of tensors into public tables, proven by the
+//! logarithmic-derivative identity with the fraction trees of `sumcheck::fraction`.
+//! A table is an index column and value columns (`table`); the lookups of a site
+//! are tuple columns of one layout with public scales, and the sites of a proof are
+//! grouped into instances by a policy, one instance per table by default (`group`);
+//! an instance is proven by one tree per site and one over the table (`instance`);
+//! range checks are lookups of limbs into range tables (`range`).
 //!
 //! A proof reduces to claims on the looked-up columns, which enter the graph like
 //! any other claim, on the multiplicities, which are advice and are committed, and

@@ -1,10 +1,10 @@
-//! Thaler's matrix product, batched over instances (plan, Sections 3.2 and 5).
+//! Thaler's matrix product, batched over instances.
 //!
 //! For `C(i, t, m) = Σ_k A(i, t, k) · B(i, k, m)`, a claim `C(r_i, r_t, r_m) = v`
 //! equals `Σ_{i,k} eq(r_i, i) · A(i, r_t, k) · B(i, k, r_m)`. The prover restricts
 //! `A` on its free axis and `B` on its free axis, base-field tensors against
 //! extension points at a cost of one multiply-add per entry of `A` and of `B`,
-//! which is the Thaler cost the plan credits to the linear layers. It then sums
+//! which is the Thaler cost of the linear layers. It then sums
 //! `eq · A' · B'` over the instance variables, degree three per round, with our
 //! round prover, and over the contraction variables, degree two, with the quadratic
 //! engine, since `eq` is a constant once the instance variables are bound. The

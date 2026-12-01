@@ -1,4 +1,4 @@
-//! The graph prover on the toy model of M4: one block of v2 in miniature, proven and
+//! The graph prover on the toy model: one block of v2 in miniature, proven and
 //! verified under the commit policies and the groupings, its output equal to the
 //! model's, and rejected under a mutation of each class of advice at the relation
 //! which binds that class. The small toy has sizes which are not powers of two (3
@@ -10,14 +10,14 @@ use std::time::Instant;
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use rayon::prelude::*;
-use zktfm::gkr::toy::{Toy, ToyDims};
-use zktfm::gkr::{
+use vtfm::gkr::toy::{Toy, ToyDims};
+use vtfm::gkr::{
     CommitPolicy, CostSheet, GkrError, Graph, Kind, Witness, complete, prove, statement, verify,
 };
-use zktfm::logup::Grouping;
-use zktfm::pcs::{Digest, Member, Opened, Pcs, PcsError, TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, Evals, F};
-use zktfm::sumcheck::{Claim, Transcript, new_transcript};
+use vtfm::logup::Grouping;
+use vtfm::pcs::{Digest, Member, Opened, Pcs, PcsError, TrivialPcs, WhirPcs};
+use vtfm::poly::{EF, Evals, F};
+use vtfm::sumcheck::{Claim, Transcript, new_transcript};
 
 mod common;
 use common::{first_real, forge};
@@ -131,7 +131,7 @@ fn commit_policies() {
     assert!(zero(&reduced) < zero(&base));
 }
 
-/// Every class of derived tensor can be cut (plan, Section 3.9): the activations,
+/// Every class of derived tensor can be cut: the activations,
 /// many of which are nonzero on the padding, the scores, the stream, and the
 /// quotients reduced through.
 #[test]
@@ -271,7 +271,7 @@ impl Pcs<F, EF> for NoPaddingCheck {
         "trivial without the padding"
     }
 
-    fn commit(&self, members: &[(&impl Evals<F>, bool)]) -> zktfm::pcs::Result<(Vec<Digest>, ())> {
+    fn commit(&self, members: &[(&impl Evals<F>, bool)]) -> vtfm::pcs::Result<(Vec<Digest>, ())> {
         Pcs::<F, EF>::commit(&TrivialPcs, members)
     }
 
@@ -285,7 +285,7 @@ impl Pcs<F, EF> for NoPaddingCheck {
         members: &[Member],
         claims: &[Opened<'_, F, EF>],
         t: &mut T,
-    ) -> zktfm::pcs::Result<Vec<Vec<F>>> {
+    ) -> vtfm::pcs::Result<Vec<Vec<F>>> {
         TrivialPcs.open(data, members, claims, t)
     }
 
@@ -296,7 +296,7 @@ impl Pcs<F, EF> for NoPaddingCheck {
         claims: &[(usize, &Claim<EF>)],
         opening: &Vec<Vec<F>>,
         t: &mut T,
-    ) -> zktfm::pcs::Result<()> {
+    ) -> vtfm::pcs::Result<()> {
         let loose: Vec<Member> = members
             .iter()
             .map(|m| Member::new(m.layout.clone(), false))
@@ -379,7 +379,7 @@ fn small_toy_under_whir() {
             .0
     };
     let proof = prove_on(b"toy");
-    let verdict = |p: &zktfm::gkr::ProofOf<WhirPcs>, label: &[u8]| {
+    let verdict = |p: &vtfm::gkr::ProofOf<WhirPcs>, label: &[u8]| {
         verify(&graph, &pcs, &public, p, &mut new_transcript(label))
     };
     verdict(&proof, b"toy").unwrap();

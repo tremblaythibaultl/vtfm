@@ -1,4 +1,4 @@
-//! The witness of a query (plan, Section 7, M5): the inputs, the parameters, the
+//! The witness of a query: the inputs, the parameters, the
 //! cache and the advice of one test row, from the model.
 //!
 //! Phase B of the row runs through `model::forward` with a sink which keeps every
@@ -530,7 +530,7 @@ pub fn row_witness(
     let mut adv = Advice::new(params, policy, trace);
 
     // The public inputs, as the verifier builds them, and the model inputs, which
-    // are among them unless the graph derives them from the raw row (M9).
+    // are among them unless the graph derives them from the raw row.
     let raw = graph.id("in.raw").is_some();
     let model = public_inputs(params, &Query::of_run(params, run, row)?)?;
     let feat = model["in.features"].to_int()?;

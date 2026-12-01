@@ -1,6 +1,6 @@
-# zktfm: the architecture of the proving system
+# vtfm: the architecture of the proving system
 
-This document explains the whole of zktfm: what it proves, the machine-learning model it
+This document explains the whole of vtfm: what it proves, the machine-learning model it
 proves, how that model is made into integers, how a proof is built and checked, where
 the boundaries between phases and chunks are, and how the pieces fit together. It is
 written for a reader at home with sumcheck, GKR, LogUp, polynomial commitments and
@@ -9,14 +9,13 @@ build the model from zero (a primer on transformers and TabPFN v2), then the
 fixed-point arithmetic and its proof obligations, then the integer model operator by
 operator, then the preprocessing of the inputs, each with small worked examples checked
 against the code. The cryptographic parts follow, briefer on standard material and
-precise on zktfm's own constructions.
+precise on vtfm's own constructions.
 
-It describes the code of `main` at `80c5d50`, whose code is that of `8ff21b1`, and the
-code is the source of truth: every claim cites `path:line`, and where an older note
-disagrees with the code we say so. The quantization lives in `../quantization_experiments`,
-which we cite as `qtab/…` and `scripts/…`. The comparison with DeepProve (Gailly et al.,
-`deepprove.pdf` in the repository root) is kept at each step where it helps, but it is
-secondary to understanding.
+It describes the code of `main` at `64ae326`, and the code is the source of truth: every
+claim cites `path:line`. The quantization lives in a Python tree which is not part of
+this repository, `../quantization_experiments`, which we cite as `qtab/…` and
+`scripts/…`. The comparison with DeepProve (Gailly et al., ePrint 2026/1112) is kept at
+each step where it helps, but it is secondary to understanding.
 
 ## Contents
 
@@ -48,7 +47,7 @@ one of the tools of its Table 2.1.
 
 ## Overview
 
-zktfm proves the inference of the integer-quantized tabular foundation models TabPFN v2
+vtfm proves the inference of the integer-quantized tabular foundation models TabPFN v2
 and TACO. A tabular foundation model predicts the class of a test row from a whole
 training set given in context, with no training (Part 1). Its expensive part is the
 attention between the rows of the training set, which is quadratic in their number `N`
@@ -175,14 +174,14 @@ always tells apart; where two meet in one paragraph, we name the quantity in wor
 ## Comparison with DeepProve
 
 Table 0.2 compares the two systems technique by technique. DeepProve proves GPT-2 and
-Gemma 3 inference over Goldilocks with BaseFold or BN254 with HyperKZG; zktfm proves
+Gemma 3 inference over Goldilocks with BaseFold or BN254 with HyperKZG; vtfm proves
 TabPFN v2 and TACO over Goldilocks with WHIR. Both are GKR-style provers over tensor
 operations with sumchecks for linear algebra and LogUp-GKR for lookups, so that most rows
 differ in degree rather than in kind.
 
-**Table 0.2: zktfm against DeepProve, technique by technique.**
+**Table 0.2: vtfm against DeepProve, technique by technique.**
 
-| Technique | DeepProve | zktfm | Where |
+| Technique | DeepProve | vtfm | Where |
 |---|---|---|---|
 | Statement | the whole output sequence certified by one inference over input and output tokens | three phases: setup, one-time phase per training set, queries against a committed cache | Part 5 |
 | KV cache | avoided, re-running the sequence | committed as `com_KV`, proven once by phase A, read by every query | Parts 1, 9, 10 |
@@ -220,42 +219,9 @@ Second, most of our engineering is in the commitment layer, since our committed 
 grows as `N²` and a hash-based scheme has no homomorphism to fold openings; the trees of
 stacks and the joint openings are our answer to that.
 
-## Where the notes and the code disagree
-
-The code is the reference throughout. The older notes, each written at its milestone,
-disagree with it as follows:
-
-1. `docs/gkr.md` lists four edges; the code has a fifth, `Relabel`
-   (`src/gkr/graph.rs:76`);
-2. `docs/plan.md`, Section 3.8, item 3, `src/tabpfn/query.rs:22-26` and the comment of
-   `Arith::mlp` (`src/tabpfn/arith.rs:657-658`) say the linear layers before a GELU have
-   no clamp; since `docs/clamps.md`, every linear layer is clamped by a proven clamp
-   (`src/tabpfn/arith.rs:324`);
-3. `docs/semantics.md`, addendum, says the export of v2 is not written and the loader
-   knows v1 only; both exist (`docs/model.md`, "The v2 semantics"), and since
-   `8ff21b1` the loader knows v2 only (`src/model/export.rs:273-292`), as the header of
-   `docs/semantics.md` says;
-4. `docs/final.md` gives union bounds of 96.0, 91.9 to 92.3 and 88.5 bits and proof
-   sizes from before the trees of stacks and the joint openings; `docs/whir.md` and
-   `docs/bench.md` give the current ones;
-5. `docs/final.md`, `docs/t2.md`, `docs/t3.md` and `docs/m10.md` describe `--zk`,
-   `--hidden` and the hiding commitment, which the code no longer has, as their own
-   headers say; `docs/m11.md`, which described nothing else, was removed (tag
-   `m11-final`);
-6. `docs/gkr.md`, `docs/sumcheck.md`, `docs/logup.md`, `docs/whir.md`, `docs/m10.md`
-   and `docs/plan.md` name the subcommands `prove-toy` and `bench`, the scaled range
-   lookup, the ensembles and the tests which only measured WHIR's costs, all removed
-   in `8ff21b1`; each says so where it names them, and its numbers stand as measured;
-7. in `../quantization_experiments`, `docs/fixed_point.md`, `docs/summary.md`,
-   `docs/report.md` and `docs/two_phase.md` describe `big-field` and `small-field`,
-   with one format per component, a score rescale, a per-pair division, tables of at
-   most 4096 entries and no fixed-point preprocessing; the exported `zktfm-v2` and
-   `taco-qk10-v2w` differ on every one of these points (`qtab/qconfig.py:321-376`,
-   `qtab/intprep.py`).
-
 ## What remains open
 
 The statement leaves a few things out, which the parts state where they arise. TACO is
 proven on one shard (`N ≤ N_max`). The selection and recoding of
 the columns and the encoding of the float cells stay outside the statement. The soundness figures are union bounds at 100 bits per
-term; `docs/m8.md` recommends 110. The proofs are not zero-knowledge.
+term; we recommend 110. The proofs are not zero-knowledge.

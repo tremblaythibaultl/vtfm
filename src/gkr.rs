@@ -1,11 +1,10 @@
-//! The graph prover (plan, Sections 3.2, 3.6, 3.9 and 6, item 5): a statement is a
-//! graph of tensor operations over committed inputs, parameters and advice, and its
-//! proof reduces a claim on every output and every relation, backwards through the
-//! graph, to openings of the commitments. `graph` holds the nodes, edges,
-//! constraints and the commit policy, `witness` the prover's evaluation of the
-//! graph, `proof` the prover, the verifier and the claim manager, `cost` the
-//! per-node attribution of the prover's work, and `toy` the toy model of the
-//! milestone M4, a block of the model in miniature.
+//! The graph prover: a statement is a graph of tensor operations over committed
+//! inputs, parameters and advice, and its proof reduces a claim on every output and
+//! every relation, backwards through the graph, to openings of the commitments.
+//! `graph` holds the nodes, edges, constraints and the commit policy, `witness` the
+//! prover's evaluation of the graph, `proof` the prover, the verifier and the claim
+//! manager, `cost` the per-node attribution of the prover's work, and `toy` the toy
+//! model, a block of the model in miniature.
 
 pub mod cost;
 pub mod graph;

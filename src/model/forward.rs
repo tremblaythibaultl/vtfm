@@ -25,7 +25,7 @@ impl Cache {
             .sum()
     }
 
-    /// `2 · D · N · ((L − 1) · C + 1)`, the formula of `two_phase.md`.
+    /// `2 · D · N · ((L − 1) · C + 1)`.
     pub fn expected_size(n_train: usize, columns: usize, blocks: usize, head_dim: usize) -> usize {
         2 * head_dim * n_train * ((blocks - 1) * columns + 1)
     }

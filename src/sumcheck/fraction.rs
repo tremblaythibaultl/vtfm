@@ -1,4 +1,4 @@
-//! The degree-three layer of a fraction tree (plan, Section 3.2), the circuit of
+//! The degree-three layer of a fraction tree, the circuit of
 //! LogUp-GKR (`logup`). From pairs `(p, q)` over variables `(b, x)`, the
 //! next layer is `p'(x) = p(0,x) q(1,x) + p(1,x) q(0,x)` and `q'(x) = q(0,x) q(1,x)`,
 //! so that `p'/q'` summed over `x` is `Σ p/q` summed over `(b, x)`; the root of a

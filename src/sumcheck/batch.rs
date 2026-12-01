@@ -1,8 +1,8 @@
-//! Several claims on one tensor at different points reduced to one claim (plan,
-//! Section 5, claim batching): for challenges `λ_j`, `Σ_j λ_j T(r_j)` is the sum
-//! over the hypercube of `(Σ_j λ_j eq(r_j, x)) · T(x)`, a sumcheck of degree two on
-//! the quadratic engine. The graph prover (`gkr`) owns the bookkeeping of which
-//! claims to batch; this is the reduction it calls.
+//! Several claims on one tensor at different points reduced to one claim: for
+//! challenges `λ_j`, `Σ_j λ_j T(r_j)` is the sum over the hypercube of
+//! `(Σ_j λ_j eq(r_j, x)) · T(x)`, a sumcheck of degree two on the quadratic engine.
+//! The graph prover (`gkr`) owns the bookkeeping of which claims to batch; this is
+//! the reduction it calls.
 
 use p3_challenger::fs::TranscriptField;
 use p3_field::{ExtensionField, Field};

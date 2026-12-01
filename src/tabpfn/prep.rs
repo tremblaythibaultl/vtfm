@@ -1,4 +1,4 @@
-//! The fixed-point preprocessing in the statement (plan, Section 7, M9): the model
+//! The fixed-point preprocessing in the statement: the model
 //! inputs derived from the raw rows and the statistics of the training rows, as
 //! `qtab.intprep` specifies them.
 //!
@@ -22,7 +22,7 @@
 //!
 //! *The proofs.* The preprocessing proof of the one-time phase reads the raw training
 //! rows and labels under `com_R`, whose digest binds the schema, and pins every entry
-//! of `com_X`, the model inputs of M6, and of `com_S`: the finite flags by a lookup of
+//! of `com_X`, the model inputs of phase A, and of `com_S`: the finite flags by a lookup of
 //! the codes, the imputation value and the mean by their divisions with remainders,
 //! the deviations range-checked so that their squares do not wrap, the sum of squares
 //! shown nonzero at every feature, which is the precondition of the statement (the
@@ -529,7 +529,7 @@ pub fn check_run(params: &Params, run: &Run) -> Result<Stats> {
 
 /// The model inputs of a run's test rows must be those its raw test rows give under
 /// the statistics: the features derived, and the targets `(T, NaN)` of the statistics'
-/// target `T`. A query of TACO (T2) is checked by this alone, against the statistics
+/// target `T`. A query of TACO is checked by this alone, against the statistics
 /// of `com_Sq`, whose target is not the one its training rows fit.
 pub fn check_queries(params: &Params, run: &Run, stats: &Stats) -> Result<()> {
     let p = prep_of(run)?;
@@ -818,7 +818,7 @@ fn clamp_excesses(
 
 /// The model inputs of a query from its public raw row and `com_S`: the features
 /// `(column, feature)` on the `G` feature columns and the targets `(column, target)`
-/// on the target column, which the embedding of M5 reads.
+/// on the target column, which the embedding reads.
 pub(super) fn query_inputs(b: &mut Builder, params: &Params, dims: QueryDims) -> Result<(Id, Id)> {
     let (g, c) = (dims.g, dims.columns());
     let n_target = n_target(params)?;
@@ -1522,7 +1522,7 @@ impl<C: Clone> Accepted<C> {
 }
 
 fn statement_digest(com_r: &[u8; 32], com_x: &[u8; 32], com_s: &[u8; 32]) -> [u8; 32] {
-    let mut bytes = b"zktfm preprocessing".to_vec();
+    let mut bytes = b"vtfm preprocessing".to_vec();
     for d in [com_r, com_x, com_s] {
         bytes.extend_from_slice(d);
     }
@@ -1530,7 +1530,7 @@ fn statement_digest(com_r: &[u8; 32], com_x: &[u8; 32], com_s: &[u8; 32]) -> [u8
 }
 
 fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32]) -> ProofTranscript {
-    let mut t = pcs.transcript(b"zktfm-prep");
+    let mut t = pcs.transcript(b"vtfm-prep");
     Transcript::<F, EF>::observe_label(&mut t, statement);
     t
 }

@@ -1,4 +1,4 @@
-//! The witness of a chunk of phase A (plan, Section 7, M6), from the model.
+//! The witness of a chunk of phase A, from the model.
 //!
 //! A pass of phase A over the training rows gives the cache and the boundaries of a
 //! cut, the tensors which a chunk produces and another reads; it runs through
@@ -12,7 +12,7 @@
 //! The scores are recomputed from the quotients of the queries and keys and checked
 //! against the model's, which clamps them. Nothing is computed in floating point.
 //!
-//! The chunks of TACO's one-time phase (`t3.md`) are those of phase A from another
+//! The chunks of TACO's one-time phase are those of phase A from another
 //! source (`Source`): the compressor's from the training rows of its shard, its last
 //! block on every column, and the predictor's from the context, the MLP of `params_g`
 //! on `com_Z`, whose advice is made under `params_g` and joined to the chunk's. The

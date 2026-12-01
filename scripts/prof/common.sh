@@ -1,11 +1,11 @@
 # Shared setup of the profiling jobs (scripts/prof): the binary built by build.sbatch
-# from this tree (5185cd3, BLAKE2s-256, with the ZKTFM_PROFILE timers), the v2 exports
+# from this tree (5185cd3, BLAKE2s-256, with the VTFM_PROFILE timers), the v2 exports
 # staged to node-local disk, every process under GNU time and bound to its cores, its
 # memory placed by MEMPOLICY (numactl; --localalloc unless set).
 set -euo pipefail
-REPO=${REPO:-$HOME/zktfm-prof-b2s}
+REPO=${REPO:-$HOME/vtfm-prof-b2s}
 MEMPOLICY=${MEMPOLICY:---localalloc}
-BIN=$REPO/bin/zktfm
+BIN=$REPO/bin/vtfm
 EXPORT=${EXPORT:-/lustre09/project/6066561/louistt/exports/v2}
 OUT=${OUT:-$REPO/prof/${SLURM_JOB_NAME}-${SLURM_JOB_ID}}
 mkdir -p "$OUT"
@@ -20,7 +20,7 @@ stage() {
   mkdir -p "$SLURM_TMPDIR/exports"
   cp "$EXPORT/params.safetensors" "$SLURM_TMPDIR/exports/"
   for r in "$@"; do cp "$EXPORT/run_$r.safetensors" "$SLURM_TMPDIR/exports/"; done
-  export ZKTFM_EXPORT_DIR_V2=$SLURM_TMPDIR/exports
+  export VTFM_EXPORT_DIR_V2=$SLURM_TMPDIR/exports
 }
 # first_cpus <n>: the first n CPUs this job may use, comma-separated.
 first_cpus() {
@@ -36,7 +36,7 @@ run() {
   echo "== $label, $threads threads on cpus $cpus, memory $MEMPOLICY, $(date +%T)"
   cp /proc/vmstat "$OUT/$label.vmstat0"
   local status=0
-  ZKTFM_PROFILE=1 RAYON_NUM_THREADS=$threads \
+  VTFM_PROFILE=1 RAYON_NUM_THREADS=$threads \
     numactl --physcpubind="$cpus" $MEMPOLICY \
     "$TIME_BIN" -v "$BIN" "$@" > "$OUT/$label.txt" 2> "$OUT/$label.err" || status=$?
   cp /proc/vmstat "$OUT/$label.vmstat1"

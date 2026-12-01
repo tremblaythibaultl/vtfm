@@ -11,12 +11,11 @@ the system architecture of its Figure 2). We write `W` for the integer parameter
 Part 3, `X` for the model inputs of the training rows (Part 4), `KV` for the cache of
 phase A and `x` for the model inputs of a test row.
 
-## 1.1 Three phases
+## 5.1 Three phases
 
 The integer models of Part 3 are proven in three phases, which correspond to who
 changes how often. A checkpoint is fixed once; a training set is fixed for many
-queries; a query is one test row. As such, the statement splits as follows
-(`docs/plan.md`, Section 2; `docs/final.md`, "What is proven"):
+queries; a query is one test row. As such, the statement splits as follows:
 
 1. *The setup*, once per checkpoint, commits the parameters as `com_W` (TabPFN v2) or
    `com_Wg` and `com_Wf` (TACO), with a digest which binds the metadata the graphs are
@@ -49,9 +48,9 @@ once and prove it once.
               views proof)                        │                              │
                     │                    ONE-TIME PHASE                          │
                     │            ┌────────────────┴─────────────┐               │
-                    │            │ preprocessing proof (M9)     │               │
+                    │            │ preprocessing proof          │               │
                     │            │   com_R ─► com_X, com_S      │               │
-                    ├───────────►│ phase A, chunked (M6)        │               │
+                    ├───────────►│ phase A, chunked             │               │
                     │            │   com_X ─► com_KV            │               │
                     │            └────────────────┬─────────────┘               │
                     │                     d(com_KV), d(com_S)                   │
@@ -60,9 +59,9 @@ once and prove it once.
                                                     verifier: argmax(logits)
 ```
 
-## 1.2 What each proof shows
+## 5.2 What each proof shows
 
-*The preprocessing proof* (M9, Part 4, Section 4.6). Given `com_R` with the digest the
+*The preprocessing proof* (Part 4, Section 4.6). Given `com_R` with the digest the
 verifier trusts, which binds `N`, `G` and the schema (the number of classes and every
 feature's exponent), the proof shows that `com_X` and `com_S` are the fixed-point
 preprocessing of the raw rows, entry by entry: the model inputs of every training row
@@ -71,19 +70,19 @@ the semantics: every real feature is non-constant on the training rows, and the 
 are the class codes with every class present. On acceptance the verifier holds `com_X`
 and `com_S` with their digests.
 
-*Phase A* (M6, Part 9). Given `com_W` and `com_X` with their trusted digests, the proof
+*Phase A* (Part 9). Given `com_W` and `com_X` with their trusted digests, the proof
 shows that `com_KV` commits `PhaseA(W, X)`: the head-0 keys and values of the item
 attention of every block for every training row, the last block on the target column
 only and its other columns zero. It is cut into chunks, each with its own proof, and the
 chunks are chained by committed boundaries under one statement digest. On acceptance the
 verifier returns the digest of `com_KV`.
 
-*A query* (M5, M9, Part 10). Given `com_W`, `com_KV` and, for a raw row, `com_S`, all
+*A query* (Part 10). Given `com_W`, `com_KV` and, for a raw row, `com_S`, all
 with trusted digests, the public row and the public logits, the proof shows
 `logits = PhaseB(W, KV, x)`, with `x` the model inputs given publicly or derived in the
 proof from the raw row and `com_S`.
 
-*TACO* (T2, T3). The setup commits `com_Wg` (compressor and MLP) and `com_Wf`
+*TACO.* The setup commits `com_Wg` (compressor and MLP) and `com_Wf`
 (predictor) under one checkpoint digest which binds `r` and `N_max`. The one-time phase
 of one shard proves the preprocessing of the shard, phase A of the compressor
 (`com_KVg_0`), its `K` test rows (`com_Z_0`), and the MLP with phase A of the predictor
@@ -99,7 +98,7 @@ clamp never binds and the function is the model's at these sites too, for every
 accepted input (Part 7, Section 7.5). The widths are derived from the clamps of the
 linear layers when the parameters are loaded, and the digest of `com_W` binds them.
 
-## 1.3 What is public, committed and digested
+## 5.3 What is public, committed and digested
 
 Table 5.1 lists every object of the statement with its status. A *commitment* is a WHIR
 commitment to a group of tensors (Part 8). A *digest* is BLAKE2s-256 over a label and
@@ -130,7 +129,7 @@ We observe that the verifier never receives a tensor larger than a row: the para
 the inputs, the cache and the advice are committed, the tables are committed or
 evaluated in closed form, and the masks and placements are closed forms.
 
-## 1.4 The digests and how the phases chain
+## 5.4 The digests and how the phases chain
 
 The phases are separate proofs, chained by digests. Each digest is a function of
 commitments and public sizes, so that a verifier can recompute it, and each proof's
@@ -141,32 +140,31 @@ transcript observes the digests it depends on before any challenge.
    `src/tabpfn/setup.rs:458`). For TACO, the checkpoint digest binds the name and SHA-256
    of the checkpoint, `r`, `N_max`, `d(com_Wg)` and `d(com_Wf)` (`checkpoint_digest`,
    `src/tabpfn/taco.rs:54`);
-2. the preprocessing proof's transcript is `zktfm-prep` then
-   `H("zktfm preprocessing" ‖ d(com_R) ‖ d(com_X) ‖ d(com_S))`
+2. the preprocessing proof's transcript is `vtfm-prep` then
+   `H("vtfm preprocessing" ‖ d(com_R) ‖ d(com_X) ‖ d(com_S))`
    (`src/tabpfn/prep.rs:1524-1536`);
 3. the statement digest of phase A is
-   `H("zktfm offline" ‖ d(com_W) ‖ d(com_X) ‖ d(com_KV) ‖ cut ‖ d(boundaries))`
-   (`src/tabpfn/offline.rs:459-474`), and each chunk's transcript is `zktfm-offline`, the
+   `H("vtfm offline" ‖ d(com_W) ‖ d(com_X) ‖ d(com_KV) ‖ cut ‖ d(boundaries))`
+   (`src/tabpfn/offline.rs:459-474`), and each chunk's transcript is `vtfm-offline`, the
    statement digest and the chunk's label (`src/tabpfn/offline.rs:477-482`). For TACO it
    binds the checkpoint digest, `d(com_R)`, the sizes, the rate, the digests of
    `com_X_0`, `com_S_0`, `com_KVg_0`, `com_Z_0` and `com_KV`, and both cuts with their
    boundaries (`src/tabpfn/taco_offline.rs:326-350`);
-4. a query's transcript is `zktfm-query`, then `d(com_W)`, `d(com_KV)` and, for a raw
-   row, `d(com_S)` (`src/tabpfn.rs:557-568`, `src/main.rs:655`).
+4. a query's transcript is `vtfm-query`, then `d(com_W)`, `d(com_KV)` and, for a raw
+   row, `d(com_S)` (`src/tabpfn.rs:557-568`, `src/main.rs:654`).
 
 Each proof then binds its own graph on its transcript: the digest of the graph's
 description (every node, constraint, LogUp instance and output, with the commit policy
 and the limb width), the scheme, every commitment with its members, the public values
 and the outputs (`bind_statement`, `src/gkr/proof.rs:482-522`). As such, the settings of
 the prover are part of the statement: a verifier must be given the prover's
-`--policy` and `--limb-bits`, and a proof under other settings is rejected
-(`docs/speed.md`, Section 7).
+`--policy` and `--limb-bits`, and a proof under other settings is rejected.
 
 *How a verifier of queries comes to trust its commitments.* It holds `com_W` as a
 `ComW`, committed by itself from the checkpoint or verified with its views proof
 (`src/tabpfn/setup.rs:633-679`). It holds `d(com_KV)` as returned by `offline::verify` or
 `taco_offline::verify`, and `com_S` with its digest and schema as returned by the
-preprocessing verifier (`docs/m9.md`, "The statement"). It pairs them itself: both come
+preprocessing verifier. It pairs them itself: both come
 from verifiers of the same `com_X`, and neither digest binds the other. For TabPFN v2
 the two verifiers are separate commands (`prove-prep`, `verify-offline`); for TACO the
 one-time verifier returns both (`OneTimeAccepted`, `src/tabpfn/taco_offline.rs:1300`).

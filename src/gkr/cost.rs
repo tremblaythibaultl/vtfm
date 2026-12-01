@@ -1,4 +1,4 @@
-//! The per-node cost attribution of the graph prover (plan, Section 3.9): every
+//! The per-node cost attribution of the graph prover: every
 //! operation adds its counts and its wall-clock time to the row of its cost
 //! category, its site and its node type.
 //!

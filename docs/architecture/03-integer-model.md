@@ -1,6 +1,6 @@
 # Part 3. The integer model, operator by operator
 
-This part describes the integer function zktfm proves, the semantics `zktfm-v2`, and the
+This part describes the integer function vtfm proves, the semantics `zktfm-v2`, and the
 pipeline which turns the float checkpoints into its integer parameters. It assumes Part
 1 for the model and Part 2 for the fixed-point tools (rescale, range check, clamp,
 table, division, inequality, vanishing product), which it applies operation by
@@ -10,14 +10,11 @@ DeepProve (quantization, accurate integer inference, pre-processing). Part 4 giv
 preprocessing of the raw rows, and Part 7 the arithmetisation of each relation.
 
 The quantization lives in the sibling tree `../quantization_experiments`, a Python
-package `qtab` and its scripts, which is not under version control; we cite its files
-as `qtab/…` and `scripts/…` from that root. Most of its own notes (`docs/fixed_point.md`,
-`docs/summary.md`, `docs/report.md` there) describe the earlier `big-field` and
-`small-field` semantics. The exported semantics, `zktfm-v2` and TACO's `taco-qk10-v2w`,
-are specified in code (`qtab/qconfig.py:321-376`, `qtab/quant.py`, `qtab/intfuncs.py`,
-`qtab/intprep.py`, `qtab/taco.py`) and documented in this repository
-(`docs/semantics.md`, addendum; `docs/m9.md`; `docs/t0.md`; `docs/t1.md`). The Rust
-model replays it in `src/model/ops.rs` and `src/model/forward.rs`.
+package `qtab` and its scripts, which is not part of this repository; we cite its
+files as `qtab/…` and `scripts/…` from that root. The exported semantics, `zktfm-v2`
+and TACO's `taco-qk10-v2w`, are specified in code (`qtab/qconfig.py:321-376`,
+`qtab/quant.py`, `qtab/intfuncs.py`, `qtab/intprep.py`, `qtab/taco.py`). The Rust model
+replays it in `src/model/ops.rs` and `src/model/forward.rs`.
 
 ## 3.1 The formats
 
@@ -79,8 +76,8 @@ removes this: it multiplies the integer weights of every channel by `2^(g_max �
 
 and the price is wider integer weights. Over the 124 layers the spread `g_max − min_c
 g_c` is of 1 bit in 44 layers, 2 in 44, 3 in 25, 4 or 5 in 10 and 7 in one, the target
-embedding, whose pre-shifted weights are of 23 bits (`docs/semantics.md`, "Exponent
-spread"). In the export, `block0.item.q` has `s = 22` and weights of 18 bits: its
+embedding, whose pre-shifted weights are of 23 bits.
+In the export, `block0.item.q` has `s = 22` and weights of 18 bits: its
 inputs have `f_in = 12`, its outputs `f_out = 8`, so that `g_max = 18`.
 
 ## 3.3 The linear layer
@@ -95,7 +92,7 @@ The hand case of `src/model/ops.rs:959-979` has `W = [[1, 2, 3], [−1, 0, 1]]`,
 `q = (7, 0)` and `y = (7, 0)`. On `x = (10, 10, 10)`, `acc = (61, −1)`, `q = (30, −1)`,
 and the clamp brings 30 to 7: `y = (7, −1)`.
 
-*What the proof checks* (`Arith::linear`, `src/tabpfn/arith.rs:238-325`):
+*What the proof checks* (`Arith::linear`, `src/tabpfn/arith.rs:237-324`):
 
 1. the product `x · Wᵀ` is a matrix product against the parameter `W` committed in
    `com_W`, proven by Thaler's sumcheck (Part 6, Section 6.4);
@@ -113,8 +110,7 @@ accumulates at most `⌈log2 n⌉ + w + x` bits, one more with a bias, and the c
 quotient pins the other side of the rescale to `b + CLIP_BITS − 2 + s + 1` bits
 (`src/tabpfn/bounds.rs:33-92`). On the v2 checkpoint the widest of these bounds is of
 52 bits (`head.in`), against the 63 at which a graph is refused. The honest
-accumulators are much narrower: 44 bits at most with the pre-shifted weights
-(`docs/semantics.md`, "Exponent spread").
+accumulators are much narrower: 44 bits at most with the pre-shifted weights.
 
 ## 3.4 The additions
 
@@ -212,7 +208,7 @@ the final floor costs up to one unit. Both outputs are within 1.2 units of `2^�
 float.
 
 *What the proof checks* (`Arith::softmax`, `Arith::division`,
-`src/tabpfn/arith.rs:327-467`), per pair and per output:
+`src/tabpfn/arith.rs:326-466`), per pair and per output:
 
 1. the scores are a matrix product of the queries and keys, with no witness;
 2. per row, the committed maximum `m`, with the vanishing product
@@ -291,7 +287,7 @@ The integer output is the floor of the float output, to one unit. The unit test
 `layernorm_with_an_odd_negative_exponent` (`src/model/ops.rs:1051-1068`) covers the
 branch where the bit length gives an odd negative `s`, which is rounded up toward 0.
 
-*What the proof checks* (`Arith::layernorm`, `src/tabpfn/arith.rs:520-655`): the mean
+*What the proof checks* (`Arith::layernorm`, `src/tabpfn/arith.rs:519-654`): the mean
 and the variance as divisions by the constant `E` with remainders in `[0, E)`, looked up
 in a table of `E` rows; `μ` range-checked to the width of the residual which produced
 `x`; `V` range-checked to 44 bits; `s` looked up at `s/2` in a table of 19 rows which
@@ -378,8 +374,7 @@ are not those of the file: the loader derives them as the worst case of their op
 
 Table 3.3 lists the widest honest integers of v2 over the 216 evaluation runs.
 
-**Table 3.3: the widest integers of v2 (`docs/semantics.md`, Tables 4 and 6;
-`docs/plan.md`, Section 4).**
+**Table 3.3: the widest integers of v2.**
 
 | Quantity | Format | Widest |
 |---|---|---|
@@ -401,7 +396,7 @@ Goldilocks (its Section 4.1, "Integer to Fields").
 
 *Why not defer every rescale.* v2 keeps the rescale of every linear layer. Deferring
 them to the next LayerNorm would remove more remainders, but the integers would reach
-93 bits, i.e. a field of 254 bits, which `docs/plan.md`, Section 3.8, prices at 6 to 8
+93 bits, i.e. a field of 254 bits, which we priced at 6 to 8
 times the proof for 1.8% of the one-time phase.
 
 ## 3.11 Fidelity
@@ -412,32 +407,32 @@ on the 216 evaluation runs (18 OpenML datasets, 3 seeds,
 
 **Table 3.4: fidelity of the proven semantics against float.**
 
-| Semantics | Agreement | Worst dataset | Changed rows | Source |
-|---|---|---|---|---|
-| `zktfm-v1` | 99.922% | 99.80% (cmc) | 85 | `docs/semantics.md`, Table 5 |
-| `zktfm-v2`, float preprocessing | 99.959% | 99.84% (steel-plates-fault) | 45, all with float margin below 0.05 | `docs/semantics.md`, Table 5 |
-| `zktfm-v2`, fixed-point preprocessing (M9) | 99.964% | | 40 disagreeing rows | `docs/m9.md`, Table 3 |
-| `taco-qk10-v2w`, `r = 1%` | 99.949% | 99.79% (mfeat-morphological) | 56 | `docs/t0.md`, Table 3 |
-| `taco-qk10-v2w`, `r = 4%` | 99.975% | 99.92% (mfeat-morphological) | 27 | `docs/t0.md`, Table 3 |
+| Semantics | Agreement | Worst dataset | Changed rows |
+|---|---|---|---|
+| `zktfm-v1` | 99.922% | 99.80% (cmc) | 85 |
+| `zktfm-v2`, float preprocessing | 99.959% | 99.84% (steel-plates-fault) | 45, all with float margin below 0.05 |
+| `zktfm-v2`, fixed-point preprocessing | 99.964% | | 40 disagreeing rows |
+| `taco-qk10-v2w`, `r = 1%` | 99.949% | 99.79% (mfeat-morphological) | 56 |
+| `taco-qk10-v2w`, `r = 4%` | 99.975% | 99.92% (mfeat-morphological) | 27 |
 
 `zktfm-v1` is v2 without its two deferrals: scores rescaled to 4 fractional bits, a
 table of 4096 entries, and a division per pair. We observe that the deferral improves
 fidelity rather than costing it, since it rounds once per output instead of once per
 pair, and that no metric of v2 is detectably worse than float (accuracy +0.006 point,
 `p = 0.85`; ROC-AUC +0.00001). The rows which change class are near-ties: every one has
-a float margin below 0.05, the largest 0.012 (`docs/semantics.md`, Table 5). TACO's
+a float margin below 0.05, the largest 0.012. TACO's
 log-loss is worse only because its 16-bit output softmax rounds tiny true-class
-probabilities to 0; through a float softmax the same integer logits lose nothing
-(`docs/t0.md`, Table 3). DeepProve reports perplexity and the cosine similarity of the
+probabilities to 0; through a float softmax the same integer logits lose nothing.
+DeepProve reports perplexity and the cosine similarity of the
 logits instead (Table 4 of the paper), which do not compare with an argmax agreement.
 
 *Bit-exactness of Rust and Python.* The Rust model replays every operation under the
 site names of the Python and compares each traced tensor by its SHA-256
 (`src/model/trace.rs`, `src/model/check.rs`). It is bit-exact on every operation of 7
-v2 runs, their caches, logits and probabilities (`docs/model.md`, "The v2 semantics"),
-on the M9 statistics and inputs (`docs/m9.md`, `bit_exact_with_python`) and on every
-shard cache, `Z`, context, cache and logits of the 7 TACO exports (`docs/t1.md`,
-"Bit-exactness"). It computes on `i64` with checked arithmetic, which panics naming the
+v2 runs, their caches, logits and probabilities,
+on the preprocessing statistics and inputs (`bit_exact_with_python`) and on every
+shard cache, `Z`, context, cache and logits of the 7 TACO exports.
+It computes on `i64` with checked arithmetic, which panics naming the
 site on an overflow (`src/model/ops.rs:35-46`); its matrix products skip the checks
 when the largest operands show that no partial sum can overflow
 (`src/model/ops.rs:578-595`). Nothing in it is float: the tables are inputs.
@@ -445,7 +440,7 @@ when the largest operands show that no partial sum can overflow
 ## 3.12 TACO's integer model
 
 TACO's integer version, `taco-qk10-v2w`, is v2 in each network with two differences
-(`docs/t0.md`, Decisions 9 and 13; `src/model/taco.rs:1-16`):
+(`src/model/taco.rs:1-16`):
 
 1. the compressor's queries and keys leave their layers with 10 fractional bits rather
    than 8, so that its scores carry 20 and its table of `2^16` entries is indexed by
@@ -453,14 +448,13 @@ TACO's integer version, `taco-qk10-v2w`, is v2 in each network with two differen
    `2^16`). This closes the fidelity gap of the compressor, and only the one-time phase
    proves it;
 2. the predictor carries the clamps of v2 at every site a query reads, so that a TACO
-   query has at most the widths of a v2 query (invariant O3 of `docs/taco.md`,
-   Section 3).
+   query has at most the widths of a v2 query.
 
 The residual MLP between the networks has two linear layers with biases,
 `z_to_pred.in` (`192 → 384`) and `z_to_pred.out` (`384 → 192`), each rescaled and
 clamped, and its residual sum is clamped by a proven clamp. The context enters the
-predictor at 12 fractional bits, the format of both streams (`docs/t0.md`, Decision
-10). Table 3.5 sets the two models side by side as the prover sees them.
+predictor at 12 fractional bits, the format of both streams.
+Table 3.5 sets the two models side by side as the prover sees them.
 
 **Table 3.5: TabPFN v2 and TACO as the prover sees them.**
 
@@ -475,7 +469,7 @@ predictor at 12 fractional bits, the format of both streams (`docs/t0.md`, Decis
 
 We observe that everything TACO adds sits in the one-time phase, and that its query is
 the query of TabPFN v2 on a smaller cache. This is the point of the port: the query
-graph does not change shape, it shrinks (`docs/taco.md`, Section 3).
+graph does not change shape, it shrinks.
 
 ## 3.13 The export
 
@@ -501,7 +495,7 @@ per training set with its shards, `Z`, context, caches and query
 configuration other than the ones the graphs prove: `Arith::new` requires the deferred
 division, queries and keys of 8 or 10 fractional bits, no score shift, an exponential
 table of `2^16` entries of at most `2^16` and heads which split the lanes
-(`src/tabpfn/arith.rs:104-155`). `Params::load` refuses any configuration but
+(`src/tabpfn/arith.rs:103-154`). `Params::load` refuses any configuration but
 `zktfm-v2` and any file without the deferred division (`src/model/export.rs:265-292`).
 
 The weights are quantized once, in float, by the export; the verifier trusts the

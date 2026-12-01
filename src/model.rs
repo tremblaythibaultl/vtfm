@@ -7,7 +7,7 @@
 //! primitives, under the site names of the Python; `trace` streams the output of every
 //! operation to a digest or to a comparison with the exported trace; `check` is the
 //! checks of a run against its export, which the tests and `check-model` share.
-//! `taco_export` and `taco` are the files and the forward pass of TACO (T1): the
+//! `taco_export` and `taco` are the files and the forward pass of TACO: the
 //! compressor, the MLP and the predictor from a stream, on the same primitives.
 //! `widths` derives the widths of the sites whose clamp no proof contains, the scores,
 //! the sums and the LayerNorm outputs, as the worst case of their operands.

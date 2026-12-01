@@ -1,12 +1,12 @@
-//! The commitments made outside a query's proof (plan, Sections 2 and 3.5): the
-//! parameters and the large tables under `com_W`, once per checkpoint, and the cache
-//! of a training set under `com_KV`, once per training set.
+//! The commitments made outside a query's proof: the parameters and the large tables
+//! under `com_W`, once per checkpoint, and the cache of a training set under
+//! `com_KV`, once per training set.
 //!
 //! `com_W` commits to every integer the setup fixes, each as its own tensor in a
 //! canonical layout: the pre-shifted weights `(out, in)` and the biases of the 124
 //! linear layers, the column embeddings `(group, lane)`, and the value columns of the
 //! attention exponential and of GELU over their padded rows, the exponential with
-//! the select column of the pairs beyond it (plan, Section 5). The small tables, the
+//! the select column of the pairs beyond it. The small tables, the
 //! powers of two of the LayerNorm and `[0, E)`, are public constants of the
 //! arithmetisation which the verifier evaluates itself, in time independent of the
 //! model. The tensors are the members of one commitment, opened once per proof, and
@@ -389,7 +389,7 @@ pub fn metadata(params: &Params) -> String {
     for (key, bits) in &params.clamp_bits {
         out.push_str(&format!("clamp {key}={bits}\n"));
     }
-    // The part of a TACO checkpoint (T2): its predictor has the configuration and the
+    // The part of a TACO checkpoint: its predictor has the configuration and the
     // configuration hash of TabPFN v2, and the checkpoint is what tells them apart.
     if let Some(t) = &params.taco {
         out.push_str(&format!(
@@ -756,7 +756,7 @@ pub(crate) fn prove_views_of<P: Pcs<F, EF>>(
     tensors: &BTreeMap<String, Tensor<F>>,
 ) -> Result<ViewsProof<P::Opening>> {
     let groups = com_w.committed();
-    let mut t = pcs.transcript(b"zktfm com_W views");
+    let mut t = pcs.transcript(b"vtfm com_W views");
     let points = views_points(pcs, &groups, &com_w.digest, &mut t);
     let whole = &groups[0].members;
     let values: Vec<EF> = whole
@@ -809,7 +809,7 @@ pub(crate) fn verify_views_of<P: Pcs<F, EF>>(
     digest: &[u8; 32],
     proof: &ViewsProof<P::Opening>,
 ) -> Result<()> {
-    let mut t = pcs.transcript(b"zktfm com_W views");
+    let mut t = pcs.transcript(b"vtfm com_W views");
     let points = views_points(pcs, groups, digest, &mut t);
     let whole = &groups[0].members;
     if proof.values.len() != whole.len() {
@@ -910,7 +910,7 @@ mod tests {
         views_under(&WhirPcs::default());
     }
 
-    /// The forgery of the review of M7 at the size of the model: the whole of the
+    /// A forgery at the size of the model: the whole of the
     /// exported checkpoint W and the parts of W', W with 64 weights of
     /// `block0.item.k` raised by 3, under one digest. Without the views proof, an
     /// offline proof under W' and a query under W verified against that digest; the

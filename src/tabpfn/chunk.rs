@@ -1,6 +1,5 @@
-//! The graphs of phase A (plan, Sections 2, 3.6 and 7, M6): the training rows through
-//! the twelve blocks of v2 to the cache, every operation of Section 5 as in a query,
-//! cut into chunks which are proven apart.
+//! The graphs of phase A: the training rows through the twelve blocks of v2 to the
+//! cache, every operation as in a query, cut into chunks which are proven apart.
 //!
 //! The tensors of the training rows are over `(row, column, lane)`, the `N` rows and
 //! the `C = G + 1` columns of each. A linear layer takes the rows as the instance axis
@@ -18,7 +17,7 @@
 //! the target column only, which the cache holds at the column `C − 1`, and the other
 //! columns of that block must be zero.
 //!
-//! A chunk is the part of phase A one proof covers, and the cut set of the plan says
+//! A chunk is the part of phase A one proof covers, and the cut (`Cut`) says
 //! which: the whole phase, one block, or within a block the part up to the queries,
 //! keys and values of the item attention, the item attention of one column, and the
 //! rest of the block. A tensor which one chunk produces and another reads is a
@@ -29,18 +28,17 @@
 //! output of each column, the latter four in the layout of the attention of one
 //! column, `(head, row or key, dim)`, which batches it over the heads.
 //!
-//! The same graphs prove the one-time phase of TACO (`taco.md`, Decisions 4, 8 and 9;
-//! `t3.md`), by the network a graph is of (`Net`). Phase A of the compressor differs
-//! from TabPFN v2's in its last block, which runs its feature attention on every
-//! column and binds the keys and values of every column to its cache, `com_KVg_j`.
-//! The compressor's K test rows are one chunk of their own (`Chunk::Rows`), with two
-//! row axes: the stream of the K rows, whose item attention reads the n keys of
-//! `com_KVg_j` on every column of every block, as a query of TabPFN v2 reads the keys
-//! of `com_KV`, and whose output after the last block is `com_Z_j`. Their features
-//! are the shard's last K rows of `com_X_j`, selected at public positions, and their
-//! target is that of `com_S_j`. Phase A of the predictor reads no embedding: the
-//! stream entering its block 0 is the MLP of `com_Wg` on each cell of `com_Z`, which
-//! the chunk holding block 0 proves.
+//! The same graphs prove the one-time phase of TACO, by the network a graph is of
+//! (`Net`). Phase A of the compressor differs from TabPFN v2's in its last block,
+//! which runs its feature attention on every column and binds the keys and values of
+//! every column to its cache, `com_KVg_j`. The compressor's K test rows are one chunk
+//! of their own (`Chunk::Rows`), with two row axes: the stream of the K rows, whose
+//! item attention reads the n keys of `com_KVg_j` on every column of every block, as
+//! a query of TabPFN v2 reads the keys of `com_KV`, and whose output after the last
+//! block is `com_Z_j`. Their features are the shard's last K rows of `com_X_j`,
+//! selected at public positions, and their target is that of `com_S_j`. Phase A of
+//! the predictor reads no embedding: the stream entering its block 0 is the MLP of
+//! `com_Wg` on each cell of `com_Z`, which the chunk holding block 0 proves.
 
 use std::collections::BTreeMap;
 
@@ -63,11 +61,10 @@ pub enum Net {
     /// TabPFN v2: phase A from `com_X`, its last block on the target column.
     V2,
     /// The compressor g of TACO on one shard: phase A from `com_X_j`, its last block
-    /// on every column (Decision 8 of `taco.md`), and its K test rows
-    /// (`Chunk::Rows`, Decision 4).
+    /// on every column, and its K test rows (`Chunk::Rows`).
     Compressor,
     /// The predictor f of TACO: phase A from the context, the MLP of `com_Wg` on
-    /// `com_Z`, with no embedding (Decision 9); its last block on the target column.
+    /// `com_Z`, with no embedding; its last block on the target column.
     Predictor,
 }
 
@@ -92,7 +89,7 @@ pub const Z: &str = "z";
 /// The public target of the compressor's test rows besides `com_S`'s T: `(0, −2^13)`.
 pub const TEST_TARGET: &str = "in.test_target";
 
-/// How phase A is cut into proofs (plan, Section 3.6).
+/// How phase A is cut into proofs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cut {
     /// One proof, the empty cut set.
@@ -129,8 +126,7 @@ pub enum Chunk {
     /// Block `i` from the attention outputs of its item attention on.
     Post(usize),
     /// The compressor's K test rows against the cache of its shard, every block on
-    /// every column, stopped before the head (Decision 4 of `taco.md`); K is in the
-    /// label.
+    /// every column, stopped before the head; K is in the label.
     Rows(usize),
 }
 
@@ -184,9 +180,9 @@ fn column_name(i: usize, part: &str, c: usize) -> String {
 /// The commitment of the statement a boundary is a member of, by name. Under the cut
 /// by columns, the queries, the keys, the values and the attention output of a column
 /// are one commitment, `block<i>.item.c<c>`, which the chunk before the item attention
-/// of block `i`, the column's chunk and the chunk after open (`docs/scale.md`, Section
-/// 7): one stack of the four, whose rows an opening pays once. Every other boundary is
-/// a commitment of its own, under its name.
+/// of block `i`, the column's chunk and the chunk after open: one stack of the four,
+/// whose rows an opening pays once. Every other boundary is a commitment of its own,
+/// under its name.
 pub fn boundary_group(name: &str) -> String {
     let column = name.strip_prefix("block").and_then(|rest| {
         let (i, tail) = rest.split_once(".item.")?;
@@ -773,11 +769,11 @@ impl<'a> ChunkGraph<'a> {
         self.item_post(i, x1, ym)
     }
 
-    /// The stream of the predictor's context rows entering its block 0 (Decision 9
-    /// of `taco.md`): the residual MLP of `com_Wg`, `z + W₂ GELU(W₁ z + b₁) + b₂`, on
-    /// each cell of `com_Z`, with its residual sum clamped as the model clamps it
-    /// (`t0.md`, Decision 10). Its weights are read from `com_Wg` and its GELU table is
-    /// the predictor's, which equals the compressor's (`build_net`).
+    /// The stream of the predictor's context rows entering its block 0: the
+    /// residual MLP of `com_Wg`, `z + W₂ GELU(W₁ z + b₁) + b₂`, on each cell of
+    /// `com_Z`, with its residual sum clamped as the model clamps it. Its weights
+    /// are read from `com_Wg` and its GELU table is the predictor's, which equals
+    /// the compressor's (`build_net`).
     fn context(&mut self) -> Result<Id> {
         let mlp = self
             .mlp
@@ -815,7 +811,7 @@ impl<'a> ChunkGraph<'a> {
         self.a.saturate(MLP_RESIDUAL, sum, bits)
     }
 
-    /// The model inputs of the compressor's K test rows (`t0.md`, The export): the
+    /// The model inputs of the compressor's K test rows: the
     /// features of the shard's last K rows, slices of `com_X_j` at the public
     /// positions `N − K .. N`, and the target `(2^f T, −2^13)` from the T of
     /// `com_S_j`, range-checked to the clamps of the input sites as in phase A.
@@ -937,7 +933,7 @@ impl<'a> ChunkGraph<'a> {
         self.merged_rows(i, y)
     }
 
-    /// The compressor's K test rows (Decision 4 of `taco.md`): their embedding, then
+    /// The compressor's K test rows: their embedding, then
     /// every block on every column, the item attention against the cache, to the
     /// stream after the last block, `com_Z_j`, which the chunk produces.
     fn test_rows(&mut self, k: usize) -> Result<()> {
@@ -1012,8 +1008,8 @@ impl<'a> ChunkGraph<'a> {
             _ => dims.n,
         };
         match (net, mlp) {
-            // The MLP reads GELU from the predictor's table, which must be the
-            // compressor's (`t1.md`).
+            // The MLP reads GELU from the predictor's table, which must
+            // be the compressor's.
             (Net::Predictor, Some(g))
                 if g.gelu != params.gelu
                     || g.tables.gelu.bound != params.tables.gelu.bound

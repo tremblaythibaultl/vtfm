@@ -1,4 +1,4 @@
-//! The trivial commitment (plan, Section 3.5): a Merkle root under BLAKE2s-256 over
+//! The trivial commitment: a Merkle root under BLAKE2s-256 over
 //! the values of each tensor of a group, eight base-field elements per leaf, opened
 //! by sending every value of a claimed tensor. The verifier rebuilds the root from
 //! the values, checks that the padded positions hold zeros when it is asked to and

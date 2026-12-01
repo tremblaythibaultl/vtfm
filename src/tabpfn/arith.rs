@@ -1,7 +1,6 @@
-//! The relations of Section 5 of the plan as amended at M3 and M4, which the graph of
-//! a query and the graphs of phase A share: the linear layer with its rescale, the
-//! deferred attention of v2 (scores, softmax and division), the LayerNorm, and the
-//! head split of the stream.
+//! The relations which the graph of a query and the graphs of phase A share: the
+//! linear layer with its rescale, the deferred attention of v2 (scores, softmax and
+//! division), the LayerNorm, and the head split of the stream.
 //!
 //! A relation is written over named axes, whatever the tokens are: the `(column,
 //! lane)` stream of a query, or the `(row, column, lane)` stream of the training rows,
@@ -25,7 +24,7 @@ use crate::sumcheck::matmul::Operand;
 /// The exponential's index has 16 bits. Its remainder has the shift of the table,
 /// 7 bits in TabPFN v2 and the predictor of TACO, whose scores have 16 fractional
 /// bits, and 11 in the compressor of TACO, whose queries and keys have 10 fractional
-/// bits and its scores 20 (`t0.md`, Decision 9).
+/// bits and its scores 20.
 pub(super) const EXP_BITS: u32 = 16;
 
 /// How the bias of a linear layer enters its accumulator.
@@ -532,7 +531,7 @@ impl<'a> Arith<'a> {
         self.division(site, o, sum, "dim", keys, clamp)
     }
 
-    /// The LayerNorm of Section 5 as amended on `x` of tokens by `lane`: the mean and
+    /// The LayerNorm on `x` of tokens by `lane`: the mean and
     /// the variance with their remainders in `[0, E)`, the mean range-checked to the
     /// width of the residual site which produced `x`, the variance to
     /// `VARIANCE_BITS`, the even exponent looked up at `s / 2`, the mantissa and its
@@ -674,8 +673,9 @@ impl<'a> Arith<'a> {
         Ok(y)
     }
 
-    /// The MLP of a block on the tokens `tok` and its third residual and LayerNorm:
-    /// the GELU lookup bounds the first quotient, which needs no check.
+    /// The MLP of a block on the tokens `tok` and its third residual and LayerNorm.
+    /// The first quotient is clamped as every linear layer, and the GELU lookup reads
+    /// it.
     pub fn mlp(&mut self, site: &str, x2: Id, tok: Tokens) -> Result<Id> {
         let same = Tokens {
             free: tok.out,

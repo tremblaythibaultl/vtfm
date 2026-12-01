@@ -1,4 +1,4 @@
-//! The hash of the crate: BLAKE2s-256 (`speed.md`, Section 4), for the Merkle trees of
+//! The hash of the crate: BLAKE2s-256, for the Merkle trees of
 //! WHIR and of the trivial commitment, for the Fiat-Shamir transcript, and for the
 //! digests of the statements. The proofs are never recursed into, so that a hash of
 //! the field buys nothing, and `blake2s_simd` hashes eight messages at once on AVX2.

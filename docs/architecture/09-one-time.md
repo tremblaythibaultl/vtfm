@@ -1,9 +1,9 @@
 # Part 9. The one-time phase: preprocessing, chunks and boundaries
 
 This part describes the proof of the one-time phase: the preprocessing of the raw
-training rows (M9), phase A cut into chunks which are proven apart and chained by
-committed boundaries (M6), and TACO's chaining of its compressor, MLP and predictor
-(T3). It assumes Part 1, Section 1.6, for phase A and its cache, Parts 6 to 8 for how
+training rows, phase A cut into chunks which are proven apart and chained by
+committed boundaries, and TACO's chaining of its compressor, MLP and predictor.
+It assumes Part 1, Section 1.6, for phase A and its cache, Parts 6 to 8 for how
 one graph is proven and its commitments opened, and Part 5 for the statement. It
 defines the *chunk*, the part of phase A one proof covers, the *cut*, which says how
 the phase is split into chunks, and the *boundary*, a tensor one chunk produces and
@@ -14,7 +14,7 @@ our chunks are proven in independent transcripts under one statement digest, tha
 boundary is committed once and read by both its producer and its consumer, and that
 the cut may also split a block by columns.
 
-## 9.1 The preprocessing proof (M9)
+## 9.1 The preprocessing proof
 
 The first proof of the one-time phase is the preprocessing of the raw training rows:
 from `com_R`, which the data owner commits, to the model inputs `com_X` and the
@@ -22,25 +22,25 @@ statistics `com_S`. Part 4, Section 4.6, gives its statement and its relations, 
 Section 4.5, a worked example. It costs about a hundredth of a block chunk.
 
 *Where it runs.* For TabPFN v2 the preprocessing proof is its own command,
-`prove-prep` (`src/main.rs:924`), and `prove-offline` starts from `com_X`. The verifier of
+`prove-prep` (`src/main.rs:923`), and `prove-offline` starts from `com_X`. The verifier of
 queries pairs the `com_S` of the preprocessing verifier with the `com_KV` of the
-verifier of phase A, both of the same `com_X` (`docs/m9.md`, "The statement"). For TACO
+verifier of phase A, both of the same `com_X`. For TACO
 the preprocessing proof of the shard is part of the one-time statement
 (`src/tabpfn/taco_offline.rs:1-28`). `prove-online --raw` commits `com_S`, or under
 TACO `com_S_0`, from the export's statistics without running the preprocessing proof;
 with `--trust-com-s` its verifier refuses statistics other than those the verifier of
 the preprocessing or of the one-time phase returned, and under TACO derives `com_Sq`
-itself (`src/main.rs:658-730`).
+itself (`src/main.rs:657-729`).
 
 ## 9.2 Phase A as graphs
 
 The graphs of phase A are those of the query, built by the same relations of
 `src/tabpfn/arith.rs`, over the `(row, column, lane)` stream of the `N` training rows
-(`src/tabpfn/chunk.rs:1-31`). A linear layer takes the rows as the instance axis of its
+(`src/tabpfn/chunk.rs:1-30`). A linear layer takes the rows as the instance axis of its
 product and the columns as its free axis, so that its weights are one operand which
-every row shares (`ROWS`, `src/tabpfn/chunk.rs:261`).
+every row shares (`ROWS`, `src/tabpfn/chunk.rs:257`).
 
-1. *Embedding* (`src/tabpfn/chunk.rs:304-386`). The features `(row, group, feature)`
+1. *Embedding* (`src/tabpfn/chunk.rs:300-382`). The features `(row, group, feature)`
    and targets `(row, target)` of `com_X` are range-checked to the clamps of the input
    sites, 19 and 17 bits, since the verifier sees them only through their commitment;
    the token of group `g` is placed at column `g` and the target's at column `C − 1` by
@@ -48,10 +48,10 @@ every row shares (`ROWS`, `src/tabpfn/chunk.rs:261`).
 2. *Feature attention.* One attention per head, batched over the rows, between the `C`
    columns of a row;
 3. *Item attention.* One attention per head, batched over the columns, between the `N`
-   rows (`src/tabpfn/chunk.rs:582`). A head is the slice of its queries, keys and values
+   rows (`src/tabpfn/chunk.rs:578`). A head is the slice of its queries, keys and values
    at an index of the head axis; the six outputs are placed back at their heads by one
-   linear edge and merged into the lanes (`src/tabpfn/chunk.rs:471`);
-4. *The cache* (`bind_cache`, `src/tabpfn/chunk.rs:533`). `com_KV` is a committed input,
+   linear edge and merged into the lanes (`src/tabpfn/chunk.rs:467`);
+4. *The cache* (`bind_cache`, `src/tabpfn/chunk.rs:529`). `com_KV` is a committed input,
    and each block's head-0 keys and values must equal its slice at `(kv, block)`, a
    zero-check per slice. The last block keeps the target column only: its keys and
    values are placed at column `C − 1` of a tensor of all `C` columns, and the
@@ -59,13 +59,12 @@ every row shares (`ROWS`, `src/tabpfn/chunk.rs:261`).
    pinned to zero and `com_KV` is a function of `com_X` entry by entry.
 
 At `C = 16` a block chunk has 524 to 539 nodes, block 0 588 and the last block 261, with
-101 zero-checks and vanishing products and 192 lookup sites in 22 instances in block 3
-(`docs/offline.md`, "The graphs of phase A").
+101 zero-checks and vanishing products and 192 lookup sites in 22 instances in block 3.
 
 ## 9.3 Cuts, chunks and boundaries
 
 A *chunk* is the part of phase A one proof covers, and a *cut* says which
-(`src/tabpfn/chunk.rs:95-168`):
+(`src/tabpfn/chunk.rs:92-164`):
 
 1. `Cut::None`: one chunk, `all`, the whole phase;
 2. `Cut::Block`: one chunk per block, `block i`, the embedding in block 0. This is the
@@ -76,7 +75,7 @@ A *chunk* is the part of phase A one proof covers, and a *cut* says which
    on); the last block, which has no item attention, is one chunk.
 
 At `C = 16` the three cuts have 1, 12 and 199 chunks. A tensor which one chunk produces
-and another reads is a *boundary* (`src/tabpfn/chunk.rs:170-231`): the residual stream
+and another reads is a *boundary* (`src/tabpfn/chunk.rs:166-227`): the residual stream
 `stream i` entering each block but the first, `(row, column, lane)`; and under the cut
 by columns, within each block, the output of its first LayerNorm `block i.x1`, and the
 queries, keys, values and attention output of each column, `block i.item.{q,k,v,y}.c c`,
@@ -84,24 +83,24 @@ in the layout `(head, row or key, dim)` of the attention of one column.
 
 *How a boundary binds two chunks.* A boundary is committed once by the prover, outside
 the proofs, and is an input of both chunks. The producer shows it equal to what it
-computes by a zero-check named after it (`produce`, `src/tabpfn/chunk.rs:294`), and the
+computes by a zero-check named after it (`produce`, `src/tabpfn/chunk.rs:290`), and the
 consumer reads it as an input. A boundary is a committed input which no edge defines,
 so its opening shows zeros off its real positions. Every boundary has one producer, and
 each chunk's inputs are either inputs of the statement or boundaries, which their
 producers prove to be the values they compute from their own inputs, down to `com_X`.
-As such, the chunks together prove the phase. `docs/offline.md` gives the forgery which
-this stops: a stream after block 0 changed by one, blocks 1 on proven from it, every
+As such, the chunks together prove the phase. This stops the following
+forgery: a stream after block 0 changed by one, blocks 1 on proven from it, every
 chunk but block 0 verifying; block 0 is then rejected at the zero-check `stream1`.
 
 *The statement digest* (`src/tabpfn/offline.rs:459-474`). The prover commits to the
 cache and every boundary before it proves any chunk (`Offline::new`,
 `src/tabpfn/offline.rs:158`). The digest of the statement is
 
-    H("zktfm offline" ‖ d(com_W) ‖ d(com_X) ‖ d(com_KV) ‖ len(cut) ‖ cut ‖ d(boundaries)),
+    H("vtfm offline" ‖ d(com_W) ‖ d(com_X) ‖ d(com_KV) ‖ len(cut) ‖ cut ‖ d(boundaries)),
 
 where `d(boundaries)` binds every boundary's name, layout and commitment
 (`digest_of("boundaries", …)`, `src/tabpfn/offline.rs:815`). Each chunk is proven in a
-transcript of its own, `zktfm-offline`, then the statement digest, then the chunk's
+transcript of its own, `vtfm-offline`, then the statement digest, then the chunk's
 label, e.g. `block 3` or `column 3 5` (`src/tabpfn/offline.rs:477-482`), then the
 binding of its graph and commitments of Part 6. As such, the chunks are proven apart, in
 any order and on as many machines, and a chunk proof cannot be moved to another chunk,
@@ -122,7 +121,7 @@ verifier's `Statement::public`, `src/tabpfn/offline.rs:835-866`). A chunk reads 
 of `com_W` its graph names, `com_X`, `com_KV`, the boundary groups it names, and the
 public selection of the column embeddings. Under the cut by columns the four boundaries
 of one column are one commitment, which `pre i`, `column i c` and `post i` all open, so
-that its rows are paid once per opening (`docs/scale.md`, Section 7). Under the column
+that its rows are paid once per opening. Under the column
 cut the heads are the instance axis, so that the sumchecks skip the padded heads (6 as
 4 + 2), but the committed boundaries span 8 heads.
 
@@ -139,7 +138,7 @@ verifier of queries then trusts.
 
 A process of the one-time phase used to run the pass of phase A over all 12 blocks and
 commit every boundary for the digest, although a block chunk opens 2 of 11 boundaries
-and a column chunk 4 of 726 (`docs/speed.md`, Section 8). The statement is now made once:
+and a column chunk 4 of 726. The statement is now made once:
 
 1. `prove-offline --prepare DIR` runs the pass of phase A (`phase_a_pass`,
    `src/tabpfn/chunk_advice.rs:79`), commits `com_KV` and the boundaries, and writes the
@@ -157,35 +156,35 @@ and a column chunk 4 of 726 (`docs/speed.md`, Section 8). The statement is now m
    its own witness (`chunk_witness`, `src/tabpfn/chunk_advice.rs:590`), which reruns the
    model on that chunk from the stream or boundaries it starts from;
 3. `--no-verify` leaves the verification to `verify-offline`. Each chunk is written to
-   `chunk-<index>.json` with the statement it was proven against (`src/main.rs:1311-1331`);
-4. `verify-offline --proofs DIR` (`src/main.rs:1073-1169`) recomputes `com_W` and `com_X`
+   `chunk-<index>.json` with the statement it was proven against (`src/main.rs:1310-1330`);
+4. `verify-offline --proofs DIR` (`src/main.rs:1072-1168`) recomputes `com_W` and `com_X`
    from the export, reads every chunk file, requires that they share one statement, one
    cut, one `com_KV` and one set of boundaries, refuses a chunk given twice or a file of
    no chunk of the cut, and calls `offline::verify`, which refuses a missing chunk. It
    prints the digest of `com_KV`.
 
 The verifier trusts nothing of `DIR`. The chunk files are the same bytes with and
-without a prepared statement (`docs/speed.md`, Section 8). Its use is the cut by
+without a prepared statement. Its use is the cut by
 columns, whose 199 chunks fill the cores of a node; under the cut by blocks the pass is
 on the path of every process either way, and the gain is in compute, not in latency.
 
 ## 9.5 TACO's one-time phase
 
 The one-time phase of TACO on one shard chains five commitments
-(`src/tabpfn/taco_offline.rs:1-28`; `docs/t3.md`, Section 2):
+(`src/tabpfn/taco_offline.rs:1-28`):
 
     com_R ──prep──► com_X_0, com_S_0 ──g, phase A──► com_KVg_0 ──g, K test rows──► com_Z_0
           ──MLP + f, phase A──► com_KV.
 
 The verifier holds the TACO checkpoint, `com_Wg` and `com_Wf` under the checkpoint digest
 
-    H("zktfm TACO checkpoint" ‖ checkpoint name ‖ SHA-256 ‖ r ‖ N_max ‖ d(com_Wg) ‖ d(com_Wf)),
+    H("vtfm TACO checkpoint" ‖ checkpoint name ‖ SHA-256 ‖ r ‖ N_max ‖ d(com_Wg) ‖ d(com_Wf)),
 
 each field length-prefixed (`checkpoint_digest`, `src/tabpfn/taco.rs:54-79`), and `com_R`
 with the digest it trusts. It derives the shard and `K = max(1, ⌈N r / 100⌉)` from `N`,
 `r` and `N_max`, and refuses `N > N_max`, since several shards are not implemented
 (`Sizes::of`, `src/tabpfn/taco_offline.rs:100-119`). The prover commits, before any proof,
-`com_X_0` and `com_S_0` (the preprocessing proof of M9 on the shard), `com_KVg_0` (the
+`com_X_0` and `com_S_0` (the preprocessing proof on the shard), `com_KVg_0` (the
 compressor's cache of `N` keys on every column of every block) and the boundaries of its
 cut, `com_Z_0` (`(K, C, 192)`), and `com_KV` (the predictor's cache of `K` keys) and the
 boundaries of its cut. The statement digest binds, each field length-prefixed, the
@@ -198,13 +197,13 @@ The chunks are (`chunks`, `src/tabpfn/taco_offline.rs:158-178`):
 
 1. `g0 block 0` to `g0 block 11`, phase A of the compressor under its cut, its last
    block on every column and binding the keys and values of every column to `com_KVg_0`
-   (`Net::Compressor`, `src/tabpfn/chunk.rs:62-87`);
+   (`Net::Compressor`, `src/tabpfn/chunk.rs:60-84`);
 2. `g0 rows K`, the compressor's `K` test rows: the last `K` rows of `com_X_0`, selected
    at public positions, with the target `2^12 T` of `com_S_0` and the public indicator
    `−2^13`, run through every block on every column. Their item attention reads the `N`
    keys of `com_KVg_0`, batched over the columns, the six heads sharing the head-0
    keys, which is the rectangular `K × N` attention of the same relation as phase A's
-   `N × N` and a query's `1 × N` (`docs/t3.md`, Section 3). The stream after the last
+   `N × N` and a query's `1 × N`. The stream after the last
    block is produced as `com_Z_0` by the zero-check `z`;
 3. `f all` (or `f block i` above `K_tot = 256`), phase A of the predictor: the chunk of
    block 0 reads `com_Z_0`, proves the MLP of `com_Wg` (its part `z_to_pred` alone, with
@@ -213,7 +212,7 @@ The chunks are (`chunks`, `src/tabpfn/taco_offline.rs:158-178`):
    v2's phase A, its last block on the target column, binding `com_KV`
    (`ONE_CHUNK_CONTEXT`, `src/tabpfn/taco_offline.rs:66-77`).
 
-Each chunk's transcript is `zktfm-taco-offline`, the statement digest, then a label which
+Each chunk's transcript is `vtfm-taco-offline`, the statement digest, then a label which
 names its network, `g0 block 3`, `g0 rows 11` or `f all` (`src/tabpfn/taco_offline.rs:145-156`,
 `src/tabpfn/taco_offline.rs:353`). The verifier (`taco_offline::verify`,
 `src/tabpfn/taco_offline.rs:1519-1559`) checks the checkpoint, verifies the preprocessing
@@ -223,16 +222,15 @@ the digest of `com_KV` and `com_S_0` with its schema; `OneTimeAccepted::trusted_
 gives the verifier of queries what it trusts (`src/tabpfn/taco_offline.rs:1314`).
 `--prepare` and `--prepared` exist for TACO too: the statement holds the preprocessing
 proof and the commitments of both networks, and a prepared process remakes `com_X_0` and
-`com_S_0` from the run (`docs/taco.md`, "After the port").
+`com_S_0` from the run.
 
 *Order of the rows.* TabPFN v2 is invariant under a permutation of its training rows.
 TACO is not: the order fixes the shards and which rows are the compressor's test rows.
-The statement therefore binds the order of `com_R`, as the data owner committed it
-(`docs/taco.md`, Section 2).
+The statement therefore binds the order of `com_R`, as the data owner committed it.
 
 *The statistics of the queries.* A raw query reads `com_Sq`, i.e. the statistics of
 `com_S_0` with the target code set to 0, committed at the sizes of the queries, `K_tot`
-rows (`docs/taco.md`, Decision 6). The verifier of queries derives it itself
+rows. The verifier of queries derives it itself
 (`TrustedQueryStats::derive`, `src/tabpfn/taco.rs:359`; `OneTimeAccepted::query_stats`,
 `src/tabpfn/taco_offline.rs:1324`). The prover sends the statistics in the clear; the
 verifier commits them again at the shard's sizes and refuses them unless the commitment

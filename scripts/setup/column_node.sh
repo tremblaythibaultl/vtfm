@@ -27,7 +27,7 @@ worker() { # worker <name> <cpus> <memory nodes> <chunks, comma-separated>
   local name=$1 cpus=$2 nodes=$3 chunks=$4
   local label="${LABEL:-}$host-$name"
   local threads; threads=$(numactl --physcpubind="$cpus" nproc)
-  ZKTFM_PROFILE=1 RAYON_NUM_THREADS=$threads numactl --physcpubind="$cpus" --interleave="$nodes" \
+  VTFM_PROFILE=1 RAYON_NUM_THREADS=$threads numactl --physcpubind="$cpus" --interleave="$nodes" \
     "$TIME_BIN" -v "$BIN" prove-offline --run "$R" --cut column --chunk "$chunks" \
     --prepared "$PREP" --no-verify --out "$PROOFS" "${ARGS[@]}" > "$OUT/$label.txt" 2> "$OUT/$label.err"
   local status=$?

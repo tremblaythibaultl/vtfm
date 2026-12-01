@@ -1,6 +1,6 @@
 # Part 1. The model in floating point: a primer
 
-This part builds, from zero, the machine-learning side of what zktfm proves. It
+This part builds, from zero, the machine-learning side of what vtfm proves. It
 assumes no background in machine learning, only linear algebra. We say what a tabular
 classifier is, what one layer of a transformer computes, how TabPFN v2 turns a table
 into tokens and runs them through twelve such layers, why its inference splits into a
@@ -96,7 +96,7 @@ the output `o_1 = 0.28 v_1 + 0.14 v_2 + 0.58 v_3 = (0.86, 0.72)`. Token 1 reads 
 from token 3, whose key is the most aligned with its query.
 
 *Cost.* For `S` tokens, a head computes `S²` scores, `S²` exponentials and `S² · D`
-products for the outputs. This quadratic term is what dominates zktfm's one-time
+products for the outputs. This quadratic term is what dominates vtfm's one-time
 phase. Part 3, Section 3.5, gives the integer version of the five steps, and Part 7,
 Section 7.6, its proof.
 
@@ -197,7 +197,7 @@ training cells of its feature, then every cell becomes `(x − mean) / std`, cli
 (`qtab/reference.py:66-117`). As such, a training column has mean 0 and standard
 deviation `√(2/u)`, i.e. 1 in a group of two real features. The library also drops
 the features which are constant on the training rows. Part 4 gives the fixed-point
-version which zktfm proves.
+version which vtfm proves.
 
 *What exactly is the float model.* The library which ships TabPFN v2 does more than one
 forward pass: by default it averages several passes over shuffled and transformed
@@ -206,7 +206,7 @@ quantization study turns all of this off and rewrites the single forward pass wi
 every operation explicit (`qtab/float_model.py:19-48`, `qtab/reference.py`). In
 float64 this rewrite gives the library's logits to `10⁻¹²`, and against the float32
 library it predicts the same class on every test row of 288 runs (`docs/reference.md`
-in `../quantization_experiments`). This single pass is the float model which zktfm's
+in `../quantization_experiments`). This single pass is the float model which vtfm's
 integer model approximates.
 
 Table 1.1 collects the sizes. We verified the architecture constants in the metadata
@@ -219,7 +219,7 @@ of the exported parameter file (`arch`, read by `src/model/export.rs:127-136`).
 | `F` | features of the table | at most 32 |
 | `G` | feature groups, `⌈F/2⌉` | at most 16 (15 on PhishingWebsites) |
 | `C` | columns of a row, `G + 1` | at most 17 (16 on PhishingWebsites) |
-| `N` | training rows | 128 to 8192 in the notes |
+| `N` | training rows | 128 to 8192 in our runs |
 | `M` | test rows | 1 per query, or a batch |
 | `E` | lanes of a token | 192 |
 | `H`, `D` | heads, lanes per head | 6, 32 |
@@ -251,7 +251,7 @@ On all 216 evaluation runs of the quantization study the two phases give the sam
 outputs as the one-shot pass, bit for bit in the integer model, and a test row alone
 gives its row of a batch (`docs/two_phase.md` in `../quantization_experiments`).
 
-The split is what makes zktfm's statement possible. The cost of phase A is quadratic in
+The split is what makes vtfm's statement possible. The cost of phase A is quadratic in
 `N`: the item attention of one block has `H · C · N²` pairs, `10⁸` at `N = 1024` and
 `C = 16`. Phase B has `H · C · N` pairs, `10⁵` at the same size. Phase A depends on the
 training set only, so we prove it once per training set and commit its cache; each
@@ -264,8 +264,8 @@ the case where proving it once pays.
 
 TACO (Zabërgja et al., ICML 2026) makes the cache of a query much smaller than `N`. It
 is two networks of the TabPFN v2 architecture, a *compressor* `g` and a *predictor* `f`,
-with a small MLP between them, trained jointly (`docs/taco.md`, Section 1;
-`qtab/taco.py:1-33`). It works as follows:
+with a small MLP between them, trained jointly (`qtab/taco.py:1-33`). It works as
+follows:
 
 1. the `N` training rows are cut into *shards* of at most `N_max` rows, in order; a
    shard of `n` rows keeps `K = max(1, ⌈n · r / 100⌉)` rows, `r` being the compression
@@ -286,7 +286,7 @@ with a small MLP between them, trained jointly (`docs/taco.md`, Section 1;
 
 At `N = 8192` and `r = 1%`, one shard keeps `K_tot = 82` rows, so that a query attends
 to 82 keys rather than 8192. Everything TACO adds sits in the one-time phase; the query
-has the shape of a TabPFN v2 query on a smaller cache. zktfm proves one shard, i.e.
+has the shape of a TabPFN v2 query on a smaller cache. vtfm proves one shard, i.e.
 `N ≤ N_max` (Part 9, Section 9.5).
 
 In the next part, we say how the real numbers of this part become integers, and what a

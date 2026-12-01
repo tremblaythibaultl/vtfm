@@ -5,7 +5,7 @@
 # statement (against the statement of PREP when it is set), its memory interleaved over
 # the NUMA nodes of their socket (over every NUMA node of the node under
 # INTERLEAVE=all), unverified (verify-offline verifies every chunk after), with the
-# ZKTFM_PROFILE stages and a sample of the resident memory every 2 s, from which
+# VTFM_PROFILE stages and a sample of the resident memory every 2 s, from which
 # scale/chunk_stats.py gives each chunk's peak.
 #     chunk_task.sh <run> <proofs>
 set -uo pipefail
@@ -25,7 +25,7 @@ if [[ $i == *,* ]]; then label=$(printf 'task-%03d' "$SLURM_PROCID"); else label
 from=()
 if [ -n "${PREP:-}" ]; then from=(--prepared "$PREP"); fi
 t0=$(date +%s.%N)
-ZKTFM_PROFILE=1 ZKTFM_PROFILE_RSS=2000 RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK numactl --interleave="$nodes" \
+VTFM_PROFILE=1 VTFM_PROFILE_RSS=2000 RAYON_NUM_THREADS=$SLURM_CPUS_PER_TASK numactl --interleave="$nodes" \
   "$TIME_BIN" -v "$BIN" prove-offline --taco --run "$R" --cut "${CUT:-block}" --chunk "$i" "${from[@]}" --no-verify \
   --out "$PROOFS" --csv "$OUT/$label.csv" > "$OUT/$label.txt" 2> "$OUT/$label.err"
 status=$?

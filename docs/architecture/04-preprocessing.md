@@ -1,13 +1,12 @@
 # Part 4. The fixed-point preprocessing
 
 This part describes how the raw cells of a table become the model inputs of Part 3,
-Section 3.8, in fixed point, and what the proofs check about it (milestone M9). It
+Section 3.8, in fixed point, and what the proofs check about it. It
 assumes Part 1, Section 1.5, for the float preprocessing of TabPFN v2, and Part 2 for
 the tools (rounded divisions, inequalities, range checks, clamps). The training rows are
 preprocessed in the one-time phase, whose preprocessing proof Part 9 places among the
 other proofs; a test row is preprocessed inside its query (Part 10). The specification
-is `qtab/intprep.py`, the Rust is `src/tabpfn/prep.rs`, and the design note is
-`docs/m9.md`.
+is `qtab/intprep.py` and the Rust is `src/tabpfn/prep.rs`.
 
 ## 4.1 What is float and what is proven
 
@@ -16,21 +15,20 @@ The pipeline from a raw table to the statement has three layers:
 1. *Outside the statement.* The library first selects, orders and recodes the columns
    (steps L1 to L3: drop the columns constant on the training rows, move the
    categorical columns first, recode them as integers). The raw row of the statement is
-   the library's output after these steps (`model_x`, `qtab/intprep.py:1-8`,
-   `docs/m9.md`, Table 1). The encoding of a float cell on its integer grid
+   the library's output after these steps (`model_x`, `qtab/intprep.py:1-8`).
+   The encoding of a float cell on its integer grid
    (Section 4.2) is also outside: the data owner commits to the encoded rows, and the
    verifier of a query checks its encoded row against the public schema;
 2. *The fixed-point preprocessing, proven.* The imputation of missing cells, the
-   standardisation, the indicators, the target codes and the clamp of the inputs,
-   steps E1 to E6, T1 and Q of `docs/m9.md`, Table 1;
+   standardisation, the indicators, the target codes and the clamp of the inputs;
 3. *The integer model, proven.* Part 3.
 
 The preprocessing is in fixed point rather than float because its outputs are the
 inputs of the proven model: the verifier must know they are a function of the
 committed raw rows. A float preprocessing would have to be trusted, and its statistics,
 which every query reads, would then be an unproven input of every query. This follows
-the memory note of the project: float wherever the data allow it, i.e. outside the
-statement, and an inference that is fully integer and proven.
+the rule of the project: float wherever the data allow it, i.e. outside the statement,
+and an inference that is fully integer and proven.
 
 ## 4.2 The raw grid and the schema
 
@@ -74,7 +72,7 @@ value of a cell is `(x' − μ) / σ · √(2/u)` with `σ = √(Q / (N − 1))`
 deviation divided by `√κ`, in units of the raw grid, with `h = 5` more bits so that the
 divisor has 23 to 24 significant bits. The float clip at `±100` disappears: it comes
 before a scale of at least 1, and the clamp of the model inputs at 64 (Section 4.4) is
-tighter (`docs/m9.md`, "No clip at ±100"). The four statistics `m`, `μ`, `D'` and `T` are
+tighter. The four statistics `m`, `μ`, `D'` and `T` are
 the tensor `(stat, group, slot)` committed as `com_S` (`src/tabpfn/prep.rs:125-130`,
 `src/tabpfn/prep.rs:582`); `Q` is not committed, since the proof recomputes it.
 
@@ -155,12 +153,12 @@ inequalities, `4^5 Q − D'² · 3 = 82,236,453 ≥ 0` and
 Its digest binds `N`, `G` and the schema (`com_r_digest`, `src/tabpfn/prep.rs:625`). The
 prover fits the statistics and commits them as `com_S`, and commits the model inputs as
 `com_X`. The proof shows that `com_X` and `com_S` are functions of `com_R`, entry by
-entry. Its transcript is `zktfm-prep` then the digest of the three digests
+entry. Its transcript is `vtfm-prep` then the digest of the three digests
 (`src/tabpfn/prep.rs:1524-1538`). On acceptance its verifier returns `com_X` with its
 digest, which the verifier of phase A trusts, and `com_S` with its digest and the
 schema, which the verifier of queries trusts.
 
-*Relations* (`prep_graph`, `src/tabpfn/prep.rs:1027-1283`; `docs/m9.md`, "The graphs").
+*Relations* (`prep_graph`, `src/tabpfn/prep.rs:1027-1283`).
 The graph has 102 to 103 nodes. With `φ` the finite flag of a cell and
 `x' = φ r + (1 − φ) m`:
 
@@ -206,20 +204,18 @@ needs no table of its own.
 None of the model inputs is new advice: the values are those of `com_X`, and the proof
 commits only the flags, the remainders, the excesses, the inverses and the one-hots.
 The widths hold
-for `2 ≤ N ≤ 8192` (`MAX_ROWS`), which the graph enforces. Constant assertions check
+for `2 ≤ N ≤ 8192` (`MAX_ROWS`, `src/tabpfn/prep.rs:66-68`), which the graph enforces.
+Constant assertions check
 that no relation wraps: `N · 2^(2·26 − 2) ≤ 2^63` for the sum of squares, and
 `2^(2·25) (N − 1) · 2 < 2^63` up to 4096 rows and `2^(2·24) (N − 1) · 2 < 2^63` up to
 8192 for the two sides of the inequalities (`src/tabpfn/prep.rs:117-123`). This is why the
 grid is one bit coarser above 4096 rows: the deviations of `N` rows grow as
 `2^19 √N`, and halving the grid keeps them, their squares and the divisor within the
-same checks (`docs/m9.md`, "The fixed-point preprocessing"). `docs/m9.md` still says in
-two places that the graph refuses `N` past 4096; that was the bound before TACO needed
-8192 rows, and the code takes 8192 (`src/tabpfn/prep.rs:66-68`). It also says that the
-training rows never clip and are range-checked, which item 6 replaces.
+same checks.
 
 The proof costs about 0.6 s, 0.6 MB and 0.7 GB at `N = 1024` on the laptop, a hundredth
 of a block chunk; four fifths of its prover is the commitment of the multiplicities of
-its range tables (`docs/m9.md`, Table 5). The clamp of the training cells adds two
+its range tables. The clamp of the training cells adds two
 committed values per cell, 3.6% of the committed entries at `N = 1024` and 30 features,
 and 0.9% of proof (`docs/clamps.md`, Table 8).
 
@@ -231,8 +227,7 @@ the statistics under `com_S` (Part 10, Section 10.1). The verifier checks the ra
 itself: every code in `{0, −2, 2, 4}`, a value zero where its cell is not finite and at
 the padding slot, and at most 40 signed bits (`RawRows::check`,
 `src/tabpfn/prep.rs:261-293`). The graph then derives the model inputs from the raw row
-and `com_S` (`query_inputs`, `src/tabpfn/prep.rs:819-916`), adding 40 to 50 nodes
-(`docs/m9.md`, "The graphs"):
+and `com_S` (`query_inputs`, `src/tabpfn/prep.rs:819-916`), adding 40 to 50 nodes:
 
 | Step | Relation |
 |---|---|
@@ -246,8 +241,8 @@ The clamp works as follows. The excesses are nonnegative, so that `q ≥ x` when
 range when `over ≠ 0` and to the bottom when `under ≠ 0`. As such, at most one excess is
 nonzero, and `x = clamp_19(q)`. A query cell needs a clamp rather than a range check,
 since a test cell may lie beyond 64 standard deviations of the training rows: 5 test
-cells of the 216 runs do, all at `N = 128`, while no training cell of these runs does
-(`docs/m9.md`, Table 2). A training cell takes the same clamp from larger training sets
+cells of the 216 runs do, all at `N = 128`, while no training cell of these runs does.
+A training cell takes the same clamp from larger training sets
 on, with excesses of 20 bits (Section 4.6, item 6). This is a second construction of a
 proven clamp, besides the one of Part 2, Section 2.5, suited to the 36-bit excesses
 which a 40-bit raw value can reach. The raw
@@ -259,9 +254,9 @@ from its model inputs, byte for byte.
 
 Against the float preprocessing rounded to the 12-bit grid, 0.12 to 0.14% of the value
 cells of the 216 runs are off by one unit and none by more; the indicators and the
-targets agree everywhere (`docs/m9.md`, Table 2). The integer model on the fixed-point
+targets agree everywhere. The integer model on the fixed-point
 inputs agrees with float on 99.964% of the 109,836 test predictions, against 99.959%
-from the float preprocessing (`docs/m9.md`, Table 3, and Part 3, Section 3.11).
+from the float preprocessing (Part 3, Section 3.11).
 
-In the next part, we state what the proofs of zktfm show, now that the model and its
+In the next part, we state what the proofs of vtfm show, now that the model and its
 inputs are defined.

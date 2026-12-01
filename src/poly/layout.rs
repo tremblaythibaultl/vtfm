@@ -1,5 +1,5 @@
 //! Named axes with a real size and a padded size, the masks of the padding and the
-//! relabelings which move no data (plan, Sections 3.4 and 6, item 1).
+//! relabelings which move no data.
 //!
 //! An axis of real size `size` is padded to `2^log` positions, and the real positions
 //! are `[0, size)`. Its mask is the multilinear extension of the indicator of
@@ -311,13 +311,6 @@ impl Layout {
     /// Whether two layouts of the same variables have the same real positions.
     pub fn same_real_positions(&self, other: &Layout) -> bool {
         self.num_variables() == other.num_variables() && self.canonical() == other.canonical()
-    }
-
-    pub fn rename_axis(&self, name: &str, new_name: &str) -> Result<Self> {
-        let i = self.index_of(name)?;
-        let mut axes = self.axes.clone();
-        axes[i].name = new_name.to_string();
-        Self::from_axes(axes)
     }
 
     /// The layout without the named axes, as a restriction leaves it.

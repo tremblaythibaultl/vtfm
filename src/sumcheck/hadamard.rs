@@ -1,4 +1,4 @@
-//! The element-wise product of two tensors (plan, Section 3.2): `C(x) = A(x) · B(x_S)`,
+//! The element-wise product of two tensors: `C(x) = A(x) · B(x_S)`,
 //! where `B` lives on a subset `S` of the axes of `A` and is repeated over the
 //! others, e.g. a public mask over the key axis of the attention pairs or the
 //! per-token reciprocal square root of a LayerNorm against its lanes. The product of

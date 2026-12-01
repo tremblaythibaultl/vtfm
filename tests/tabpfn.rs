@@ -1,4 +1,4 @@
-//! The online phase of milestone M5 (`docs/tabpfn.md`): the proof of a query, one
+//! The online phase (`docs/architecture/10-queries.md`): the proof of a query, one
 //! test row of an exported v2 run, against the committed parameters and the
 //! committed cache of its training set. The small case is proven in `cargo test`;
 //! the six evaluation runs, the mutation of every class of advice and the binding of
@@ -9,16 +9,16 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
-use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete, evaluate};
-use zktfm::logup::Grouping;
-use zktfm::model::export::export_dir_v2;
-use zktfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
-use zktfm::pcs::{TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, Evals, F, unembed};
-use zktfm::sumcheck::{Transcript, new_transcript};
-use zktfm::tabpfn::bounds::{FIELD_BITS, bounds};
-use zktfm::tabpfn::setup::{CLIP_BITS, VARIANCE_BITS};
-use zktfm::tabpfn::{
+use vtfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete, evaluate};
+use vtfm::logup::Grouping;
+use vtfm::model::export::export_dir_v2;
+use vtfm::model::{Cache, IntTensor, NullSink, Ops, Params, Run, phase_b};
+use vtfm::pcs::{TrivialPcs, WhirPcs};
+use vtfm::poly::{EF, Evals, F, unembed};
+use vtfm::sumcheck::{Transcript, new_transcript};
+use vtfm::tabpfn::bounds::{FIELD_BITS, bounds};
+use vtfm::tabpfn::setup::{CLIP_BITS, VARIANCE_BITS};
+use vtfm::tabpfn::{
     self, Commitments, Query, QueryDims, QueryGraph, Settings, TabpfnError, Trusted, cache_tensor,
     com_w_digest, commit_cache, commit_params, row_witness,
 };
@@ -75,9 +75,9 @@ fn run_query(
     witness: &Witness,
 ) -> Result<(), TabpfnError> {
     let pcs = TrivialPcs;
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (proof, _) = tabpfn::prove_witness(&pcs, &s.com_w, &s.com_kv, graph, witness, &mut tp)?;
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     let trusted = Trusted::of(&s.com_w, &s.com_kv)?;
     tabpfn::verify(&pcs, params, &trusted, query, settings, &proof, &mut tv)?;
     assert_eq!(
@@ -91,7 +91,7 @@ fn run_query(
 /// statement's logits against the export.
 fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Settings) {
     let pcs = TrivialPcs;
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (query, proof, report) = tabpfn::prove(
         &pcs, params, &s.com_w, &s.com_kv, run, row, settings, &mut tp,
     )
@@ -101,7 +101,7 @@ fn prove_row(params: &Params, run: &Run, s: &Setup, row: usize, settings: &Setti
         query.logits.data[..],
         run.logits.data[row * n_out..(row + 1) * n_out]
     );
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
     tabpfn::verify(&pcs, params, &trusted, &query, settings, &proof, &mut tv)
         .unwrap_or_else(|e| panic!("{} row {row}: {e}", run.name));
@@ -459,7 +459,7 @@ fn clipping_row_query() {
 /// The query of the small case without its proof: the row's advice satisfies every
 /// relation of the graph, checked directly, its logits are the export's, and a
 /// changed exponential breaks its lookup. The proofs of the relations are those of the
-/// toy of M4 in the same suite.
+/// toy in the same suite.
 #[test]
 fn small_case_query_relations() {
     let Some((params, run)) = load(SMALL) else {
@@ -543,7 +543,7 @@ fn small_case_query() {
     // The digest of com_W follows from its commitments and the parameter file's
     // metadata, and moves with a calibrated clamp or a shift, which the graph reads.
     let commitments = s.com_w.commitments();
-    let scheme = zktfm::pcs::Pcs::<F, EF>::describe(&TrivialPcs);
+    let scheme = vtfm::pcs::Pcs::<F, EF>::describe(&TrivialPcs);
     let digest = |p: &Params| com_w_digest(&scheme, p, &commitments).unwrap();
     assert_eq!(digest(&params), s.com_w.digest());
     let mut other = params.clone();
@@ -580,11 +580,11 @@ fn settings_verify() {
     let s = setup(&params, &run);
     for settings in [
         Settings {
-            policy: zktfm::gkr::CommitPolicy::reduced_quotients(),
+            policy: vtfm::gkr::CommitPolicy::reduced_quotients(),
             ..Settings::default()
         },
         Settings {
-            policy: zktfm::gkr::CommitPolicy::default().with_cut("stream"),
+            policy: vtfm::gkr::CommitPolicy::default().with_cut("stream"),
             ..Settings::default()
         },
         Settings {
@@ -596,7 +596,7 @@ fn settings_verify() {
             ..Settings::default()
         },
         Settings {
-            policy: zktfm::gkr::CommitPolicy::default().with_wide_exp(26, 64),
+            policy: vtfm::gkr::CommitPolicy::default().with_wide_exp(26, 64),
             ..Settings::default()
         },
     ] {
@@ -698,7 +698,7 @@ fn mutations_are_rejected() {
         ("block11.norm3", "zero-check block11.norm3:rescale"),
         ("head.gelu", "lookup gelu"),
         ("head.out", "zero-check head.out:rescale"),
-        // The classes of the review of M5. A key moves the scores of every query:
+        // Further classes. A key moves the scores of every query:
         // the index of a pair leaves the table, and the part of a pair beyond the
         // table leaves the range check of its two limbs.
         ("block0.feature.k", "lookup exp | lookup range"),
@@ -798,7 +798,7 @@ fn wide_exponential_mutations_are_rejected() {
     };
     let s = setup(&params, &run);
     let settings = Settings {
-        policy: zktfm::gkr::CommitPolicy::default().with_wide_exp(26, 64),
+        policy: vtfm::gkr::CommitPolicy::default().with_wide_exp(26, 64),
         ..Settings::default()
     };
     let query = Query::of_run(&params, &run, 0).unwrap();
@@ -1010,14 +1010,14 @@ fn statement_binding() {
     let s = setup(&params, &run);
     let settings = Settings::default();
     let row = 0;
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (query, proof, _) = tabpfn::prove(
         &pcs, &params, &s.com_w, &s.com_kv, &run, row, &settings, &mut tp,
     )
     .unwrap();
     let trusted = Trusted::of(&s.com_w, &s.com_kv).unwrap();
     let verdict = |q: &Query, t: &Trusted<_>, p: &Params| {
-        let mut tv = new_transcript(b"zktfm-query");
+        let mut tv = new_transcript(b"vtfm-query");
         tabpfn::verify(&pcs, p, t, q, &settings, &proof, &mut tv)
     };
     verdict(&query, &trusted, &params).unwrap();
@@ -1061,7 +1061,7 @@ fn statement_binding() {
     let n_out = params.arch.n_out;
     let logits = model_logits(&changed, &run, row);
     forged_run.logits.data[row * n_out..(row + 1) * n_out].copy_from_slice(&logits.data);
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (forged_query, forged, _) = tabpfn::prove(
         &pcs,
         &changed,
@@ -1074,7 +1074,7 @@ fn statement_binding() {
     )
     .unwrap();
     let verdict = |t: &Trusted<_>| {
-        let mut tv = new_transcript(b"zktfm-query");
+        let mut tv = new_transcript(b"vtfm-query");
         tabpfn::verify(
             &pcs,
             &changed,
@@ -1121,14 +1121,14 @@ fn queries_under_whir() {
                 &run,
                 row,
                 &settings,
-                &mut new_transcript(b"zktfm-query"),
+                &mut new_transcript(b"vtfm-query"),
             )
             .unwrap()
         };
         let (query, proof, _) = prove_at(0);
         let n_out = params.arch.n_out;
         assert_eq!(query.logits.data[..], run.logits.data[..n_out]);
-        let verdict = |p: &zktfm::gkr::ProofOf<WhirPcs>, t: &Trusted<_>| {
+        let verdict = |p: &vtfm::gkr::ProofOf<WhirPcs>, t: &Trusted<_>| {
             tabpfn::verify(
                 &pcs,
                 &params,
@@ -1136,7 +1136,7 @@ fn queries_under_whir() {
                 &query,
                 &settings,
                 p,
-                &mut new_transcript(b"zktfm-query"),
+                &mut new_transcript(b"vtfm-query"),
             )
         };
         verdict(&proof, &trusted).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1221,7 +1221,7 @@ fn padded_lane_under_whir() {
         &com_kv,
         &graph,
         &bad,
-        &mut new_transcript(b"zktfm-query"),
+        &mut new_transcript(b"vtfm-query"),
     )
     .unwrap();
     let trusted = Trusted::of(&com_w, &com_kv).unwrap();
@@ -1232,7 +1232,7 @@ fn padded_lane_under_whir() {
         &query,
         &settings,
         &proof,
-        &mut new_transcript(b"zktfm-query"),
+        &mut new_transcript(b"vtfm-query"),
     );
     assert!(
         matches!(&result, Err(TabpfnError::Gkr(GkrError::Pcs(e))) if e.to_string().contains("not the committed")),
@@ -1240,7 +1240,7 @@ fn padded_lane_under_whir() {
     );
 }
 
-/// Two rows of the small case in one proof under WHIR (M8): accepted with the logits
+/// Two rows of the small case in one proof under WHIR: accepted with the logits
 /// of the export, `com_W` and `com_KV` opened once for both; refused with the rows
 /// in the other order, with the logits of one changed, and as the proof of one row.
 #[test]
@@ -1263,7 +1263,7 @@ fn batched_queries() {
         &run,
         &[0, 1],
         &settings,
-        &mut new_transcript(b"zktfm-query"),
+        &mut new_transcript(b"vtfm-query"),
     )
     .unwrap();
     // One opening of com_W, com_KV and the advice of both rows.
@@ -1277,7 +1277,7 @@ fn batched_queries() {
             qs,
             &settings,
             &proof,
-            &mut new_transcript(b"zktfm-query"),
+            &mut new_transcript(b"vtfm-query"),
         )
     };
     verdict(&queries).unwrap();
@@ -1288,7 +1288,7 @@ fn batched_queries() {
     assert!(verdict(&queries[..1]).is_err());
 }
 
-/// The union bound of whole proofs (M8, `docs/m8.md`): for a query alone and in
+/// The union bound of whole proofs: for a query alone and in
 /// batches, each block chunk and the whole one-time phase at N = 1024, the error of
 /// every WHIR proof, one per size of tree over the commitments a proof opens, as
 /// `p3-whir` composes it, with the combination of the stacks of a proof of several,
@@ -1300,11 +1300,11 @@ fn batched_queries() {
 #[ignore]
 fn security_budget() {
     use std::collections::BTreeMap;
-    use zktfm::gkr::Kind;
-    use zktfm::pcs::{Member, WhirParams};
-    use zktfm::tabpfn::chunk::{self, Cut};
-    use zktfm::tabpfn::setup::com_w_groups;
-    use zktfm::tabpfn::{QueryDims, cache_layout, com_w_layouts, offline};
+    use vtfm::gkr::Kind;
+    use vtfm::pcs::{Member, WhirParams};
+    use vtfm::tabpfn::chunk::{self, Cut};
+    use vtfm::tabpfn::setup::com_w_groups;
+    use vtfm::tabpfn::{QueryDims, cache_layout, com_w_layouts, offline};
 
     let Some((params, _)) = load(SMALL) else {
         return;
@@ -1378,8 +1378,8 @@ fn security_budget() {
             pows[1].iter().sum::<usize>(),
         );
     };
-    let member = |l: &zktfm::poly::Layout| Member::new(l.clone(), true);
-    let groups_of = |m: &BTreeMap<String, zktfm::poly::Layout>| -> Vec<Member> {
+    let member = |l: &vtfm::poly::Layout| Member::new(l.clone(), true);
+    let groups_of = |m: &BTreeMap<String, vtfm::poly::Layout>| -> Vec<Member> {
         m.values().map(member).collect()
     };
     let com_w = com_w_groups(&com_w_layouts(&params).unwrap());
@@ -1399,7 +1399,7 @@ fn security_budget() {
             let mut pows_all = [Vec::new(), Vec::new()];
             for c in chunk::plan(&params, dims, cut) {
                 let graph = offline::chunk_graph(&params, dims, cut, c, &settings).unwrap();
-                let reads = |m: &BTreeMap<String, zktfm::poly::Layout>| {
+                let reads = |m: &BTreeMap<String, vtfm::poly::Layout>| {
                     m.keys().any(|n| graph.id(n).is_some())
                 };
                 let mut groups: Vec<Vec<Member>> = com_w[1..]

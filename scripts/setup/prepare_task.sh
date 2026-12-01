@@ -19,7 +19,7 @@ nodes=$(for n in /sys/devices/system/node/node[0-9]*; do
   c=$(cut -d, -f1 "$n/cpulist" | cut -d- -f1)
   [ "$(cat /sys/devices/system/cpu/cpu$c/topology/physical_package_id)" = "$pkg" ] && echo "${n##*node}"
 done | sort -n | paste -sd,)
-ZKTFM_PROFILE=1 RAYON_NUM_THREADS=32 numactl --physcpubind="$cpus" --interleave="$nodes" "$TIME_BIN" -v \
+VTFM_PROFILE=1 RAYON_NUM_THREADS=32 numactl --physcpubind="$cpus" --interleave="$nodes" "$TIME_BIN" -v \
   "$BIN" prove-offline --run "$R" --cut "$CUT" --prepare "$PREP" "$@" > "$OUT/$label.txt" 2> "$OUT/$label.err"
 status=$?
 echo "$label: exit $status, wall $(awk '/Elapsed/ { print $NF }' "$OUT/$label.err"), peak $(awk '/Maximum resident/ { printf "%.1f", $6 / 1048576 }' "$OUT/$label.err") GB, $(sed -n 's/.*\(statement digest .*\)/\1/p' "$OUT/$label.txt")"

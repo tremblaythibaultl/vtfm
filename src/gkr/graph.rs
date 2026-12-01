@@ -1,6 +1,6 @@
-//! The tensor-operation graph (plan, Sections 3.2, 3.6 and 3.9): nodes are tensors
-//! with a layout, edges are the operations which define the derived ones, and
-//! constraints are the relations which the advice must satisfy. A node is
+//! The tensor-operation graph: nodes are tensors with a layout, edges are the
+//! operations which define the derived ones, and constraints are the relations
+//! which the advice must satisfy. A node is
 //!
 //! - committed outside the proof: an input (`com_X`) or a parameter (`com_W`);
 //! - committed in the proof: advice, the limbs of a range check, the multiplicities
@@ -171,7 +171,7 @@ pub struct Site {
     pub range: bool,
 }
 
-/// Per tensor class, committed or reduced through (plan, Section 3.9). The rescale
+/// Per tensor class, committed or reduced through. The rescale
 /// quotients are advice under a zero-check when committed and the linear expression
 /// `(acc − r) / 2^s` otherwise; a derived node of a class in `cut` is committed.
 #[derive(Clone, Debug, PartialEq, Eq)]

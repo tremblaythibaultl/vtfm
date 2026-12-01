@@ -157,10 +157,10 @@ mod tests {
             v.push(a);
             v
         };
-        assert_eq!(run(b"zktfm", 1), run(b"zktfm", 1));
-        assert_ne!(run(b"zktfm", 1), run(b"zktfm", 2));
-        assert_ne!(run(b"zktfm", 1), run(b"other", 1));
-        let s = run(b"zktfm", 1);
+        assert_eq!(run(b"vtfm", 1), run(b"vtfm", 1));
+        assert_ne!(run(b"vtfm", 1), run(b"vtfm", 2));
+        assert_ne!(run(b"vtfm", 1), run(b"other", 1));
+        let s = run(b"vtfm", 1);
         assert_ne!(s[0], s[1]);
         // A challenge is a genuine extension element.
         assert!(

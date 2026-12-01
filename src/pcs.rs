@@ -1,20 +1,21 @@
-//! Multilinear polynomial commitments (plan, Sections 3.5 and 6, item 4): one trait
-//! for the commitments to the parameters, the inputs and the advice of a proof, and
-//! its implementations: the trivial commitment of `trivial`, a Merkle root over the
-//! values opened by sending the values, and WHIR (`whir`).
+//! Multilinear polynomial commitments: one trait for the commitments to the
+//! parameters, the inputs and the advice of a proof, and its implementations: the
+//! trivial commitment of `trivial`, a Merkle root over the values opened by sending
+//! the values, and WHIR (`whir`).
 //!
 //! A commitment is to a group of tensors, its members, each a multilinear polynomial
 //! over its padded layout, so that WHIR pays its fixed cost once per group rather
 //! than once per tensor: the parameters under `com_W` are one group, the advice of a
 //! proof is another. An opening answers every claim on the members of one group at
 //! once, and `open_batch` the claims on every group a proof opens, which WHIR answers
-//! by one proof (`docs/whir.md`, "Commitments opened together"). The relations of the graph prover read the padded positions, e.g. a sum
-//! over the lanes of a LayerNorm or the contraction of a product, while the lookups
-//! read the real positions only, so that a value there would be free advice. As such,
-//! a committed tensor which no edge defines must be zero off its real positions; the
-//! graph says which tensors, never the proof, and the member says so at commit time.
-//! The trivial commitment checks the zeros when it opens; WHIR commits the real
-//! positions only, so that the padded ones are zero by construction.
+//! by one proof (`docs/architecture/08-commitments.md`). The relations of the graph
+//! prover read the padded positions, e.g. a sum over the lanes of a LayerNorm or the
+//! contraction of a product, while the lookups read the real positions only, so that
+//! a value there would be free advice. As such, a committed tensor which no edge
+//! defines must be zero off its real positions; the graph says which tensors, never
+//! the proof, and the member says so at commit time. The trivial commitment checks
+//! the zeros when it opens; WHIR commits the real positions only, so that the padded
+//! ones are zero by construction.
 //!
 //! The transcript discipline is that of `p3-commit`: the prover binds a commitment
 //! with `observe` once it has it and the verifier binds the one it is given with the

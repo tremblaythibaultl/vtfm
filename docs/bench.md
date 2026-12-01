@@ -3,10 +3,10 @@
 This note measures the headline benchmarks of the project. TACO is measured at commit
 `8cbfde9` on `main`, on the model with the column embeddings drawn on CUDA, i.e. the
 exports of `exports/taco_cuda`. Its binary was built by job 27176567
-(`scripts/setup/build.sbatch`) from `git archive 8cbfde9` in `~/zktfm-cuda` on Rorqual,
+(`scripts/setup/build.sbatch`) from `git archive 8cbfde9` in `~/vtfm-cuda` on Rorqual,
 with no change to the sources and with `scripts/scale/online.sbatch` and
 `scripts/scale/verify.sbatch` of the working tree. TabPFN v2 is measured at `aca4a28`,
-with the binary of job 26963524 from `git archive aca4a28` in `~/zktfm-freeze`. Its
+with the binary of job 26963524 from `git archive aca4a28` in `~/vtfm-freeze`. Its
 numbers are those of the earlier version of this note, unchanged.
 
 *Why the TACO numbers changed.* TACO's checkpoint was trained with the column
@@ -23,7 +23,7 @@ under O3 (7 against 6) of the predictor's, and in one metadata key.
 The runs are on Rorqual CPU nodes (2 × AMD EPYC 9654, 192 cores, 768 GB) on
 PhishingWebsites, seed 0. TACO runs one shard (N ≤ `N_max`, r = 1%) under the default
 settings, the compressor cut by blocks and the statement prepared once per node
-(`--prepare`). TabPFN v2 runs under the defaults of each phase (`speed.md`, Section 7):
+(`--prepare`). TabPFN v2 runs under the defaults of each phase:
 `--limb-bits 22 --policy reduced+wide26` for the one-time phase and limbs of 18 bits
 for a query. Section 1 gives the headline numbers, Section 2 TACO's one-time phase cut
 by blocks, Section 3 the cut by columns, Section 4 TACO's queries, Section 5 TabPFN v2,
@@ -31,10 +31,10 @@ Section 6 the differences from the earlier numbers and Section 7 the verifiers: 
 they time, on several threads and on one, and what they take as given. Every one-time
 phase below is accepted by `verify-offline`, and every query is proven and verified, a
 query of TACO against the `com_KV` which `verify-offline` returned for its phase. The
-outputs of TACO are in `~/zktfm-cuda/runs/` on Rorqual, those of TabPFN v2 and of the
-superseded runs in `~/zktfm-freeze/runs/`.
+outputs of TACO are in `~/vtfm-cuda/runs/` on Rorqual, those of TabPFN v2 and of the
+superseded runs in `~/vtfm-freeze/runs/`.
 
-We measure a one-time phase as `scale.md` does. Its latency runs from the start of the
+We measure a one-time phase as follows. Its latency runs from the start of the
 first process, i.e. the preparation of the statement, to the last proof on the local
 disks of the nodes. Its node-minutes are the nodes times the latency. The staging of
 the exports (under 2 s) and the copy of the proofs to the shared file system (12 to
@@ -84,8 +84,8 @@ block chunks set the layout. We chose the layouts as follows:
    block chunk each, the twelfth process proving the test rows, the last block and the
    predictor in turn. A block chunk now peaks at 62 GiB, so that six take 371 GiB of a
    node. Two nodes are the fewest that fit 11 heavy chunks at one per process, and the
-   last process ends well before the blocks, in about 123 s against up to 227 s. The layout of
-   `scale.md`, 4 nodes of three block chunks, would double the node time;
+   last process ends well before the blocks, in about 123 s against up to 227 s. The earlier
+   layout, 4 nodes of three block chunks, would double the node time;
 4. N = 8192, six nodes: two block chunks per node, one per socket, the test rows and
    the predictor beside them on the sixth, as job 26929301. A block chunk peaks at
    about 200 GiB, so that three on a node would pass 600 GiB, and 11 heavy chunks at
@@ -139,7 +139,7 @@ model changed.
 
 ## 3. TACO's one-time phase, cut by columns
 
-The cut by columns at N = 4096 ran as job 26946851 did (`scale.md`, Section 7): 201
+The cut by columns at N = 4096 ran as job 26946851 did: 201
 chunks over 24 processes of 32 threads on 4 nodes, spread by `scripts/scale/balance.sh`
 under its default weights, against the statement prepared on each node.
 
@@ -152,7 +152,7 @@ that of a process, which proves 1 to 9 chunks in turn.**
 | columns | 4 | 227.0 s | 15.1 | 26.1 GiB | 256.7 MB / 1.11 GB | 2,651 s | 1.84 s to read, 1.23 s |
 
 We observe that the proofs of the cut by columns are 2.07 times those of the cut by
-blocks, which fills the ratio `scale.md`, Section 7 estimated at about 2.1. The cut by
+blocks, which fills the ratio estimated earlier at about 2.1. The cut by
 columns uses 42% of the memory per process and 21% more prover, and returns the same
 `com_KV`. Its latency is 13% below the cut by blocks, for 1.7 times its node time,
 since the cut by blocks packs two nodes. The parts of a block before and after its
@@ -199,8 +199,8 @@ from the model inputs; "raw" is from the raw row. The process of one row takes 1
 We observe that a query costs the same at every N, within 4%, its context growing
 from 11 to 82 rows. The raw row adds 1.4 to 1.7% of proof and no prover we could
 measure. A batch of 8 at N = 4096 costs 0.95 s and 0.91 MB per query, and at N = 8192
-1.02 s and 0.92 MB. At 32 threads every run is 2 to 9% slower, as in `scale.md`. On one
-thread the prover of a query takes 5.1 to 5.5 s and that of a batch of 8 takes 23.5 to
+1.02 s and 0.92 MB. At 32 threads every run is 2 to 9% slower, as in the earlier
+measurement. On one thread the prover of a query takes 5.1 to 5.5 s and that of a batch of 8 takes 23.5 to
 26.9 s, i.e. 3.2 to 3.4 times the 16 threads. Table 9 gives the verifier of these
 queries to the millisecond.
 
@@ -210,7 +210,7 @@ The numbers of this section are those of `aca4a28`, measured on 2026-11-16. The
 correction of the column embeddings concerns TACO's checkpoint alone, so that we did
 not run TabPFN v2 again.
 
-The one-time phase of TabPFN v2 at N = 2048 ran as in `speed.md`, Table 18: 12
+The one-time phase of TabPFN v2 at N = 2048 ran as in the earlier measurement: 12
 processes of 32 threads, one block chunk each, two per node on 6 nodes, against the
 statement prepared on each node (`scripts/setup/phase.sbatch`, `MODES=prepared`). Its
 queries ran in job 26963622, row 0 at 16 threads bound to cores 0-15 with
@@ -231,8 +231,8 @@ whole campaign stayed within budget, so that the query at N = 512 was not droppe
 | `com_KV` | `c7a5527738056e20acb8755472abbcb6854243ac1fc1b5d38cda9eb7c8b62cfc` |
 
 We observe that a block chunk of TabPFN v2 at N = 2048 takes 57 s and 20 GiB, so that
-its one-time phase is bound by its longest chunk on six nodes, as in `speed.md`. Its
-verifier takes 2.9 s against 1.0 s for TACO at N = 4096, for proofs of 51.7 MB.
+its one-time phase is bound by its longest chunk on six nodes, as in the earlier
+measurement. Its verifier takes 2.9 s against 1.0 s for TACO at N = 4096, for proofs of 51.7 MB.
 
 **Table 6: a query of TabPFN v2, row 0 at 16 threads, median and range of three runs
 (job 26963622).**
@@ -250,7 +250,7 @@ its verifier not at all. At N = 2048 it is 1.9 times TACO's query at N = 8192.
 ## 6. Against the earlier numbers
 
 In this section we first compare TACO with the superseded numbers of this note, then
-every number with the notes before it.
+every number with the earlier measurements.
 
 **Table 7: TACO on the model with the CUDA draws (`exports/taco_cuda`, `8cbfde9`)
 against the superseded numbers (`exports/taco`, `aca4a28`), new then old.
@@ -273,8 +273,8 @@ few sites, and not on the values of the embeddings. The one number which moves i
 in the phase's job and 3.0 s in job 27210975, against 2.6 s before, for the same
 0.90 GB of JSON. We did not find its cause, and it is not of the model.
 
-The numbers of `scale.md`, `memory.md` and `speed.md` were measured on several
-commits, and their TACO numbers on the exports of `exports/taco`. Where a number here
+The earlier measurements were made on several
+commits, and those of TACO on the exports of `exports/taco`. Where a number here
 differs from theirs by more than the spread of a run, we give the likely reason below.
 For TabPFN v2 the proofs of every chunk we could match are the same bytes as before,
 so that the differences in time and memory are those of the code and of the layout,
@@ -283,19 +283,19 @@ is the bytes of an earlier one; by Table 7 the model accounts for a few percent 
 most.
 
 *TACO, N = 4096, cut by blocks.* The proofs are of 124.0 MB against 138 MB in
-`scale.md`, Tables 3 and 4, and a block chunk's of 9.8 to 10.0 MB against 10.7 MB.
+the earlier measurement, and a block chunk's of 9.8 to 10.0 MB against 10.7 MB.
 This is the change of `7104003`, the commitments of a chunk opened together, which
-`scale.md`, Section 7 expected to shrink the cut by blocks too. A block chunk peaks at
-59 to 62 GiB against 72 GiB in Table 4, the fraction trees made above their leaves of
-`aca4a28` (`memory.md`, Section 5, 63 GB). The latency of 262 s against 289 s and the
+was expected to shrink the cut by blocks too. A block chunk peaks at
+59 to 62 GiB against 72 GiB in the earlier measurement, the fraction trees made above
+their leaves of `aca4a28` (63 GB when first measured). The latency of 262 s against 289 s and the
 node time of 8.7 against 19.3 node-minutes are of the layout: two nodes of six block
 chunks rather than four of three. Under it a block chunk takes 177 to 198 s, against
-158 to 161 s for two alone on a node (`memory.md`, Table 8), i.e. 10 to 25% more with
+158 to 161 s for two alone on a node, i.e. 10 to 25% more with
 three chunks per socket, plausibly from the memory bandwidth they share. The spread is
-narrower than the 166 to 228 s of Table 4, since no process now spans the two sockets.
+narrower than the earlier 166 to 228 s, since no process now spans the two sockets.
 
 *TACO, N = 8192.* A block chunk peaks at 197 to 201 GiB against 245 to 249 GiB in
-`scale.md`, Table 4, 19% less, and below the estimate of 220 to 250 GiB which the
+the earlier measurement, 19% less, and below the estimate of 220 to 250 GiB which the
 fraction trees gave. The proofs are of 329.4 MB against 343 MB, the commitments of a
 chunk opened together again. The latency, 708 s against 724 s, and the prover of a
 block chunk, 513 to 564 s against 524 to 582 s, are within the spread of a run.
@@ -305,33 +305,33 @@ The latency is 227 s against 186 s, of the default weights of `balance.sh` (Sect
 the prover of a column, 10.1 to 12.2 s against 11.6 to 13.6 s, and the summed prover,
 2,651 s against 2,842 s, did not grow.
 
-*TACO's queries.* A query is within the spread of `scale.md`, Table 2: 1.56 s against
+*TACO's queries.* A query is within the spread of the earlier measurement: 1.56 s against
 1.48 s at N = 4096 and 1.61 s against 1.58 s at N = 8192. Its proof is smaller, 1.53 MB
 against 1.83 MB at N = 4096, from the commitments of a proof opened together. A batch
 of 8 is 8 to 9% slower, 7.64 s against 7.02 s at N = 4096 and 8.12 s against 7.49 s at
-N = 8192 (`scale.md`, Section 4), outside the spread, for 36% less memory, 5.0 GiB
+N = 8192, outside the spread, for 36% less memory, 5.0 GiB
 against 7.8 GiB at N = 8192, and proofs of 7.39 MB against 7.71 MB. The likely reason
 is the fraction trees made above their leaves. More precisely, on the superseded runs
 at `aca4a28` against job 26920740 at N = 8192, the evaluation took 0.43 s more per
 batch, the range trees 0.20 s and the lookups 0.09 s, while the openings took 0.14 s
 less. The leaves of a tree are now read through the columns of their sites, which costs
 time where a batch's trees are large and saves their memory. We did not bisect the two
-changes. At N = 1024, TACO's query takes 1.58 s against 2.88 s in `t3.md`, Table 5,
-whose code predated the rates and the passes of `speed.md`, Sections 5 to 8.
+changes. At N = 1024, TACO's query takes 1.58 s against 2.88 s in an earlier measurement,
+whose code predated the rates of WHIR's rounds and the prover's passes.
 
-*TabPFN v2's one-time phase at N = 2048.* The latency, 86 s, is that of `speed.md`,
-Table 18 (88 s). The rest moved. The proofs are of 51.7 MB against 328.5 MB in
-`speed.md`, Table 14, 6.4 times smaller, from the trees of stacks of WHIR and the
-commitments of a chunk opened together (`scale.md`, Sections 4 and 7). The verifier
+*TabPFN v2's one-time phase at N = 2048.* The latency, 86 s, is that of the earlier
+measurement (88 s). The rest moved. The proofs are of 51.7 MB against 328.5 MB in
+the earlier measurement, 6.4 times smaller, from the trees of stacks of WHIR and the
+commitments of a chunk opened together. The verifier
 takes 2.88 s against 5.92 s. A block chunk peaks at 19 to 24 GiB, against 105 GB with
-a prepared statement in `speed.md`, Table 17, from the stacks committed again at their
-opening, the narrow values and the fraction trees (`memory.md`). The prover of a block
-chunk, 55 to 60 s against 63.8 s for block 3 in Table 17, and the summed prover, 5.7 against 6.4
-core-hours, are lower, plausibly from the same memory work.
+a prepared statement in the earlier measurement, from the stacks committed again at their
+opening, the narrow values and the fraction trees. The prover of a block
+chunk, 55 to 60 s against 63.8 s for block 3 in the earlier measurement, and the summed
+prover, 5.7 against 6.4 core-hours, are lower, plausibly from the same memory work.
 
-*TabPFN v2's queries.* At N = 1024 the prover, 2.45 s, is that of `speed.md`, Table 15
+*TabPFN v2's queries.* At N = 1024 the prover, 2.45 s, is that of the earlier measurement
 (2.47 and 2.52 s); at N = 2048 it is 3.03 s against 3.13 and 3.14 s, 3% faster. The
-proof at N = 1024 is of 1.62 MB, against 1.97 MB in `final.md`, Table 1, from the
+proof at N = 1024 is of 1.62 MB, against 1.97 MB in the earlier measurement, from the
 WHIR changes above.
 
 ## 7. The verifiers
@@ -343,11 +343,11 @@ runs each. A thread count is `RAYON_NUM_THREADS`, with the process bound to as m
 cores of one socket (`numactl --physcpubind`); one thread is one core of that node.
 
 *The verifier of the one-time phase.* `verify-offline --taco` is one process which
-prints three times (`verify_offline_taco`, `src/main.rs:2016`):
+prints three times (`verify_offline_taco`, `src/main.rs:2015`):
 
 1. the checkpoint and `com_R`: it loads the export, remakes the model inputs from the
    raw rows, and commits the two parameter files (`com_Wg`, `com_Wf`) and the raw
-   training rows (`com_R`), i.e. what it trusts (`taco_one_time`, `src/main.rs:1725`);
+   training rows (`com_R`), i.e. what it trusts (`taco_one_time`, `src/main.rs:1724`);
 2. the reading: the 14 chunk files, of 0.16 to 0.90 GB of JSON, read from the local
    disk of the node and parsed in turn;
 3. the verifier: `taco_offline::verify`, i.e. the preprocessing proof, every digest of
@@ -385,7 +385,7 @@ against 1.18 s).
 
 *The verifier of a query.* `prove-online` proves and verifies in one process, and its
 "verifier" is the time of `taco::verify_queries` on the proof in memory
-(`src/main.rs:697-756`). It includes the check that `com_W` is `com_Wf` of the
+(`src/main.rs:696-755`). It includes the check that `com_W` is `com_Wf` of the
 checkpoint, the digests, the graph built from the parameter file and the sizes, and
 the verifier of the graph with its one WHIR opening; for a raw row, also the two
 commitments of the statistics by which it derives `com_Sq` from `com_S_0`. It leaves
@@ -426,10 +426,10 @@ The statement they verify has the following limits, which the notes cited give i
 full:
 
 1. The verifier of queries does not verify the one-time phase again. It trusts the
-   digest of `com_KV` given by `--trust-com-kv` (`src/main.rs:647-655`), here the one
+   digest of `com_KV` given by `--trust-com-kv` (`src/main.rs:646-654`), here the one
    which `verify-offline` printed for the phase, and likewise `com_S_0` for a raw row
    (`--trust-com-s`; without it, the statistics of the export are trusted as committed,
-   `src/main.rs:704-712`);
+   `src/main.rs:703-711`);
 2. `verify-offline` remakes `com_Wg`, `com_Wf` and `com_R` from the export directory.
    A verifier without the raw training rows holds the digest of `com_R` from the data
    owner, and the statement binds the order of the rows as committed
@@ -438,16 +438,16 @@ full:
    of the test row on trust; the raw form proves it (`architecture/10-queries.md`,
    Section 10.1). The selection, the order and the recoding of the columns, and the
    encoding of a float cell on its grid, are outside the statement in both forms
-   (`architecture/04-preprocessing.md`, Section 4.1; `m9.md`, "What M9 leaves");
+   (`architecture/04-preprocessing.md`, Section 4.1);
 4. The proofs are of the integer model. The verifier trusts the quantized parameter
    file as the checkpoint (`architecture/03-integer-model.md`, Section 3.13), and the
    agreement of the integer model with the float one is measured, not proven;
 5. The statement stops at the logits. The output softmax is not proven, and the argmax
    is the verifier's (`architecture/10-queries.md`, Section 10.1);
-6. TACO is proven on one shard, N ≤ `N_max` ≤ 8192 (`taco.md`, Section 7). The scores,
+6. TACO is proven on one shard, N ≤ `N_max` ≤ 8192. The scores,
    the residuals, the embedding addition and the variances beyond 36 bits keep no
-   proven clamp, so that a run which clips there has no proof (`t3.md`, Section 6,
-   item 5; `architecture.md`, "What remains open"). Every run of this note has one;
+   proven clamp, so that a run which clips there has no proof (`architecture.md`,
+   "What remains open"). Every run of this note has one;
 7. The proofs are not zero-knowledge, and need no trusted setup. Their soundness
    figures are union bounds, 97.6 bits for a query or a block chunk and 94.0 bits for
    the phase cut by blocks, computed at N = 1024, and are interactive figures
@@ -457,8 +457,8 @@ full:
 ## Reproducing
 
     # From the laptop: the tree, then the two scripts of the working tree.
-    git archive 8cbfde9 | ssh rorqual 'mkdir -p ~/zktfm-cuda && tar -x -C ~/zktfm-cuda'
-    scp scripts/scale/online.sbatch scripts/scale/verify.sbatch rorqual:zktfm-cuda/scripts/scale/
+    git archive 8cbfde9 | ssh rorqual 'mkdir -p ~/vtfm-cuda && tar -x -C ~/vtfm-cuda'
+    scp scripts/scale/online.sbatch scripts/scale/verify.sbatch rorqual:vtfm-cuda/scripts/scale/
     # On the login node of Rorqual. The records on a GPU and the exports, in the tree of
     # ../quantization_experiments (scripts/scale/export.sbatch of this repository now
     # makes the same export from the same records):
@@ -472,12 +472,12 @@ full:
       E=$E:$(sbatch --parsable --dependency=afterok:$G --export=ALL,N=${p%:*},NMAX=${p#*:} \
         cluster/taco_scale_export_cuda.sbatch)
     done
-    # The binary, then the phases against exports/taco_cuda, in ~/zktfm-cuda:
-    cd ~/zktfm-cuda && module load StdEnv/2023 rust && cargo fetch
-    R=$HOME/zktfm-cuda
+    # The binary, then the phases against exports/taco_cuda, in ~/vtfm-cuda:
+    cd ~/vtfm-cuda && module load StdEnv/2023 rust && cargo fetch
+    R=$HOME/vtfm-cuda
     export TACO=$QE/exports/taco_cuda  # now the default of the scripts
     B=$(sbatch --parsable --export=ALL,REPO=$R --output=runs/%x-%j.out scripts/setup/build.sbatch)
-    BIN=$R/bin/zktfm-$B C="--dependency=afterok:$B$E --output=runs/%x-%j.out"
+    BIN=$R/bin/vtfm-$B C="--dependency=afterok:$B$E --output=runs/%x-%j.out"
     A1=$(MAP="0,1 2,3 4,5 6,7,13 8,9,11 10,12" sbatch --parsable $C --nodes=1 --ntasks-per-node=6 \
       --ntasks-per-socket=3 --cpus-per-task=32 --time=00:08:00 \
       --export=ALL,REPO=$R,RUN=PhishingWebsites_s0_N1024_r1_m4096,PREPARE=1,BIN=$BIN scripts/scale/phase.sbatch)
@@ -503,14 +503,14 @@ full:
         OUT=\$D/verify-N\$n bash scripts/scale/verify.sbatch; \
         OUT=\$D/taco-N\$n-t1 THREADS=1 bash scripts/scale/online.sbatch; done"
     python3 scripts/scale/chunk_stats.py runs/scale-phase-<job>
-    # TabPFN v2, as run on 2026-11-16 at aca4a28, in ~/zktfm-freeze with its own binary:
-    R=$HOME/zktfm-freeze BIN=$HOME/zktfm-freeze/bin/zktfm-26963524
+    # TabPFN v2, as run on 2026-11-16 at aca4a28, in ~/vtfm-freeze with its own binary:
+    R=$HOME/vtfm-freeze BIN=$HOME/vtfm-freeze/bin/vtfm-26963524
     sbatch --output=runs/%x-%j.out --nodes=6 --ntasks-per-node=2 --ntasks-per-socket=1 --cpus-per-task=32 --time=00:06:00 \
       --export=ALL,REPO=$R,N=2048,MODES=prepared,BIN=$BIN scripts/setup/phase.sbatch
     sbatch --output=runs/%x-%j.out --job-name=bench-online \
       --account=rrg-ebrahimi_cpu --nodes=1 --cpus-per-task=192 --mem=0 --exclusive --time=00:20:00 \
       --export=ALL,REPO=$R,BIN=$BIN \
-      --wrap "cd \$REPO; cp -n \$BIN bin/zktfm; \
+      --wrap "cd \$REPO; cp -n \$BIN bin/vtfm; \
         OUT=\$REPO/runs/bench-online-\$SLURM_JOB_ID/v2 NS=\"512 1024 2048\" bash scripts/prof/query.sbatch"
 
 The TACO campaign of 2026-11-18 and 19 used 3.1 node-hours of CPU. The four phases,

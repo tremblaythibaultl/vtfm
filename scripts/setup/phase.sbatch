@@ -5,7 +5,7 @@
 # time adds their copy to the shared file system, where a write of a proof by its
 # prover may stall for seconds (3 to 13 s seen on /scratch, against 0.2 s).
 #   direct    12 processes of 32 threads, one block chunk each after its own pass of
-#             phase A, as scripts/prof/par.sbatch;
+#             phase A;
 #   prepared  the statement prepared once per node, on its local disk
 #             (prepare_task.sh), then the 12 processes against it, unverified in the
 #             process;
@@ -14,8 +14,8 @@
 #   column    under the cut by columns, per node: the statement prepared on its local
 #             disk, then the chunks of its blocks, two of the 12 on each of 6 nodes, as
 #             19 processes at once (column_node.sh).
-# The binary is BIN, built by build.sbatch or single.sbatch. The cut by blocks takes the layout of the
-# 12 tasks from the command line, the cut by columns one task per node:
+# The binary is BIN, built by build.sbatch. The cut by blocks takes the layout
+# of the 12 tasks from the command line, the cut by columns one task per node:
 #     sbatch --nodes=2 --ntasks-per-node=6 --cpus-per-task=32 \
 #       --export=ALL,N=1024,MODES="prepared shared direct",BIN=... scripts/setup/phase.sbatch
 #     sbatch --nodes=6 --ntasks-per-node=2 --ntasks-per-socket=1 --cpus-per-task=32 \
@@ -28,10 +28,10 @@
 #SBATCH --exclusive
 #SBATCH --time=00:12:00
 #SBATCH --output=%x-%j.out
-source ${REPO:-$HOME/zktfm-setup}/scripts/setup/common.sh
+source ${REPO:-$HOME/vtfm-setup}/scripts/setup/common.sh
 build
 R=$P$N
-export EXPORT ZKTFM_EXPORT_DIR_V2=$EXPORT
+export EXPORT VTFM_EXPORT_DIR_V2=$EXPORT
 echo "N = $N, modes $MODES, $SLURM_NNODES nodes, $SLURM_NTASKS tasks of $SLURM_CPUS_PER_TASK cores, batch shell on $(nproc) cores, options $OPTS"
 now() { date +%s.%N; }
 since() { awk "BEGIN { printf \"%.1f\", $(now) - $1 }"; }

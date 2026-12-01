@@ -1,4 +1,4 @@
-//! The zero-check of a linear relation (plan, Section 5): for public scalar
+//! The zero-check of a linear relation: for public scalar
 //! coefficients `c_j` and tensors `T_j` of one layout, `Σ_j c_j T_j(x) = 0` at
 //! every padded position, e.g. `acc − 2^s q − r = 0`. The verifier samples `ρ` and
 //! the prover shows `Σ_x eq(ρ, x) · Σ_j c_j T_j(x) = 0`, a sumcheck of degree two

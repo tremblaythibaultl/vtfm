@@ -2,7 +2,7 @@
 # TACO's online phase of the run RUN against the com_KV of its proven one-time phase:
 # `prove-online --taco --trust-com-kv <digest>`, the digest read from the verify.txt of
 # scale/phase.sbatch (PHASE=<its output directory>). One query and a batch of 8, from
-# the model inputs and from the raw rows (--raw, the preprocessing of M9 included), on
+# the model inputs and from the raw rows (--raw, the preprocessing included), on
 # 16 and on 32 cores of one socket bound with local memory (THREADS, e.g. THREADS=1 for
 # the verifier on one thread, which runs in the process of the prover), three runs each.
 # Every run proves and verifies; the times, the proof size and the peak memory are its
@@ -18,7 +18,7 @@
 #SBATCH --time=00:40:00
 #SBATCH --output=%x-%j.out
 set -euo pipefail
-REPO=${REPO:-$HOME/zktfm-mem}
+REPO=${REPO:-$HOME/vtfm-mem}
 TACO=${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco_cuda}
 OUT=${OUT:-$REPO/runs/$SLURM_JOB_NAME-$SLURM_JOB_ID}
 REPS=${REPS:-3}
@@ -30,7 +30,7 @@ echo "node $(hostname), job $SLURM_JOB_ID, run $RUN, binary $BIN, proven com_KV 
 [ -n "$digest" ] || { echo "no com_KV digest in $PHASE/verify.txt"; exit 1; }
 digest_s=$(grep -o 'com_S_0 digest [0-9a-f]*' "$PHASE/verify.txt" | awk '{print $3}' || true)
 cp "$TACO"/params_f.safetensors "$TACO"/params_g.safetensors "$TACO/run_$RUN.safetensors" "$SLURM_TMPDIR/taco/"
-export ZKTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/taco
+export VTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/taco
 for rep in $(seq "$REPS"); do
   for threads in ${THREADS:-16 32}; do
     for from in ${FROMS:-inputs raw}; do

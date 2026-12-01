@@ -1,6 +1,6 @@
-//! The preprocessing of milestone M9 (`docs/m9.md`): the statistics and the model
-//! inputs of the fixed-point preprocessing, bit for bit with `qtab.intprep`, the
-//! preprocessing proof of the one-time phase, and the query from its raw row. The
+//! The preprocessing (`docs/architecture/04-preprocessing.md`): the statistics and
+//! the model inputs of the fixed-point preprocessing, bit for bit with `qtab.intprep`,
+//! the preprocessing proof of the one-time phase, and the query from its raw row. The
 //! bit-exactness and the relations of the small case run in `cargo test`; the proofs,
 //! the chain from the raw training rows to a query, the binding of the raw row and of
 //! the statistics and the mutation of every class of advice are `#[ignore]` and run
@@ -9,19 +9,17 @@
 use std::path::Path;
 
 use p3_field::PrimeCharacteristicRing;
-use zktfm::gkr::{CostSheet, GkrError, Graph, Witness, complete, evaluate};
-use zktfm::model::export::export_dir_v2p;
-use zktfm::model::{IntTensor, Params, Run};
-use zktfm::pcs::{Digest, TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, Evals, F, embed, unembed};
-use zktfm::sumcheck::{Transcript, new_transcript};
-use zktfm::tabpfn::chunk::Cut;
-use zktfm::tabpfn::chunk_advice::train_dims;
-use zktfm::tabpfn::offline::{self, TrustedTraining};
-use zktfm::tabpfn::prep::{
-    self, PrepCommitments, RawRows, Schema, Stats, TrustedRaw, TrustedStats,
-};
-use zktfm::tabpfn::{
+use vtfm::gkr::{CostSheet, GkrError, Graph, Witness, complete, evaluate};
+use vtfm::model::export::export_dir_v2p;
+use vtfm::model::{IntTensor, Params, Run};
+use vtfm::pcs::{Digest, TrivialPcs, WhirPcs};
+use vtfm::poly::{EF, Evals, F, embed, unembed};
+use vtfm::sumcheck::{Transcript, new_transcript};
+use vtfm::tabpfn::chunk::Cut;
+use vtfm::tabpfn::chunk_advice::train_dims;
+use vtfm::tabpfn::offline::{self, TrustedTraining};
+use vtfm::tabpfn::prep::{self, PrepCommitments, RawRows, Schema, Stats, TrustedRaw, TrustedStats};
+use vtfm::tabpfn::{
     self, ComW, Commitments, Query, Settings, TabpfnError, Trusted, cache_tensor, commit_cache,
     commit_params, row_witness,
 };
@@ -175,7 +173,7 @@ fn training_rows_are_bounded() {
     let at = |n: usize| {
         prep::prep_graph(
             &params,
-            zktfm::tabpfn::QueryDims { n, g },
+            vtfm::tabpfn::QueryDims { n, g },
             &schema,
             &settings,
         )
@@ -191,7 +189,7 @@ fn training_rows_are_bounded() {
     let pcs = TrivialPcs;
     let com_r = prep::commit_raw(&pcs, &params, &run).unwrap();
     let (proof, _, _) = prep::prove(&pcs, &params, &com_r, &run, &settings).unwrap();
-    let dims = zktfm::tabpfn::QueryDims {
+    let dims = vtfm::tabpfn::QueryDims {
         n: prep::MAX_ROWS + 1,
         g,
     };
@@ -297,7 +295,7 @@ fn small_case_chain() {
     )
     .unwrap();
 
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (queries, qproof, _) = tabpfn::prove_raw_rows(
         &pcs,
         params,
@@ -312,7 +310,7 @@ fn small_case_chain() {
     .unwrap();
     let (trusted, stats) =
         accepted.trusted_queries(ComW::of(&ch.com_w), off_proof.com_kv.clone(), com_kv_digest);
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     tabpfn::verify_raw_rows(
         &pcs, params, &trusted, &stats, &queries, &settings, &qproof, &mut tv,
     )
@@ -330,7 +328,7 @@ fn small_case_chain() {
     )
     .unwrap();
     let com_s = prep::commit_stats(&whir, &ch.schema, train_dims(run), &com.stats).unwrap();
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (queries, qproof, _) = tabpfn::prove_raw_rows(
         &whir,
         params,
@@ -345,7 +343,7 @@ fn small_case_chain() {
     .unwrap();
     let trusted = Trusted::of(&com_w, &com_kv).unwrap();
     let stats = TrustedStats::of(&com_s, ch.schema.clone());
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     tabpfn::verify_raw_rows(
         &whir, params, &trusted, &stats, &queries, &settings, &qproof, &mut tv,
     )
@@ -379,7 +377,7 @@ fn raw_row_and_stats_are_bound() {
     let row = (0..run.dims.M)
         .find(|&r| RawRows::test_row(&run, r).unwrap().codes.data.contains(&-2))
         .unwrap();
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (queries, proof, _) = tabpfn::prove_raw_rows(
         &pcs,
         &params,
@@ -393,7 +391,7 @@ fn raw_row_and_stats_are_bound() {
     )
     .unwrap();
     let verdict = |q: &Query, s: &TrustedStats<Vec<Digest>>| {
-        let mut tv = new_transcript(b"zktfm-query");
+        let mut tv = new_transcript(b"vtfm-query");
         tabpfn::verify_raw_rows(
             &pcs,
             &params,
@@ -541,13 +539,13 @@ fn mutations_are_rejected() {
         let t = stats.tensor().unwrap();
         w.insert(
             "stats",
-            zktfm::poly::Tensor::new(layout, t.evals().to_vec()).unwrap(),
+            vtfm::poly::Tensor::new(layout, t.evals().to_vec()).unwrap(),
         );
         w
     };
     let forged_com =
         |stats: &Stats,
-         tensors: Option<&std::collections::BTreeMap<String, zktfm::poly::Tensor<F>>>| {
+         tensors: Option<&std::collections::BTreeMap<String, vtfm::poly::Tensor<F>>>| {
             PrepCommitments {
                 com_x: match tensors {
                     Some(t) => Commitments::of(&pcs, "com_X", t).unwrap(),
@@ -648,7 +646,7 @@ fn mutations_are_rejected() {
         let t = bad.values.get_mut("in.features").unwrap();
         let x = t.layout().flat_index(&[0, 0, at]);
         t.set(x, t.at(x) + F::ONE);
-        let mut tensors = zktfm::tabpfn::chunk_advice::input_tensors(run).unwrap();
+        let mut tensors = vtfm::tabpfn::chunk_advice::input_tensors(run).unwrap();
         tensors.insert("in.features".into(), bad.values["in.features"].to_tensor());
         if shift != 0 {
             let i = first_real(&graph, "prep.div.rem");
@@ -680,10 +678,10 @@ fn mutations_are_rejected() {
     let graph = tabpfn::graph_from(params, query.dims, true, &settings).unwrap();
     let (given, _) = row_witness(&graph, params, run, 0, &settings.policy).unwrap();
     let verdict = |w: &Witness, q: &Query| -> Result<(), TabpfnError> {
-        let mut tp = new_transcript(b"zktfm-query");
+        let mut tp = new_transcript(b"vtfm-query");
         let (proof, _) =
             tabpfn::prove_raw_witnesses(&pcs, com_w, &com_kv, &com_s, &graph, &[w], &mut tp)?;
-        let mut tv = new_transcript(b"zktfm-query");
+        let mut tv = new_transcript(b"vtfm-query");
         tabpfn::verify_raw_rows(
             &pcs,
             params,
@@ -865,13 +863,13 @@ fn clamped_rows() {
             if v > 0 { top - 1 } else { -top }
         );
         run.test_features.data[row * 4 * g..(row + 1) * 4 * g].copy_from_slice(&f.data);
-        let mut sink = zktfm::model::NullSink;
-        let mut ops = zktfm::model::Ops::new(&params, &mut sink).unwrap();
-        let cache = zktfm::model::Cache {
+        let mut sink = vtfm::model::NullSink;
+        let mut ops = vtfm::model::Ops::new(&params, &mut sink).unwrap();
+        let cache = vtfm::model::Cache {
             keys: run.cache_keys.clone(),
             values: run.cache_values.clone(),
         };
-        let logits = zktfm::model::phase_b(
+        let logits = vtfm::model::phase_b(
             &mut ops,
             &cache,
             &run.test_features.slice(0, row, row + 1),
@@ -897,7 +895,7 @@ fn clamped_rows() {
     )
     .unwrap();
     let com_s = prep::commit_stats(&pcs, &schema, dims, &stats).unwrap();
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (queries, proof, _) = tabpfn::prove_raw_rows(
         &pcs,
         &params,
@@ -911,7 +909,7 @@ fn clamped_rows() {
     )
     .unwrap();
     let trusted = Trusted::of(&com_w, &com_kv).unwrap();
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     tabpfn::verify_raw_rows(
         &pcs,
         &params,
@@ -1112,7 +1110,7 @@ fn clipping_training_cells() {
     let given = prep::given_witness(&graph, &params, &run, &com.stats).unwrap();
     // The verdict on a witness, against the model inputs it holds committed as com_X.
     let verdict = |w: &Witness| -> Result<(), TabpfnError> {
-        let mut tensors = zktfm::tabpfn::chunk_advice::input_tensors(&run).unwrap();
+        let mut tensors = vtfm::tabpfn::chunk_advice::input_tensors(&run).unwrap();
         tensors.insert("in.features".into(), w.values["in.features"].to_tensor());
         let com = PrepCommitments {
             com_x: Commitments::of(&pcs, "com_X", &tensors).unwrap(),

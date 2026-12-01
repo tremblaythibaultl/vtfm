@@ -10,14 +10,14 @@ use std::time::Instant;
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
-use zktfm::logup::{
+use vtfm::logup::{
     self, Grouping, InstanceClaims, LogupError, LogupShape, LookupShape, RangeCheck, Table,
 };
-use zktfm::model::Params;
-use zktfm::model::export::export_dir_v2;
-use zktfm::poly::{EF, F, Layout, Tensor, embed};
-use zktfm::sumcheck::zerocheck::{self, ZeroCheckShape};
-use zktfm::sumcheck::{Transcript, new_transcript};
+use vtfm::model::Params;
+use vtfm::model::export::export_dir_v2;
+use vtfm::poly::{EF, F, Layout, Tensor, embed};
+use vtfm::sumcheck::zerocheck::{self, ZeroCheckShape};
+use vtfm::sumcheck::{Transcript, new_transcript};
 
 /// One site per limb, `site.limb<k>`, looking up the named limb tensors of a
 /// common layout; one limb is the value itself.
@@ -362,8 +362,8 @@ fn groupings() {
 /// The tables of the v2 export, the attention exponential of 2^16 + 1 entries
 /// indexed by the high bits of `max − score`, the head exponential and GELU of
 /// 2^20 entries at offset −2^19, with lookups drawn from their domains, the
-/// trailing 0 of the exponential included; and the powers of two of the LayerNorm
-/// (plan, Section 5): `2^a`, `2^c` and `2^((s_max − s)/2)` with `a = max(−s, 0)`,
+/// trailing 0 of the exponential included; and the powers of two of the LayerNorm:
+/// `2^a`, `2^c` and `2^((s_max − s)/2)` with `a = max(−s, 0)`,
 /// `c = max(s, 0)` and `s_max = 12`, for the even exponents `s` of `[−16, 12]`. The
 /// table is indexed by `s / 2`, i.e. `s` is looked up with the public scale `1/2`,
 /// which also proves `s` even: an odd `s` is `s · 2^(−1) mod p`, far outside the
@@ -373,8 +373,8 @@ fn exported_tables() {
     let dir = export_dir_v2();
     if !dir.join("params.safetensors").exists() {
         assert!(
-            std::env::var_os("ZKTFM_EXPORT_DIR_V2").is_none(),
-            "ZKTFM_EXPORT_DIR_V2 is set but holds no params.safetensors"
+            std::env::var_os("VTFM_EXPORT_DIR_V2").is_none(),
+            "VTFM_EXPORT_DIR_V2 is set but holds no params.safetensors"
         );
         eprintln!("no v2 export at {}, skipping", dir.display());
         return;
@@ -490,7 +490,7 @@ fn exported_tables() {
     ));
 }
 
-/// Time one lookup of 2^26 values, for the acceptance of M3.
+/// Time one lookup of 2^26 values.
 fn big(label: &str, table: &Table<F>, columns: &[Tensor<F>], scales: &[F]) {
     let layout = columns[0].layout().clone();
     let names: Vec<String> = (0..columns.len()).map(|i| format!("{label}{i}")).collect();

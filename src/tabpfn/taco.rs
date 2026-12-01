@@ -1,4 +1,4 @@
-//! TACO in the setup and the online phase (T2, `docs/taco.md` and `docs/t2.md`).
+//! TACO in the setup and the online phase.
 //!
 //! *The setup.* A TACO checkpoint is committed as `com_Wg`, the compressor and the
 //! MLP, and `com_Wf`, the predictor, each a `com_W` of `setup` whose label binds the
@@ -11,7 +11,7 @@
 //! `com_S`. `query_run` gives the run of these queries in the layout of a v2 `Run`,
 //! so that the graph, the advice, the prover and the verifier of `tabpfn` serve
 //! unchanged. `com_Sq` is the statistics of shard 0 with the target of a query set to
-//! 0, the target of TACO's test row (Decision 6 of `taco.md`); the query graph reads
+//! 0, the target of TACO's test row; the query graph reads
 //! the target from it as it reads `com_S` today. The verifier derives `com_Sq` from the
 //! accepted `com_S_0` and the statistics in the clear (`TrustedQueryStats::derive`).
 //!
@@ -62,7 +62,7 @@ pub fn checkpoint_digest(
         bytes.extend_from_slice(&(b.len() as u64).to_le_bytes());
         bytes.extend_from_slice(b);
     };
-    field(b"zktfm TACO checkpoint");
+    field(b"vtfm TACO checkpoint");
     field(checkpoint.checkpoint.as_bytes());
     field(checkpoint.checkpoint_sha256.as_bytes());
     field(&rate.r.to_bits().to_le_bytes());
@@ -181,7 +181,7 @@ fn witness(message: String) -> TabpfnError {
     TabpfnError::Witness(message)
 }
 
-/// Every model input of a run from its raw rows (T1 review): for each shard, its
+/// Every model input of a run from its raw rows: for each shard, its
 /// statistics refitted from its raw rows and labels (`Stats::fit`) against the
 /// export's, its training features and targets under them, and for the queries,
 /// their features under the statistics of shard 0 and their target 0. Returns the
@@ -236,7 +236,7 @@ pub fn check_inputs(params: &TacoParams, run: &TacoRun) -> Result<QueryStats> {
                 "shard {j}: the model targets differ from its labels"
             )));
         }
-        // The K test rows are the last K training rows, with the target of M9
+        // The K test rows are the last K training rows, with the target of the preprocessing
         // (`TacoRun::load`), of the statistics checked above.
         let target = [stats.test_target << frac_g, prep::NAN_CODE << frac_g];
         if shard.test_targets.data.chunks(2).any(|row| row != target) {

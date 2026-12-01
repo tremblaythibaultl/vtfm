@@ -1,5 +1,5 @@
-//! Integer TACO (`docs/taco.md`, Section 1) on the primitives of `ops` and the blocks
-//! of `forward`, in the order of the calls of `qtab.taco`:
+//! Integer TACO (`docs/architecture/03-integer-model.md`) on the primitives of `ops`
+//! and the blocks of `forward`, in the order of the calls of `qtab.taco`:
 //!
 //! - the compressor g on each shard: phase A on its n rows with the last block on
 //!   every column (`compressor_phase_a`), then its K test rows against that cache on
@@ -12,8 +12,8 @@
 //! - a query: phase B of TabPFN v2 with the predictor's weights, unchanged.
 //!
 //! The compressor and the MLP run on `params_g`, the predictor on `params_f`. The
-//! context crosses into the predictor as it is: both sides have a stream of 12
-//! fractional bits (`t0.md`, Decision 10).
+//! context crosses into the predictor as it is: both sides have a stream of
+//! 12 fractional bits.
 
 use std::time::{Duration, Instant};
 
@@ -37,8 +37,7 @@ fn cache_with_capacity(blocks: usize) -> Cache {
 
 /// Phase A of the compressor on the n rows of a shard: phase A of TabPFN v2, but the
 /// last block runs its feature attention on every column and keeps the keys and
-/// values of every column (Decision 8 of `taco.md`). The cache is `(n, C, D)` in every
-/// block.
+/// values of every column. The cache is `(n, C, D)` in every block.
 pub fn compressor_phase_a(
     ops: &mut Ops,
     features: &IntTensor,

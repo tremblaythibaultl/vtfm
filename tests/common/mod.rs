@@ -5,10 +5,10 @@
 #![allow(dead_code)]
 
 use p3_field::{Field, PrimeCharacteristicRing};
-use zktfm::gkr::{Constraint, CostSheet, Graph, Kind, Witness, evaluate};
-use zktfm::model::{IntTensor, NullSink, Ops, Params};
-use zktfm::poly::{Evals, F, Tensor, embed, unembed};
-use zktfm::tabpfn::setup::{S_MAX, S_MIN, VARIANCE_BITS};
+use vtfm::gkr::{Constraint, CostSheet, Graph, Kind, Witness, evaluate};
+use vtfm::model::{IntTensor, NullSink, Ops, Params};
+use vtfm::poly::{Evals, F, Tensor, embed, unembed};
+use vtfm::tabpfn::setup::{S_MAX, S_MIN, VARIANCE_BITS};
 
 /// What a forging prover commits to for given advice: the limbs it is not given and
 /// the multiplicities derived from that advice, as `complete` derives them, where they

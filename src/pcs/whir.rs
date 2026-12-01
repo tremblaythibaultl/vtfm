@@ -1,4 +1,4 @@
-//! The WHIR commitment (plan, Section 3.5), over `p3-whir` with Goldilocks and its
+//! The WHIR commitment, over `p3-whir` with Goldilocks and its
 //! quadratic extension.
 //!
 //! A group of tensors is committed as stacks of at most `2^24` entries, each one
@@ -92,15 +92,14 @@ pub struct WhirParams {
     /// schedule of `p3-whir`. A smaller step shrinks the domains of the later rounds
     /// faster, for more queries on them: at 2, the default, the domain is divided
     /// by 4 per round, and the opening of a stack of 2^24 takes 0.6 of its time at
-    /// step 3, for a smaller proof and the same bound (`docs/speed.md`, Section 5).
+    /// step 3, for a smaller proof and the same bound.
     pub rate_step: usize,
     /// The most stacks of one size one Merkle tree holds, whose leaf at a row chains
     /// the rows of its stacks there, and which one WHIR proof opens (`tree`): a tree
     /// of one stack is WHIR's own commitment.
     pub tree: usize,
     /// Whether the trees of an opening, over all the commitments it opens and of any
-    /// sizes, are opened by one WHIR proof (`docs/whir.md`, "Commitments opened
-    /// together"), rather than each tree by its own.
+    /// sizes, are opened by one WHIR proof, rather than each tree by its own.
     pub batch: bool,
 }
 
@@ -197,7 +196,7 @@ impl std::fmt::Debug for WhirPcs {
 /// The fewest entries of a commitment whose codeword and Merkle trees `recommit`
 /// drops, 2^26: below, they take a few GB at most, and a second commitment costs a
 /// larger share of the prover (19% of the one-time phase of TACO on cmc at N = 128,
-/// against 2.5% of a block at N = 2048; `docs/memory.md`).
+/// against 2.5% of a block at N = 2048).
 pub const RECOMMIT_MIN: usize = 1 << 26;
 
 /// The most stacks of one tree by default, beyond any commitment we make: 2^16 stacks
@@ -2200,7 +2199,8 @@ mod tests {
     /// value, the roots of `c` and `d` swapped, a commitment dropped by the verifier or
     /// by the prover, a claim moved to another commitment, also by a prover which opens
     /// `c` with the data of `d`, and a prover whose stacks of `b` are not the committed
-    /// ones, are refused.
+    /// ones, are refused; in a debug build, the last prover stops on an assertion of
+    /// `p3-sumcheck` before it makes a proof.
     #[test]
     fn commitments_open_together() {
         let mut rng = SmallRng::seed_from_u64(31);
@@ -2499,15 +2499,26 @@ mod tests {
                 claims: &changed_opened[g],
             })
             .collect();
-        let oc = pcs
-            .open_batch(&groups, &mut new_transcript(b"together"))
-            .unwrap();
+        // The rows the prover folds are the committed ones, its tables are not, so
+        // that the sum of its sumcheck is not that of its tables. A debug build stops
+        // there, on the `debug_assert` of `p3-sumcheck` which checks this invariant
+        // (`SumcheckProver::measure_round`); a release build makes the proof, which
+        // the verifier refuses.
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pcs.open_batch(&groups, &mut new_transcript(b"together"))
+        }));
+        let Ok(oc) = made else {
+            #[cfg(not(debug_assertions))]
+            panic!("the prover panicked in a release build");
+            #[cfg(debug_assertions)]
+            return;
+        };
         let changed_refs: Vec<Vec<(usize, &Claim<EF>)>> = changed_claims
             .iter()
             .map(|g| g.iter().map(|(j, c)| (*j, c)).collect())
             .collect();
         refused(
-            verify_with(&pcs, &every, &commitments, &changed_refs, &oc),
+            verify_with(&pcs, &every, &commitments, &changed_refs, &oc.unwrap()),
             "the stacks of b changed",
             "WHIR",
         );

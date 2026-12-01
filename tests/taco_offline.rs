@@ -1,13 +1,14 @@
-//! The one-time phase of TACO on one shard (T3, `docs/t3.md`): the preprocessing of
-//! the shard, phase A of the compressor with its last block on every column, its K
-//! test rows, and phase A of the predictor from the MLP of `com_Z`, proven chunk by
-//! chunk under one statement, and the cache it outputs read by the queries of T2.
+//! The one-time phase of TACO on one shard (`docs/architecture/09-one-time.md`):
+//! the preprocessing of the shard, phase A of the compressor with its last block on
+//! every column, its K test rows, and phase A of the predictor from the MLP of
+//! `com_Z`, proven chunk by chunk under one statement, and the cache it outputs
+//! read by the queries.
 //!
-//! The small case of the exports has three shards; T3 proves one, so that its tests
+//! The small case of the exports has three shards; the phase proves one, so that its tests
 //! run the small case's shard 0 as a run of one shard, N = 16 at r = 10% and
 //! `N_max` = 16, i.e. K = 2. Its compressor's cache and `Z` are the export's shard 0,
-//! and its context, its predictor's cache and its logits are the bit-exact model's of
-//! T1 on that shard. The proof of the whole statement and a query against the
+//! and its context, its predictor's cache and its logits are the bit-exact model's
+//! on that shard. The proof of the whole statement and a query against the
 //! `com_KV` it outputs run under `cargo test`; the relations of every chunk, checked
 //! directly, and the binding tests are `#[ignore]`d.
 
@@ -16,20 +17,20 @@ use std::path::PathBuf;
 use rayon::prelude::*;
 use std::time::Instant;
 
-use zktfm::gkr::{CostSheet, complete};
-use zktfm::model::export::export_dir_taco;
-use zktfm::model::taco::{mlp, phase_a_from_stream};
-use zktfm::model::taco_export::Defaults;
-use zktfm::model::{NullSink, Ops, TacoParams, TacoRun, phase_b};
-use zktfm::pcs::TrivialPcs;
-use zktfm::sumcheck::new_transcript;
-use zktfm::tabpfn::chunk::Cut;
-use zktfm::tabpfn::prep::{Schema, commit_raw};
-use zktfm::tabpfn::taco::{
+use vtfm::gkr::{CostSheet, complete};
+use vtfm::model::export::export_dir_taco;
+use vtfm::model::taco::{mlp, phase_a_from_stream};
+use vtfm::model::taco_export::Defaults;
+use vtfm::model::{NullSink, Ops, TacoParams, TacoRun, phase_b};
+use vtfm::pcs::TrivialPcs;
+use vtfm::sumcheck::new_transcript;
+use vtfm::tabpfn::chunk::Cut;
+use vtfm::tabpfn::prep::{Schema, commit_raw};
+use vtfm::tabpfn::taco::{
     Checkpoint, TrustedCheckpoint, check_inputs, commit_checkpoint, query_run,
 };
-use zktfm::tabpfn::taco_offline::{self, Cuts, OneTime, TrustedOneTime, predictor_cut, shard_run};
-use zktfm::tabpfn::{ComW, Commitments, QueryDims, Settings};
+use vtfm::tabpfn::taco_offline::{self, Cuts, OneTime, TrustedOneTime, predictor_cut, shard_run};
+use vtfm::tabpfn::{ComW, Commitments, QueryDims, Settings};
 
 mod common;
 use common::holds;
@@ -42,15 +43,15 @@ fn exports() -> Option<PathBuf> {
         return Some(dir);
     }
     assert!(
-        std::env::var_os("ZKTFM_EXPORT_DIR_TACO").is_none(),
-        "ZKTFM_EXPORT_DIR_TACO is set but holds no params_g.safetensors"
+        std::env::var_os("VTFM_EXPORT_DIR_TACO").is_none(),
+        "VTFM_EXPORT_DIR_TACO is set but holds no params_g.safetensors"
     );
     eprintln!("no TACO export at {}, skipping", dir.display());
     None
 }
 
 /// Shard 0 of a run as a run of one shard: its outputs past the compressor from the
-/// model of T1.
+/// integer model.
 fn one_shard(params: &TacoParams, run: &TacoRun) -> TacoRun {
     let mut r = run.clone();
     r.shards.truncate(1);
@@ -119,7 +120,7 @@ fn small_case() -> Option<Setup> {
 impl Setup {
     fn trusted(
         &self,
-    ) -> TrustedOneTime<<TrivialPcs as zktfm::pcs::Pcs<zktfm::poly::F, zktfm::poly::EF>>::Commitment>
+    ) -> TrustedOneTime<<TrivialPcs as vtfm::pcs::Pcs<vtfm::poly::F, vtfm::poly::EF>>::Commitment>
     {
         TrustedOneTime::of(
             &self.checkpoint,
@@ -250,7 +251,7 @@ fn small_case_wide_exponential() {
     let Some(s) = small_case() else { return };
     let pcs = TrivialPcs;
     let settings = Settings {
-        policy: zktfm::gkr::CommitPolicy::reduced_quotients().with_wide_exp(26, 64),
+        policy: vtfm::gkr::CommitPolicy::reduced_quotients().with_wide_exp(26, 64),
         ..Settings::one_time()
     };
     let cuts = Cuts {
@@ -325,7 +326,7 @@ fn cmc_wide_exponential() {
     let s = setup(params, run);
     let pcs = TrivialPcs;
     let settings = Settings {
-        policy: zktfm::gkr::CommitPolicy::reduced_quotients().with_wide_exp(26, 64),
+        policy: vtfm::gkr::CommitPolicy::reduced_quotients().with_wide_exp(26, 64),
         ..Settings::one_time()
     };
     let cuts = Cuts {
@@ -383,7 +384,7 @@ fn cmc_wide_exponential() {
 }
 
 /// The whole one-time phase of the small case's shard 0, proven and verified: the
-/// `com_KV` it outputs is that of the model's cache, and a query of T2 proven against
+/// `com_KV` it outputs is that of the model's cache, and a query proven against
 /// it verifies with the digest the verifier of the one-time phase returns.
 #[test]
 fn small_case_end_to_end() {
@@ -450,8 +451,8 @@ fn small_case_end_to_end() {
         taco_offline::verify(&pcs, &s.params, &trusted, &settings, Some(cuts), &proof).unwrap();
     assert_eq!(accepted.com_kv_digest, one.com_kv.digest());
     let cache =
-        zktfm::tabpfn::cache_tensor(&s.run.cache_keys, &s.run.cache_values, s.run.dims.C).unwrap();
-    let com_kv = zktfm::tabpfn::commit_cache(&pcs, cache).unwrap();
+        vtfm::tabpfn::cache_tensor(&s.run.cache_keys, &s.run.cache_values, s.run.dims.C).unwrap();
+    let com_kv = vtfm::tabpfn::commit_cache(&pcs, cache).unwrap();
     assert_eq!(accepted.com_kv_digest, com_kv.digest());
     eprintln!(
         "{} chunks proven in {proved:.2?}, verified in {:.2?}",
@@ -459,12 +460,12 @@ fn small_case_end_to_end() {
         start.elapsed() - proved
     );
 
-    // A query of T2 against the proven com_KV.
+    // A query against the proven com_KV.
     let q = check_inputs(&s.params, &s.run).unwrap();
     let view = query_run(&s.run, &q).unwrap();
     let f = &s.params.f;
-    let mut tp = new_transcript(b"zktfm-query");
-    let (queries, qproof, _) = zktfm::tabpfn::taco::prove_queries(
+    let mut tp = new_transcript(b"vtfm-query");
+    let (queries, qproof, _) = vtfm::tabpfn::taco::prove_queries(
         &pcs,
         f,
         &s.checkpoint.com_wf,
@@ -481,7 +482,7 @@ fn small_case_end_to_end() {
         s.run.logits.data[..f.arch.n_out]
     );
     let trusted_q = accepted.trusted_queries(ComW::of(&s.checkpoint.com_wf));
-    zktfm::tabpfn::taco::verify_queries(
+    vtfm::tabpfn::taco::verify_queries(
         &pcs,
         f,
         &TrustedCheckpoint::of(&s.checkpoint),
@@ -490,16 +491,16 @@ fn small_case_end_to_end() {
         &queries,
         &settings,
         &qproof,
-        &mut new_transcript(b"zktfm-query"),
+        &mut new_transcript(b"vtfm-query"),
     )
     .unwrap();
 
     // The same query from its raw row, against the com_Sq the verifier derives from
     // the accepted com_S_0 and shard 0's statistics in the clear; forged statistics
     // are refused before any proof is read.
-    let com_sq = zktfm::tabpfn::taco::commit_query_stats(&pcs, &view, &q).unwrap();
-    let mut tp = new_transcript(b"zktfm-query");
-    let (queries, qproof, _) = zktfm::tabpfn::taco::prove_queries(
+    let com_sq = vtfm::tabpfn::taco::commit_query_stats(&pcs, &view, &q).unwrap();
+    let mut tp = new_transcript(b"vtfm-query");
+    let (queries, qproof, _) = vtfm::tabpfn::taco::prove_queries(
         &pcs,
         f,
         &s.checkpoint.com_wf,
@@ -511,12 +512,12 @@ fn small_case_end_to_end() {
         &mut tp,
     )
     .unwrap();
-    let shard0 = zktfm::tabpfn::prep::Stats {
+    let shard0 = vtfm::tabpfn::prep::Stats {
         test_target: s.run.shards[0].prep.test_target,
         ..q.stats.clone()
     };
     let derived = accepted.query_stats(&pcs, &shard0).unwrap();
-    zktfm::tabpfn::taco::verify_queries(
+    vtfm::tabpfn::taco::verify_queries(
         &pcs,
         f,
         &TrustedCheckpoint::of(&s.checkpoint),
@@ -525,7 +526,7 @@ fn small_case_end_to_end() {
         &queries,
         &settings,
         &qproof,
-        &mut new_transcript(b"zktfm-query"),
+        &mut new_transcript(b"vtfm-query"),
     )
     .unwrap();
     let mut forged = shard0.clone();
@@ -540,15 +541,15 @@ fn small_case_end_to_end() {
 // binding
 // -------------------------------------------------------------------------------------
 
-use zktfm::gkr::{GkrError, Graph, Witness};
-use zktfm::model::IntTensor;
-use zktfm::model::taco::compressor_rows;
-use zktfm::tabpfn::chunk::{Chunk, ChunkGraph, Net};
-use zktfm::tabpfn::chunk_advice::{Source, net_pass, net_witness};
-use zktfm::tabpfn::taco_offline::{OneTimeStatement, Sizes, TacoChunk};
-use zktfm::tabpfn::{TabpfnError, commit_cache};
+use vtfm::gkr::{GkrError, Graph, Witness};
+use vtfm::model::IntTensor;
+use vtfm::model::taco::compressor_rows;
+use vtfm::tabpfn::chunk::{Chunk, ChunkGraph, Net};
+use vtfm::tabpfn::chunk_advice::{Source, net_pass, net_witness};
+use vtfm::tabpfn::taco_offline::{OneTimeStatement, Sizes, TacoChunk};
+use vtfm::tabpfn::{TabpfnError, commit_cache};
 
-type Commitment = <TrivialPcs as zktfm::pcs::Pcs<zktfm::poly::F, zktfm::poly::EF>>::Commitment;
+type Commitment = <TrivialPcs as vtfm::pcs::Pcs<vtfm::poly::F, vtfm::poly::EF>>::Commitment;
 
 /// Refused at `relation`.
 fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
@@ -605,7 +606,7 @@ impl Setup {
         )
         .unwrap();
         one.cache_f_tensor =
-            zktfm::tabpfn::cache_tensor(&pass.cache.keys, &pass.cache.values, self.run.dims.C)
+            vtfm::tabpfn::cache_tensor(&pass.cache.keys, &pass.cache.values, self.run.dims.C)
                 .unwrap();
         one.cache_f = pass.cache;
         one.bounds_f = pass.boundaries;
@@ -697,7 +698,7 @@ fn wrong_k_is_refused() {
     };
     let statement =
         OneTimeStatement::new(&pcs, &s.params, &trusted, &settings, &one.proof_of(vec![])).unwrap();
-    let empty = || zktfm::gkr::Proof {
+    let empty = || vtfm::gkr::Proof {
         advice: None,
         steps: vec![],
         openings: vec![],
@@ -730,7 +731,7 @@ fn wrong_k_is_refused() {
 
     // K + 1 test rows, the last K + 1, their Z committed and the predictor run from it.
     let n = one.train.0.shape[0];
-    let (_, frac) = zktfm::tabpfn::prep::input_format(&s.params.g).unwrap();
+    let (_, frac) = vtfm::tabpfn::prep::input_format(&s.params.g).unwrap();
     let target = [one.prep.stats.test_target << frac, -2 << frac];
     let test = (
         one.train.0.slice(0, n - k - 1, n),
@@ -847,7 +848,7 @@ fn chunk_graphs_are_separate_across_networks() {
     assert!(matches!(refused, Err(TabpfnError::Gkr(_))), "{refused:?}");
 }
 
-/// The compressor's last block keeps every column (Decision 8). A prover whose last
+/// The compressor's last block keeps every column. A prover whose last
 /// block drops the columns other than the target's, as TabPFN v2's does, commits
 /// them zero in `com_KVg_0`: the honest chunk of the last block is rejected at the
 /// zero-check which binds its keys, and the proof of TabPFN v2's graph of the last
@@ -871,7 +872,7 @@ fn compressor_last_block_keeps_every_column() {
         }
     }
     one.cache_g_tensor =
-        zktfm::tabpfn::cache_tensor(&one.cache_g.keys, &one.cache_g.values, c).unwrap();
+        vtfm::tabpfn::cache_tensor(&one.cache_g.keys, &one.cache_g.values, c).unwrap();
     one.recommit(&TrivialPcs, &s.checkpoint, &s.com_r).unwrap();
     let last = TacoChunk {
         net: Net::Compressor,
@@ -941,7 +942,7 @@ fn small_case_cuts_and_statement() {
     let accepted =
         taco_offline::verify(&pcs, &s.params, &trusted, &settings, Some(cuts), &proof).unwrap();
     let cache =
-        zktfm::tabpfn::cache_tensor(&s.run.cache_keys, &s.run.cache_values, s.run.dims.C).unwrap();
+        vtfm::tabpfn::cache_tensor(&s.run.cache_keys, &s.run.cache_values, s.run.dims.C).unwrap();
     assert_eq!(
         accepted.com_kv_digest,
         commit_cache(&pcs, cache).unwrap().digest()
@@ -998,7 +999,7 @@ fn small_case_prepared_statement() {
         f: Cut::Block,
     };
     let one = s.one_time(cuts);
-    let dir = std::env::temp_dir().join(format!("zktfm-taco-prepared-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vtfm-taco-prepared-{}", std::process::id()));
     one.save(&dir, &s.checkpoint, &s.com_r).unwrap();
     let trusted = s.trusted();
     let published = one.proof_of(Vec::new());
@@ -1016,7 +1017,7 @@ fn small_case_prepared_statement() {
             &[(c.net, graph)],
         )
     };
-    let json = |p: &zktfm::gkr::ProofOf<TrivialPcs>| serde_json::to_vec(p).unwrap();
+    let json = |p: &vtfm::gkr::ProofOf<TrivialPcs>| serde_json::to_vec(p).unwrap();
     let chunks = one.chunks(&s.params);
     let blocks = s.params.g.arch.L;
     let (g1, rows, f1) = (chunks[1], chunks[blocks], chunks[blocks + 2]);

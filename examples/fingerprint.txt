@@ -1,14 +1,14 @@
-# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example), after BLAKE2s-256 became the one hash of the crate (docs/speed.md, Section 4: the trees, the transcript, the digests and the label of WHIR change, so every line moves); the 6 lines of the hiding WHIR and of the masked proofs left with that code, after commit 43091b9; the 9 lines under WHIR move with the rates of its rounds, 2^-2 more per round where p3-whir halves the domain (docs/speed.md, Section 5), and the trivial query stands; the 3 lines of the defaults of the binary and of the wide tables added with them (docs/speed.md, Sections 6 and 7); the 12 lines under WHIR move with the trees of stacks, whose width the label of WHIR binds (docs/whir.md, "Trees of stacks"), and the trivial query stands; the 12 lines under WHIR move with the commitments of a proof opened together, by one WHIR proof whose label binds it (docs/whir.md, "Commitments opened together"), and the trivial query stands; 12 of the 13 lines move with the worst-case widths of the scores, the sums and the LayerNorm outputs and the wider variance of the LayerNorm, which the graphs and the digest of com_W read (docs/clamps.md, "Worst-case widths"), and the preprocessing proof stands; the preprocessing proof moves with the clamp of the training cells (docs/clamps.md, "The clamp of the training cells"), and the 12 other lines stand
-views: fa0b93852d87c27c18b4d759747e93ade4bb7b261d2b96f34e391251ae58623f
+# RAYON_NUM_THREADS=1 cargo run --release --example fingerprint (one thread, set by the example); the views proof, the preprocessing proof and the 5 chunks moved from 64ae326 with the crate's name in their transcript labels and digest prefixes, and the 6 queries stand
+views: 3bf4d681006ad48cb0d732408975b56c01ed553837879a72dc72f3dc8e8b314d
 query: 486a66932cce1554d815c2cd51728da306dcfca02dbc5cfb373b628636c31798
 batch of 2: edce2606a8c894653c66cb93714280ae471f81228f21351bc2104c1a77a25356
-block 3: cd9942583084bcf9e288462519874bad776adb1cdf4c2008f8acdd97af703655
-prep: 2ea6d809eddb328d98c9dc8b60f76fbbd67cecfc3ce9a9c461280f812db06a09
+block 3: 8016b787f118da51b7737a34b0625b64211e80ba404ca31754021a4eba523d22
+prep: 4940814c84e507dd91be8e6300f52e5ee57a3f32f3e344877ca5ce1ee52d5e2a
 raw query: ac5558477b17cbc610537c9630fabeee51ca979d8dc637a674c4cac59c3f0e22
-block 3, reduced quotients: dad13a619efc5bab95b796a390e28f78823a845cc355a3c479ad553314f157d1
+block 3, reduced quotients: 26d827069528394392a080218fa8a7d3e1bb64b169ce8a4732af9393085fe49b
 query, limbs of 16: b599676b2b00194137e6b34fd40ac1205397f5db21a448cf0b5ce4daf5e063a0
 query, the defaults of prove-online: bf190f7a5920eeee46ceb14dd3c2878ecf741ab0b11793eb070ff2d38441fc2a
-block 3, the defaults of prove-offline: a7f644403bd854cd1c0eaeff74ca3d460d1d380bb91964d6eabc7159b84c8749
-block 3, wide tables at every site: 5bea6ed3e8a3fcaa4ddb10f8439036929dbb784770f7e51b3087d4bc525af23e
-column 3 0: c0f6bfa4ec2cfaafc52b19e8f54049066f615db05e6fc68cf4d159513c30f801
+block 3, the defaults of prove-offline: 238bbac6fa9402658cddb38181ae245a08482c31e2c8a66e82320fee85898d7d
+block 3, wide tables at every site: 38f9b810fa5abc9eb174ab199b35973eb055c55b4edb87ddf1ae986db051d752
+column 3 0: 990c940795380ae8545ab718d3972f2c1399be48f83b85147d25454dd32e41c4
 trivial query: 00675552ae32dd5f5c6870d8c3bca59a25aea11a9351a0cec7437d17ff59f21c

@@ -1,2 +1,0 @@
-the one-time phase of cmc_s0_N128_r1_m4096 under whir, compressor cut by block, predictor by none: the preprocessing and 14 chunks accepted, statement de6a22c1aedc970d99baa0f7f2707053856c1dbc3d266fc08c0137c0f35533db
-checkpoint and com_R 0.854 s, reading 14 files of 133106979 B 0.249 s, verifier 0.396 s, chunk proofs 34753542 B; com_KV digest ffb7837714de698508aee6126774d9e737f74e6612ab371b497de6cc0c731389

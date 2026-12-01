@@ -1,2 +1,0 @@
-the one-time phase of PhishingWebsites_s0_N128_r1_m4096 under whir, compressor cut by block, predictor by none: the preprocessing and 14 chunks accepted, statement e3f10ff0777000c6502308e2dd4103617527065eab75d5771e225c9be02b1873
-checkpoint and com_R 0.860 s, reading 14 files of 156206988 B 0.291 s, verifier 0.394 s, chunk proofs 41552283 B; com_KV digest cd977c39c47b05718399b55f5f84e80e162a7460cbb266520fa277828589055b

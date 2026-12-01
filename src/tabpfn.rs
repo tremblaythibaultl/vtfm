@@ -1,10 +1,10 @@
-//! The model mapped to the graph prover (plan, Sections 2 and 6, item 7): the
-//! commitments of the setup, the graph of a query, its advice from the model, and
-//! the statement, the proof and the verification of the online phase.
+//! The model mapped to the graph prover: the commitments of the setup, the graph
+//! of a query, its advice from the model, and the statement, the proof and the
+//! verification of the online phase.
 //!
 //! The statement of a query is `logits = PhaseB(W, KV, x)` for the parameters under
 //! `com_W`, the cache under `com_KV`, the public model inputs `x` of one test row and
-//! its public logits (plan, Section 2). `setup` makes the two commitments, `query`
+//! its public logits. `setup` makes the two commitments, `query`
 //! builds the graph, which depends on the sizes of the training set and of the row
 //! and on the public metadata of the parameters only, and `advice` derives the
 //! witness of a row from `model`. The verifier builds the same graph, binds `com_W`,
@@ -77,7 +77,7 @@ pub struct Query {
     /// `(n_out,)`.
     pub logits: IntTensor,
     /// The raw row, `(G, 2)` values and codes, from which the proof derives the model
-    /// inputs (M9), in place of the model inputs.
+    /// inputs, in place of the model inputs.
     pub raw: Option<prep::RawRows>,
 }
 
@@ -224,7 +224,7 @@ fn logits_tensor(query: &Query) -> Result<Tensor<F>> {
     )?)
 }
 
-/// The settings of the arithmetisation which the plan leaves to measurement.
+/// The settings of the arithmetisation left to measurement.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub policy: CommitPolicy,
@@ -245,7 +245,7 @@ impl Default for Settings {
 impl Settings {
     /// The limbs of a query by default, `prove-online`: a query has few lookups
     /// beside the rows of its range tables, and limbs of 18 bits prove it faster
-    /// than limbs of 20 at every N measured, up to 2048 (`speed.md`, Section 7).
+    /// than limbs of 20 at every N measured, up to 2048.
     pub const QUERY_LIMB_BITS: u32 = 18;
     /// The limbs of the one-time phase by default, `prove-offline`.
     pub const ONE_TIME_LIMB_BITS: u32 = 22;
@@ -263,7 +263,7 @@ impl Settings {
 
     /// The settings of the one-time phase by default: limbs of 22 bits, the quotients
     /// reduced through, and the exponential of the softmax in a wide table at the
-    /// sites whose pairs fill it (`speed.md`, Sections 6 and 7).
+    /// sites whose pairs fill it.
     pub fn one_time() -> Self {
         Self {
             policy: CommitPolicy::reduced_quotients()
@@ -279,7 +279,7 @@ pub fn graph(params: &Params, dims: QueryDims, settings: &Settings) -> Result<Gr
     graph_from(params, dims, false, settings)
 }
 
-/// The graph of a query from its raw row (M9), or from its model inputs.
+/// The graph of a query from its raw row, or from its model inputs.
 pub fn graph_from(
     params: &Params,
     dims: QueryDims,
@@ -399,7 +399,7 @@ where
     Ok((queries.remove(0), proof, report))
 }
 
-/// The proof of several test rows of a run in one proof (M8), which opens `com_W`
+/// The proof of several test rows of a run in one proof, which opens `com_W`
 /// and `com_KV` once for all of them.
 #[allow(clippy::too_many_arguments)]
 pub fn prove_rows<P, T>(
@@ -419,7 +419,7 @@ where
     prove_rows_from(pcs, params, com_w, com_kv, None, run, rows, settings, t)
 }
 
-/// The proof of several test rows of a run from their raw rows (M9), against the
+/// The proof of several test rows of a run from their raw rows, against the
 /// statistics under `com_S` besides `com_W` and `com_KV`.
 #[allow(clippy::too_many_arguments)]
 pub fn prove_raw_rows<P, T>(
@@ -673,7 +673,7 @@ where
     verify_rows_from(pcs, params, trusted, None, queries, settings, proof, t)
 }
 
-/// Accept the proof of several queries of raw rows (M9) against the trusted `com_W`,
+/// Accept the proof of several queries of raw rows against the trusted `com_W`,
 /// `com_KV` and `com_S`, whose digest binds the schema the rows are checked against.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_raw_rows<P, T>(

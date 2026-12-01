@@ -8,8 +8,8 @@
 #SBATCH --output=%x-%j.out
 source scripts/prof/common.sh
 export RUSTFLAGS="-C target-cpu=native" CARGO_TARGET_DIR=$SLURM_TMPDIR/target
-cargo build --release --offline --bin zktfm
-mkdir -p bin && cp "$CARGO_TARGET_DIR/release/zktfm" bin/zktfm
+cargo build --release --offline --bin vtfm
+mkdir -p bin && cp "$CARGO_TARGET_DIR/release/vtfm" bin/vtfm
 stage cmc_s0_N128
 run smoke 16 prove-online --run cmc_s0_N128
 grep -c '^profile' "$OUT/smoke.err"

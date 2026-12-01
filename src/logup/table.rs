@@ -1,9 +1,9 @@
-//! The lookup tables (plan, Sections 3.2 and 5): a table is a set of rows
-//! `(j + offset, T_1[j], …, T_k[j])` for `j` in `[0, size)`, an index column which
-//! the verifier evaluates in closed form and `k` value columns which are public
-//! tensors, committed with the parameters. The range table `[0, 2^b)` and the small
-//! tables `[0, n)` have no value column; the pair tables (the exponentials, GELU)
-//! have one, and the powers of two of the LayerNorm several.
+//! The lookup tables: a table is a set of rows `(j + offset, T_1[j], …, T_k[j])`
+//! for `j` in `[0, size)`, an index column which the verifier evaluates in closed
+//! form and `k` value columns which are public tensors, committed with the
+//! parameters. The range table `[0, 2^b)` and the small tables `[0, n)` have no
+//! value column; the pair tables (the exponentials, GELU) have one, and the powers
+//! of two of the LayerNorm several.
 //!
 //! A table of `size` rows is stored over `m = ⌈log2 size⌉` variables, and its padded
 //! rows repeat the last row, index included. As such, every row of the padded

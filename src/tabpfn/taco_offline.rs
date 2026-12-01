@@ -1,20 +1,20 @@
-//! The one-time phase of TACO on one shard (T3, `docs/taco.md`, Section 2, and
-//! `docs/t3.md`): the chaining `com_R → com_X_0, com_S_0 → com_KVg_0 → com_Z_0 →
-//! com_KV`, its statement digest, its prover and its verifier.
+//! The one-time phase of TACO on one shard (`docs/architecture/09-one-time.md`):
+//! the chaining `com_R → com_X_0, com_S_0 → com_KVg_0 → com_Z_0 → com_KV`, its
+//! statement digest, its prover and its verifier.
 //!
 //! The verifier holds the TACO checkpoint, `com_Wg` and `com_Wf` under the checkpoint
 //! digest which binds r and `N_max`, and `com_R` with the digest it trusts, which
 //! binds N, G and the schema. It derives the shard and K from N, r and `N_max`. The
 //! prover proves, in this order:
 //!
-//! 1. the preprocessing of M9 on the shard (Decision 7), unchanged, which outputs
+//! 1. the preprocessing on the shard, unchanged, which outputs
 //!    `com_X_0` and `com_S_0`;
 //! 2. phase A of the compressor from `com_X_0`, under a cut, its last block on every
-//!    column (Decision 8), whose cache is `com_KVg_0`;
-//! 3. the compressor's K test rows (Decision 4), the shard's last K rows of
+//!    column, whose cache is `com_KVg_0`;
+//! 3. the compressor's K test rows, the shard's last K rows of
 //!    `com_X_0` with the target of `com_S_0`, against `com_KVg_0`, whose output is
 //!    `com_Z_0`;
-//! 4. phase A of the predictor from the MLP of `com_Wg` on `com_Z_0` (Decision 9),
+//! 4. phase A of the predictor from the MLP of `com_Wg` on `com_Z_0`,
 //!    under a cut, whose cache is `com_KV`.
 //!
 //! Every commitment of the prover is made before any proof, and the statement digest
@@ -22,7 +22,7 @@
 //! boundaries of each. Each chunk is proven in a transcript of its own which first
 //! observes the statement digest and the chunk's label, the network's included, so
 //! that no chunk moves to another place, network or statement. The preprocessing
-//! proof keeps the transcript of M9, and the statement binds its outputs. On
+//! proof keeps its own transcript, and the statement binds its outputs. On
 //! acceptance the verifier returns the digest of `com_KV`, which a verifier of
 //! queries trusts, and `com_S_0`, from which `OneTimeAccepted::query_stats` derives
 //! `com_Sq`.
@@ -63,11 +63,11 @@ fn statement(message: impl Into<String>) -> TabpfnError {
     TabpfnError::Statement(message.into())
 }
 
-/// The largest context which the predictor proves in one chunk (Decision 9 of
-/// `taco.md`); a larger one is cut by blocks.
+/// The largest context which the predictor proves in one chunk; a larger one is
+/// cut by blocks.
 pub const ONE_CHUNK_CONTEXT: usize = 256;
 
-/// The predictor's cut of Decision 9: one chunk for `K_tot ≤ 256`, by blocks above.
+/// The predictor's cut: one chunk for `K_tot ≤ 256`, by blocks above.
 pub fn predictor_cut(k_tot: usize) -> Cut {
     if k_tot <= ONE_CHUNK_CONTEXT {
         Cut::None
@@ -106,7 +106,7 @@ impl Sizes {
         }
         if dims.n > n_max {
             return Err(statement(format!(
-                "N = {} > N_max = {n_max}: {} shards, and T3 proves one",
+                "N = {} > N_max = {n_max}: {} shards, and the one-time phase is proven on one",
                 dims.n,
                 dims.n.div_ceil(n_max)
             )));
@@ -219,9 +219,9 @@ pub fn chunk_graph(
 // the views of a run
 // -------------------------------------------------------------------------------------
 
-/// The shard of a run as an M9 run of its own: its training rows, its raw rows and
+/// The shard of a run as a run of its own: its training rows, its raw rows and
 /// statistics, and its K test rows with their raw rows, the last K. Its preprocessing
-/// proof is that of M9, unchanged (Decision 7 of `taco.md`). It carries no cache.
+/// proof is that of TabPFN v2, unchanged. It carries no cache.
 pub fn shard_run(run: &TacoRun, j: usize) -> Result<Run> {
     let shard = run
         .shards
@@ -330,7 +330,7 @@ fn statement_digest(d: &Digests) -> [u8; 32] {
         bytes.extend_from_slice(b);
     };
     let s = d.sizes;
-    field(b"zktfm TACO one-time phase, one shard");
+    field(b"vtfm TACO one-time phase, one shard");
     field(d.checkpoint);
     field(d.com_r);
     for x in [s.shard.n, s.shard.g, d.rate.1, 1, 0, s.shard.n, s.k, s.k] {
@@ -351,7 +351,7 @@ fn statement_digest(d: &Digests) -> [u8; 32] {
 
 /// A chunk's transcript: the statement, then the chunk.
 fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32], c: TacoChunk) -> ProofTranscript {
-    let mut t = pcs.transcript(b"zktfm-taco-offline");
+    let mut t = pcs.transcript(b"vtfm-taco-offline");
     Transcript::<F, EF>::observe_label(&mut t, statement);
     Transcript::<F, EF>::observe_label(&mut t, c.label().as_bytes());
     t
@@ -419,7 +419,7 @@ pub struct OneTime<P: Pcs<F, EF>> {
     pub sizes: Sizes,
     pub cuts: Cuts,
     /// What the verifier is given besides the chunks: the preprocessing proof of the
-    /// shard (M9) and the prover's commitments.
+    /// shard and the prover's commitments.
     pub published: OneTimeProofOf<P>,
     /// What the preprocessing proof took, when this prover made it.
     pub prep_report: Option<PrepReport>,
@@ -464,8 +464,8 @@ fn same(a: &Cache, keys: &[IntTensor], values: &[IntTensor]) -> bool {
     a.keys == keys && a.values == values
 }
 
-/// Shard 0 of a run as an M9 run and the sizes of the one-time phase on it; a run of
-/// one shard is required (T3).
+/// Shard 0 of a run as a run of its own and the sizes of the one-time phase on it; a run of
+/// one shard is required.
 fn one_shard<P: Pcs<F, EF>>(
     run: &TacoRun,
     checkpoint: &super::taco::Checkpoint<P>,
@@ -508,7 +508,7 @@ fn rows_of(
 impl<P: Pcs<F, EF>> OneTime<P> {
     /// The preprocessing proof of the shard, the passes of the compressor, of its
     /// test rows and of the predictor, and every commitment of the statement. A run
-    /// of one shard is required (T3); the exported outputs it carries, the
+    /// of one shard is required; the exported outputs it carries, the
     /// compressor's cache and `Z`, the context and the predictor's cache, are checked
     /// against the passes and recorded in `exported`.
     pub fn new(
@@ -886,7 +886,7 @@ struct Prepared<T> {
 }
 
 /// The first bytes of a file of integer tensors.
-const INT_MAGIC: &[u8; 8] = b"zktfm\0I1";
+const INT_MAGIC: &[u8; 8] = b"vtfm\0\0I1";
 
 /// Integer tensors in one file: `INT_MAGIC`, their number, then each as its rank, its
 /// shape and its values, every number in 8 bytes, least significant first.

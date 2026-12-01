@@ -1,9 +1,11 @@
 [package]
-name = "zktfm"
+name = "vtfm"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Proofs of correct inference of the integer-only TabPFN v2 with sumcheck, GKR and LogUp-GKR over Goldilocks"
+description = "Proofs of correct inference of the integer-only TabPFN v2 and TACO with sumcheck, GKR, LogUp-GKR and WHIR over Goldilocks"
+repository = "https://github.com/tremblaythibaultl/vtfm"
+readme = "README.md"
 
 [dependencies]
 # Plonky3 is pinned to one release candidate; every use goes through our own traits.
@@ -16,11 +18,11 @@ p3-sumcheck = "=0.9.0-rc.1"
 p3-challenger = "=0.9.0-rc.1"
 p3-commit = "=0.9.0-rc.1"
 p3-maybe-rayon = { version = "=0.9.0-rc.1", features = ["parallel"] }
-# The hash of the proofs (`hash`, `speed.md`): the Merkle trees of WHIR and of the
+# The hash of the proofs (`hash`): the Merkle trees of WHIR and of the
 # trivial commitment, the transcript and the digests of the statements.
 blake2s_simd = "1.0.5"
 p3-symmetric = "=0.9.0-rc.1"
-# The WHIR commitment of `pcs::whir` (M7): the protocol, its Merkle trees, the
+# The WHIR commitment of `pcs::whir`: the protocol, its Merkle trees, the
 # Reed-Solomon encoding and the row-major tables it commits.
 p3-whir = { version = "=0.9.0-rc.1", features = ["parallel"] }
 p3-merkle-tree = "=0.9.0-rc.1"
@@ -36,10 +38,10 @@ serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 rand = { version = "0.10", default-features = false }
-# The global allocator of the binary (`speed.md`): fewer page faults than glibc's.
+# The global allocator of the binary: fewer page faults than glibc's.
 mimalloc = { version = "0.1", optional = true, default-features = false }
 
-# The resident memory of `ZKTFM_PROFILE` on macOS (`profile::memory`).
+# The resident memory of `VTFM_PROFILE` on macOS (`profile::memory`).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
@@ -48,18 +50,11 @@ default = ["mimalloc"]
 # The binary under mimalloc, the default; `--no-default-features` keeps the system's.
 mimalloc = ["dep:mimalloc"]
 
-[dev-dependencies]
-# The hashes `examples/hashes.rs` compares with BLAKE2s-256 (`speed.md`, Section 4).
-p3-keccak = "=0.9.0-rc.1"
-blake2 = "0.10"
-blake2b_simd = "1.0.5"
-
 [profile.release]
 debug = 1
 
-# The test budget (`plan.md`, Section 0: `cargo test` under 3 minutes). Unoptimised,
-# the field arithmetic, the DFT, the hashing and the grinding of the tests run more
-# than ten times slower. The dependencies are optimised in every debug build, shared by
+# The test budget: `cargo test` under 3 minutes. Unoptimised, the field arithmetic,
+# the DFT, the hashing and the grinding of the tests run more than ten times slower. The dependencies are optimised in every debug build, shared by
 # `cargo build` and `cargo test`; the crate's tests at opt-level 1, which keeps the
 # debug assertions and the overflow checks of `dev`.
 [profile.dev.package."*"]

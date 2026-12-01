@@ -1,4 +1,4 @@
-//! Range checks by lookup (plan, Sections 3.2 and 3.9): a value of `b` bits is
+//! Range checks by lookup: a value of `b` bits is
 //! split in limbs of `limb_bits` bits, least significant first, each limb being
 //! advice and looked up in a range table, and the recomposition
 //! `v = Σ_k 2^(limb_bits · k) · limb_k` is a linear relation which the caller proves
@@ -14,16 +14,16 @@
 //!
 //! A limb of `w < limb_bits` bits, the top limb of a wider value or a narrow value,
 //! is looked up in the table `[0, 2^w)` of its own width, whose table-side cost is
-//! `2^w` per proof. The alternative of the plan, one lookup of `v · 2^(limb_bits − w)`
+//! `2^w` per proof. The alternative, one lookup of `v · 2^(limb_bits − w)`
 //! into the range table, proves only that `v · 2^(limb_bits − w) mod p` lies in
 //! `[0, 2^limb_bits)`, which `v = 2^(−(limb_bits − w)) mod p` satisfies; no proof used
-//! it, and it was removed (`docs/logup.md`).
+//! it, and it was removed.
 
 use p3_field::Field;
 
 use super::{LogupError, Result};
 
-/// The default limb width of the range table (plan, Table 1c).
+/// The default limb width of the range table.
 pub const DEFAULT_LIMB_BITS: u32 = 20;
 
 /// The limbs and tables of the range check of `bits` bits: each limb is looked up in

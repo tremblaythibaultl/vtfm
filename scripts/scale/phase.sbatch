@@ -1,5 +1,5 @@
 #!/bin/bash
-# TACO's one-time phase of the run RUN at scale (T3's statement, one shard): the
+# TACO's one-time phase of the run RUN at scale (one shard): the
 # compressor cut by CUT (block, the default, or column), its test rows and the
 # predictor, one process of 32 threads per task, all at once over the nodes of the job,
 # each after its own statement, or under PREPARE=1 against the statement which
@@ -33,10 +33,10 @@
 #SBATCH --exclusive
 #SBATCH --output=%x-%j.out
 set -euo pipefail
-REPO=${REPO:-$HOME/zktfm-mem}
+REPO=${REPO:-$HOME/vtfm-mem}
 TACO=${TACO:-/lustre09/project/6066561/louistt/tfm/exports/taco_cuda}
 OUT=${OUT:-$REPO/runs/$SLURM_JOB_NAME-$SLURM_JOB_ID}
-SHARED=/scratch/louistt/zktfm-scale/$SLURM_JOB_ID
+SHARED=/scratch/$USER/vtfm-scale/$SLURM_JOB_ID
 CUT=${CUT:-block}
 cd "$REPO"
 TIME_BIN=$(type -P time)
@@ -49,7 +49,7 @@ t=$(now)
 srun --ntasks="$SLURM_NNODES" --ntasks-per-node=1 --cpus-per-task=1 --kill-on-bad-exit=1 bash -c \
   'mkdir -p "$SLURM_TMPDIR/taco" && cp "$1"/params_f.safetensors "$1"/params_g.safetensors "$1/run_$2.safetensors" "$SLURM_TMPDIR/taco/"' _ "$TACO" "$RUN"
 echo "exports staged in $(since "$t") s: $(ls -la "$TACO/run_$RUN.safetensors" | awk '{print $5}') B"
-export ZKTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/taco
+export VTFM_EXPORT_DIR_TACO=$SLURM_TMPDIR/taco
 "$BIN" prove-offline --taco --run "$RUN" --cut "$CUT" --list > "$OUT/chunks.txt"
 n=$(wc -l < "$OUT/chunks.txt")
 echo "$n chunks under the cut by $CUT"

@@ -1,5 +1,5 @@
-//! The bounds of the integers which rest on the width of a parameter (plan,
-//! Section 3.8, item 3), and the worst case of the sites without a proven clamp.
+//! The bounds of the integers which rest on the width of a parameter, and the
+//! worst case of the sites without a proven clamp.
 //!
 //! The unclamped sites and the identity of every linear layer's rescale hold over the
 //! integers because their terms are bounded. A committed parameter is bounded because

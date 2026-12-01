@@ -1,4 +1,4 @@
-//! One LogUp instance (plan, Section 3.2): the lookups of several sites into one
+//! One LogUp instance: the lookups of several sites into one
 //! table, proven by the logarithmic-derivative identity
 //! `Σ_l Σ_x mask_l(x) / (α − s_l(x)) = Σ_j μ_j / (α − t_j)` at a challenge `α`.
 //! A looked-up tuple `(v_0, …, v_k)` of public scales `c_i` and tensors `v_i` is
@@ -7,7 +7,7 @@
 //! lookup is `s = in + β · out` against `t = j + β · T[j]`.
 //!
 //! Each side of the identity is a fraction tree of `sumcheck::fraction`. The sites
-//! are stacked (M8): laid out the largest first in stacks of at most
+//! are stacked: laid out the largest first in stacks of at most
 //! `2^STACK_VARS` leaves, so that each site is an aligned slice of its stack and no
 //! site is padded to another's size, and each stack is one tree; the leaves of a
 //! stack which no site covers are the fraction `0 / 1`. A site larger than a stack
@@ -69,7 +69,7 @@ impl<F: Field> LookupShape<F> {
         }
     }
 
-    /// The same lookups in chunk `chunk` of the proof (plan, Section 3.6).
+    /// The same lookups in chunk `chunk` of the proof.
     pub fn in_chunk(mut self, chunk: usize) -> Self {
         self.chunk = chunk;
         self
@@ -255,7 +255,7 @@ impl<F: Field> InstanceShape<F> {
         self
     }
 
-    /// The instance of `k` witnesses of one graph in one proof (M8): the sites of
+    /// The instance of `k` witnesses of one graph in one proof: the sites of
     /// each witness in turn, against one table.
     pub fn repeated(&self, k: usize) -> Self {
         let mut out = self.clone();

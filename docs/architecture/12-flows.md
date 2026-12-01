@@ -4,12 +4,12 @@ This part follows a query and a one-time phase of TabPFN v2 through the code, fr
 command line to the last opening, naming the function at each step. It assumes Parts 5
 to 10, which say what each step does; here we only say where it is. It is the
 counterpart of DeepProve's Figure 2. TACO's one-time phase follows the same steps with
-`prove_offline_taco` (`src/main.rs:1762`) and `tabpfn::taco_offline`, and its query is a
+`prove_offline_taco` (`src/main.rs:1761`) and `tabpfn::taco_offline`, and its query is a
 v2 query with `com_Wf` (Part 10).
 
 ## 12.1 Setup, once per checkpoint
 
-`zktfm commit-params` (`commit_params`, `src/main.rs:514`):
+`vtfm commit-params` (`commit_params`, `src/main.rs:516`):
 
 1. `Params::load` reads `params.safetensors` (`src/model/export.rs:266`);
 2. `tabpfn::commit_params` (`src/tabpfn/setup.rs:569`) builds the tensors of `com_W`
@@ -27,7 +27,7 @@ trusts the checkpoint would.
 
 ## 12.2 A query
 
-`zktfm prove-online --run R --row i` (`prove_online`, `src/main.rs:564-834`):
+`vtfm prove-online --run R --row i` (`prove_online`, `src/main.rs:566-833`):
 
 1. *Load.* `Params::load` and `Run::load`, `Run::check_against`;
 2. *`com_W`.* `tabpfn::commit_params`, as above;
@@ -35,12 +35,12 @@ trusts the checkpoint would.
    `(kv, block, column, key, dim)` (`src/tabpfn/setup.rs:584`), and `commit_cache`
    commits it (`src/tabpfn/setup.rs:621`). Under TACO, `--trust-com-kv` requires its
    digest to be the one `verify-offline` returned;
-4. *Transcript.* `pcs.transcript(b"zktfm-query")`, a BLAKE2s-256 hash chain seeded with
+4. *Transcript.* `pcs.transcript(b"vtfm-query")`, a BLAKE2s-256 hash chain seeded with
    the label (`src/sumcheck/transcript.rs:132`);
 5. *Prove.* `tabpfn::prove_rows` (`src/tabpfn.rs:405`), i.e. `prove_rows_from`
    (`src/tabpfn.rs:455-523`):
-   1. `graph_from` → `QueryGraph::build_from` (`src/tabpfn/query.rs:319`):
-      `Arith::new` checks the format and registers the tables (`src/tabpfn/arith.rs:108`);
+   1. `graph_from` → `QueryGraph::build_from` (`src/tabpfn/query.rs:318`):
+      `Arith::new` checks the format and registers the tables (`src/tabpfn/arith.rs:107`);
       `embed`, then per block `feature_block` and `item_block`, each made of
       `Arith::linear`, `Arith::attention` (`softmax`, `division`), `Arith::layernorm` and
       `Arith::mlp`; then the head; `Builder::finish` groups the lookup sites into LogUp
@@ -77,10 +77,10 @@ trusts the checkpoint would.
       (`Step::Linear`, `hadamard::prove`, `matmul::restrict` and
       `matmul::prove_restricted` per instance group, `reduce_sum`, `relabel_point`);
    5. `pcs.open_batch` (`src/gkr/proof.rs:930`), i.e. `WhirPcs::open_groups`
-      (`src/pcs/whir.rs:343`): per commitment the box values and `batch_stack`, then
+      (`src/pcs/whir.rs:342`): per commitment the box values and `batch_stack`, then
       `tree::unify_prove` to one point and `tree::whir_prove`, one WHIR run for the
       combination of every claimed stack of every commitment;
-7. *Verify.* `tabpfn::verify_rows` (`src/tabpfn.rs:660`) on a fresh `zktfm-query`
+7. *Verify.* `tabpfn::verify_rows` (`src/tabpfn.rs:660`) on a fresh `vtfm-query`
    transcript: the digests of `com_W` and `com_KV` recomputed and compared, the graph
    built from the metadata and the sizes, `public` for each row, `observe_digests`,
    then `gkr::verify_batch` (`src/gkr/proof.rs:1368`), which replays the same walk:
@@ -88,7 +88,7 @@ trusts the checkpoint would.
    (`logup::instance::verify`, with the closed-form masks and index columns),
    `verify_part` (zero-checks, products, the claim on the public logits, the sweep, with
    the masks and placements evaluated in closed form), the public values evaluated at
-   their claims, `pcs.verify_batch` (`WhirPcs::verify_groups`, `src/pcs/whir.rs:689`),
+   their claims, `pcs.verify_batch` (`WhirPcs::verify_groups`, `src/pcs/whir.rs:688`),
    and the check that every committed tensor is opened.
 
 With `--raw`, the run's statistics are committed as `com_S` (a benchmark shortcut, Part
@@ -110,18 +110,18 @@ prove-online
 
 ## 12.3 The one-time phase of TabPFN v2, prepared and by chunks
 
-*Preprocessing* (`zktfm prove-prep`, `prove_prep`, `src/main.rs:924`):
+*Preprocessing* (`vtfm prove-prep`, `prove_prep`, `src/main.rs:923`):
 `prep::commit_raw` commits `com_R` (`src/tabpfn/prep.rs:690`); `prep::prove`
 (`src/tabpfn/prep.rs:1623`) builds `prep_graph` (`src/tabpfn/prep.rs:1027`), fits the
 statistics and checks them against the export (`check_run`, `src/tabpfn/prep.rs:505`,
 through `Stats::fit`, which refuses labels other than the class codes,
 `src/tabpfn/prep.rs:327`), commits `com_X` and `com_S` (`PrepCommitments`,
-`src/tabpfn/prep.rs:1554`), derives the advice, and proves the graph on the transcript `zktfm-prep`
+`src/tabpfn/prep.rs:1554`), derives the advice, and proves the graph on the transcript `vtfm-prep`
 seeded with the digest of `com_R`, `com_X` and `com_S`; `prep::verify`
 (`src/tabpfn/prep.rs:1675`) returns `com_X` and `com_S` with their digests.
 
-*Statement, once per node* (`zktfm prove-offline --prepare DIR`, `prove_offline`,
-`src/main.rs:1173`):
+*Statement, once per node* (`vtfm prove-offline --prepare DIR`, `prove_offline`,
+`src/main.rs:1172`):
 
 1. `Params::load`, `Run::load`, `train_dims`, `offline_plan` (the chunks of the cut);
 2. `commit_params` and `offline::commit_inputs` (`com_X`, `src/tabpfn/offline.rs:54`);
@@ -135,11 +135,11 @@ seeded with the digest of `com_R`, `com_X` and `com_S`; `prep::verify`
 4. `Offline::save` writes the cache, the boundaries and `statement.json`
    (`src/tabpfn/offline.rs:262`).
 
-*One process per chunk* (`zktfm prove-offline --prepared DIR --chunk i --no-verify --out P`):
+*One process per chunk* (`vtfm prove-offline --prepared DIR --chunk i --no-verify --out P`):
 
 1. `commit_params` and `commit_inputs` again;
 2. `offline::chunk_graph` for each chunk of the process (`src/tabpfn/offline.rs:486`),
-   i.e. `ChunkGraph::build` (`src/tabpfn/chunk.rs:963`), which checks that every boundary
+   i.e. `ChunkGraph::build` (`src/tabpfn/chunk.rs:959`), which checks that every boundary
    it reads has the layout of the cut;
 3. `Offline::load` (`src/tabpfn/offline.rs:301`): the statement checked against `com_W`,
    `com_X`, the sizes and the cut, the cache read and committed again, the digest
@@ -153,15 +153,15 @@ seeded with the digest of `com_R`, `com_X` and `com_S`; `prep::verify`
       `gkr::complete_values` (`src/gkr/witness.rs:495`) gives the values of every node,
       with the limbs and multiplicities;
    2. `prove_evaluated` → `prove_from` (`src/tabpfn/offline.rs:671`): the transcript
-      `zktfm-offline`, the statement digest, the chunk's label; the known commitments
+      `vtfm-offline`, the statement digest, the chunk's label; the known commitments
       in the verifier's order (the parts of `com_W` the graph reads, `com_X`, `com_KV`,
       the boundary groups it reads); then `gkr::prove_evaluated`
       (`src/gkr/proof.rs:683`) → `prove_values`, the walk of Section 12.2, item 6;
 6. the chunk is written to `chunk-<index>.json` with the statement, the cut, `com_KV`
-   and the boundaries' commitments (`src/main.rs:1311-1331`).
+   and the boundaries' commitments (`src/main.rs:1310-1330`).
 
-*Verification* (`zktfm verify-offline --proofs P`, `verify_offline`,
-`src/main.rs:1073-1169`): `commit_params` and `commit_inputs` from the export,
+*Verification* (`vtfm verify-offline --proofs P`, `verify_offline`,
+`src/main.rs:1072-1168`): `commit_params` and `commit_inputs` from the export,
 `TrustedTraining::of`; every chunk file read and required to share one statement, cut,
 `com_KV` and set of boundaries; the chunks ordered by the cut, a duplicate or a stray
 file refused; then `offline::verify` (`src/tabpfn/offline.rs:895`): `Statement::new`
@@ -184,6 +184,6 @@ For TACO, `prove-offline --taco` runs the preprocessing proof, the passes of bot
 networks (`net_pass`, `src/tabpfn/chunk_advice.rs:138`), the commitments of `com_KVg_0`,
 `com_Z_0`, `com_KV` and both sets of boundaries, and the TACO statement digest in
 `OneTime::new`, then proves the chunks `g0 block i`, `g0 rows K` and `f all`; and
-`verify-offline --taco` calls `taco_offline::verify` (`src/main.rs:2016-2113`).
+`verify-offline --taco` calls `taco_offline::verify` (`src/main.rs:2015-2112`).
 
 In the next part, we list every source file and what it is for.

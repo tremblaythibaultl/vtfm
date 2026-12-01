@@ -1,9 +1,9 @@
 //! The values of a node, narrow: the entries of a tensor of the base field as signed
 //! integers of 1, 2 or 4 bytes, the narrowest which holds every one of them, or as
-//! field elements when one does not fit 4 bytes (`docs/memory.md`, Section 4). The
-//! width is that of the values themselves, measured when they are made, and an entry
-//! is widened to the field where a step reads it (`Evals`), so that the field
-//! elements, and the proofs, are those of a tensor of `F`.
+//! field elements when one does not fit 4 bytes. The width is that of the values
+//! themselves, measured when they are made, and an entry is widened to the field
+//! where a step reads it (`Evals`), so that the field elements, and the proofs, are
+//! those of a tensor of `F`.
 
 use p3_field::integers::QuotientMap;
 use p3_field::{Algebra, Field, PrimeCharacteristicRing, PrimeField64};

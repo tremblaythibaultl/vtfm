@@ -1,10 +1,10 @@
-//! Profiling printouts, on standard error when `ZKTFM_PROFILE` is set: the time of
+//! Profiling printouts, on standard error when `VTFM_PROFILE` is set: the time of
 //! each commitment and opening, of each stack of WHIR within them, and the group they
 //! belong to; and the stages of a process, each with the time since the process
 //! started and since the stage before (`stage`), with the parts of a stage summed by
 //! name (`Parts`). On Linux every stage also gives the resident memory of the process
 //! and its peak so far, on macOS its physical footprint and its peak, and
-//! `ZKTFM_PROFILE_RSS=<ms>` samples the resident memory every `<ms>` milliseconds on a
+//! `VTFM_PROFILE_RSS=<ms>` samples the resident memory every `<ms>` milliseconds on a
 //! thread of its own (`profile rss t=<s> gb=<GB>`). They change no proof and print
 //! nothing when the variable is unset.
 
@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Whether `ZKTFM_PROFILE` is set (read once).
+/// Whether `VTFM_PROFILE` is set (read once).
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("ZKTFM_PROFILE").is_some())
+    *ON.get_or_init(|| std::env::var_os("VTFM_PROFILE").is_some())
 }
 
 /// One line `profile <what> key=value...` on standard error, when enabled.
@@ -99,11 +99,11 @@ pub fn memory() -> Option<(u64, u64)> {
     Some((info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint))
 }
 
-/// The sampler of `ZKTFM_PROFILE_RSS`, started once at the first stage.
+/// The sampler of `VTFM_PROFILE_RSS`, started once at the first stage.
 fn sampler() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let Some(ms) = std::env::var("ZKTFM_PROFILE_RSS")
+        let Some(ms) = std::env::var("VTFM_PROFILE_RSS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
         else {

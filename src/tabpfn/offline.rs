@@ -1,6 +1,6 @@
-//! The statement, the prover and the verifier of the offline phase (plan, Sections 2
-//! and 3.6): `KV = PhaseA(W, X)` for the parameters under `com_W`, the training rows
-//! under `com_X` and the cache under `com_KV`, which the queries of M5 read.
+//! The statement, the prover and the verifier of the offline phase:
+//! `KV = PhaseA(W, X)` for the parameters under `com_W`, the training rows under
+//! `com_X` and the cache under `com_KV`, which the queries read.
 //!
 //! The verifier holds `com_W` and `com_X` with the digests it trusts, of the
 //! checkpoint and of the training set, the latter binding N and G through the layouts
@@ -418,7 +418,7 @@ fn tensor_file(name: &str) -> String {
 }
 
 /// The first bytes of a file of values.
-const MAGIC: &[u8; 8] = b"zktfm\0F1";
+const MAGIC: &[u8; 8] = b"vtfm\0\0F1";
 
 /// The values of a tensor over its padded positions: `MAGIC`, their number, then each
 /// in 8 bytes, least significant first, canonical. The layout is the statement's.
@@ -463,7 +463,7 @@ fn statement_digest(
     cut: Cut,
     boundaries: &[u8; 32],
 ) -> [u8; 32] {
-    let mut bytes = b"zktfm offline".to_vec();
+    let mut bytes = b"vtfm offline".to_vec();
     for d in [com_w, com_x, com_kv] {
         bytes.extend_from_slice(d);
     }
@@ -475,7 +475,7 @@ fn statement_digest(
 
 /// A chunk's transcript: the statement, then the chunk.
 fn transcript<P: Pcs<F, EF>>(pcs: &P, statement: &[u8; 32], chunk: Chunk) -> ProofTranscript {
-    let mut t = pcs.transcript(b"zktfm-offline");
+    let mut t = pcs.transcript(b"vtfm-offline");
     Transcript::<F, EF>::observe_label(&mut t, statement);
     Transcript::<F, EF>::observe_label(&mut t, chunk.label().as_bytes());
     t

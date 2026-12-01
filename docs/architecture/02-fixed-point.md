@@ -31,7 +31,7 @@ is a shift.
 modulo `p`. It says something about the integers only if no term can wrap around `p`,
 which is the thread of the soundness arguments below. We use one rule throughout. If
 two integer expressions `A` and `B` are each of absolute value below `2^62`, then
-`|A − B| < 2^63 < p`, so that `A ≡ B mod p` implies `A = B`. zktfm enforces it with
+`|A − B| < 2^63 < p`, so that `A ≡ B mod p` implies `A = B`. vtfm enforces it with
 the constant `FIELD_BITS = 63`, the first width it refuses: a relation whose terms
 could need 63 bits is rejected when its graph is built (`src/tabpfn/bounds.rs:29-31`).
 Where the rule does not apply directly, as for the square root of Section 2.8, we say
@@ -99,7 +99,7 @@ reduced through" of the one-time phase (Part 6, Section 6.2).
 
 ## 2.4 Range checks by lookup
 
-A *range check* proves `v ∈ [0, 2^b)`. zktfm proves it by a *lookup*: the prover shows
+A *range check* proves `v ∈ [0, 2^b)`. vtfm proves it by a *lookup*: the prover shows
 that `v` is a row of the public table `range<b> = {0, 1, …, 2^b − 1}`, and LogUp-GKR
 proves all lookups into one table at once (Part 7, Section 7.1). LogUp proves that every
 looked-up value is a table row as an element of `F_p`, hence an integer in `[0, 2^b)`,
@@ -152,12 +152,12 @@ site at `f = 12` whose largest calibration output is `5.3` gets
 value seen. The calibrated widths of the v2 export run from 13 to 22 bits at the linear
 layers and the attention outputs. The scores, the sums and the LayerNorm outputs are
 not calibrated (below). On the 216 evaluation runs, only the model inputs ever clip,
-0.012% of them (`docs/semantics.md`, "Integer widths").
+0.012% of them.
 
 *The proven clamp.* The statement contains the clamp: on an input where the model
-clips, the proof must give the clipped value. zktfm proves `y = clamp_b(x)` for an
+clips, the proof must give the clipped value. vtfm proves `y = clamp_b(x)` for an
 integer `x` which the proof already pins (a rescale quotient) by two witnesses and one
-lookup, after DeepProve's Appendix C (`Arith::saturate`, `src/tabpfn/arith.rs:177-224`):
+lookup, after DeepProve's Appendix C (`Arith::saturate`, `src/tabpfn/arith.rs:176-223`):
 
 1. the prover commits the *high part* `u = ⌊x / 2^(b−1)⌋`, and the proof takes
    `v = x − 2^(b−1) u` and range-checks it to `b − 1` bits, i.e. `v ∈ [0, 2^(b−1))`;

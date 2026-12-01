@@ -1,9 +1,9 @@
-//! The grouping of the lookups of a proof into instances (plan, Section 3.9,
-//! Table 1c). An instance pays the tree of its table once, so that fewer instances
-//! pay fewer tables; more instances keep the multiplicities and the trees of a site
-//! or a chunk apart, which a proof cut in chunks needs. The policy is a parameter
-//! and the batching code is the same for all three: the instances are proven one
-//! after the other in the order of their first site.
+//! The grouping of the lookups of a proof into instances. An instance pays the
+//! tree of its table once, so that fewer instances pay fewer tables; more
+//! instances keep the multiplicities and the trees of a site or a chunk apart,
+//! which a proof cut in chunks needs. The policy is a parameter and the batching
+//! code is the same for all three: the instances are proven one after the other in
+//! the order of their first site.
 
 use std::collections::BTreeMap;
 

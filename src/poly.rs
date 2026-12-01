@@ -1,4 +1,4 @@
-//! Tensors as multilinear polynomials with named axes (plan, Section 6, item 1):
+//! Tensors as multilinear polynomials with named axes:
 //! padding, masks, the embedding of the integers in the field, the restriction of a
 //! tensor to a point on one of its axes, its evaluation, and the relabelings of
 //! variables which the graph's reshapes and transposes are.

@@ -1,6 +1,6 @@
 # Part 7. Non-linearities: LogUp-GKR, tables, range checks and clamps
 
-This part describes how zktfm proves everything which is not a sum or a product: the
+This part describes how vtfm proves everything which is not a sum or a product: the
 lookups, the range checks of the rescales, the softmax with its exponential table and
 deferred division, the LayerNorm, GELU, and the clamps. It assumes Part 2 for the
 integer tools and why each relation pins its integer, Part 3 for the model operations
@@ -66,7 +66,7 @@ to the leaves by the fraction layer of Part 6, one sumcheck of degree 3 per laye
 is LogUp-GKR, as in DeepProve (Appendix A.3, "we use the lookup PIOP proposed by
 [PH23]"), with three choices of our own.
 
-*Stacks of sites* (M8, `src/logup/instance.rs:9-29`). The sites of an instance are laid
+*Stacks of sites* (`src/logup/instance.rs:9-29`). The sites of an instance are laid
 out the largest first in stacks of at most `2^22` leaves (`STACK_VARS`,
 `src/logup/instance.rs:281`), so that each site is an aligned slice of its stack and no
 site is padded to another's size. Each stack is one tree; the leaves of a stack which
@@ -92,12 +92,12 @@ challenges of an earlier tree is no freer for it, since its own reduction, whose
 challenges follow it, binds it to its leaves. As such, the prover holds the largest
 stack of an instance and not their sum.
 
-*Trees above their leaves*, which the code and the notes call *lean* fraction trees
+*Trees above their leaves*, which the code calls *lean* fraction trees
 (`src/sumcheck/fraction.rs:25`, `prove_lean` at `src/sumcheck/fraction.rs:351`). The
 leaves of a stack are never materialised in the extension. A leaf is computed from the narrow columns of its site when it is needed,
 the first layer is built from them directly, and the last sumcheck of the reduction
-reads the leaves through the columns until its first fold (`docs/memory.md`, Section
-5). This saves 11 GB on a block chunk of TACO at N = 4096 and makes the lookups 11%
+reads the leaves through the columns until its first fold.
+This saves 11 GB on a block chunk of TACO at N = 4096 and makes the lookups 11%
 faster, with the same proofs.
 
 *Grinding before α.* The identity holds for a wrong lookup at no more than
@@ -140,10 +140,10 @@ builder's `range_check` (`src/gkr/graph.rs:898`). It works as follows:
 one-time phase, 20 by default in the library (`src/tabpfn.rs:249-251`,
 `src/logup/range.rs:27`). Part 11 gives the measurements behind these choices.
 
-*Why the top limb gets its own table.* The plan first checked a value `v` of `w < 20`
+*Why the top limb gets its own table.* An earlier design checked a value `v` of `w < 20`
 bits by one lookup of `v · 2^(20 − w)` into `[0, 2^20)`. This proves only that
 `v · 2^(20−w) mod p ∈ [0, 2^20)`, which `v = 2^(−(20−w)) mod p`, a field element of 64
-bits, satisfies. `docs/logup.md` gives the attack: a 21-bit remainder
+bits, satisfies. For example, a 21-bit remainder
 `r = l_0 + 2^20 l_1` with `l_1 = (2^20 − 1) · 2^(−19) mod p` passes the scaled lookup
 and the recomposition, and breaks the uniqueness of the quotient. As such, every limb
 is looked up in the table of its own width, whose table side costs `2^w` rows per proof
@@ -175,8 +175,8 @@ clamp below.
 
 The shift of a layer is one number. The quantization exports per-channel power-of-two
 weight scales, and the export brings every channel to the largest exponent of its layer
-by multiplying its integer weights by `2^(g_max − g_c)` (`docs/plan.md`, Section 4,
-item 1; Part 3, Section 3.2). The quotients are identical, since
+by multiplying its integer weights by `2^(g_max − g_c)` (Part 3,
+Section 3.2). The quotients are identical, since
 `⌊a · 2^d / 2^(s+d)⌋ = ⌊a / 2^s⌋`, and a single shift removes the variable-width
 remainder which per-channel shifts would need. Part 2, Section 2.3, gives a worked
 rescale and why the quotient must be bounded for the relation to pin it.
@@ -187,7 +187,7 @@ The model saturates the quotient of every linear layer and of every attention ou
 to the calibrated width of its site. Until `docs/clamps.md`, the graphs range-checked
 these quotients instead, so that a row on which a clamp clips had no witness. The
 clamp is now proven, after DeepProve's Appendix C, by `Arith::saturate`
-(`src/tabpfn/arith.rs:188-224`); Part 2, Section 2.5, gives the calibration of the
+(`src/tabpfn/arith.rs:187-223`); Part 2, Section 2.5, gives the calibration of the
 widths and a table of three worked cases. The clamp of `x` to the signed range
 `[L, H] = [−2^(b−1), 2^(b−1) − 1]` works as follows:
 
@@ -218,7 +218,7 @@ N = 128 and nothing measurable on a query at N = 1024.
 
 *The sites without a clamp.* Four kinds of site keep no clamp in the proven function:
 the residual additions, the addition of the column embeddings to the embedded inputs,
-the scores and the LayerNorm outputs (`docs/plan.md`, Section 3.8, item 3). The model
+the scores and the LayerNorm outputs. The model
 clamps them, and the checks which follow them in the graph are sized by their widths:
 the range check of a LayerNorm mean and of its variance, the wide table or the range
 check of a softmax, the range check of a LayerNorm output. While these widths were
@@ -248,10 +248,10 @@ of the input clamp. Their values stay bounded below the field in every case (Sec
 The attention of the integer semantics v2 (Part 3, Section 3.5, which follows one row
 of three keys through it) is the most expensive relation of the one-time phase, since it
 is paid per pair `(query row, key)`. Its arithmetisation works as follows (`Arith::softmax` and `Arith::division`,
-`src/tabpfn/arith.rs:339-467`).
+`src/tabpfn/arith.rs:338-466`).
 
 *Scores.* The queries and keys leave their linear layers at `k` fractional bits, 8 in
-TabPFN v2 and TACO's predictor, 10 in TACO's compressor (`src/tabpfn/arith.rs:114-127`).
+TabPFN v2 and TACO's predictor, 10 in TACO's compressor (`src/tabpfn/arith.rs:113-126`).
 The scores `S = Q · Kᵀ` carry `2k` fractional bits and are never rescaled: they are a
 `Matmul` node with no advice.
 
@@ -262,20 +262,20 @@ masked difference `d_i = mask_i · m − s_i` is a linear edge, equal to
     Π_i (d_i + 1 − mask_i) = 0
 
 over the keys of each row shows that `m` is one of the real scores: a padded leaf is 1
-and a real leaf is `m − s_i` (`src/tabpfn/arith.rs:417-424`). The lookup below shows
+and a real leaf is `m − s_i` (`src/tabpfn/arith.rs:416-423`). The lookup below shows
 `d_i ≥ 0`, i.e. that `m` is at least every real score. This replaces DeepProve's
 argmax (Protocol 9), whose range check of `m[i] − X[i, j]` and grand product of the
 differences are the same two facts.
 
 *Exponential.* The index of the exponential table is the high part of `d`: with the
 table's shift `σ_e` (7 in v2, 11 in the compressor of TACO,
-`src/tabpfn/arith.rs:25-29`), `d = 2^{σ_e} h + ρ` with `ρ ∈ [0, 2^{σ_e})` committed and
+`src/tabpfn/arith.rs:24-28`), `d = 2^{σ_e} h + ρ` with `ρ ∈ [0, 2^{σ_e})` committed and
 range-checked, and `h = (d − ρ) / 2^{σ_e}` a linear edge with no advice
-(`src/tabpfn/arith.rs:359-366`). The table `exp` has `2^16` entries `T[j]` and a
+(`src/tabpfn/arith.rs:358-365`). The table `exp` has `2^16` entries `T[j]` and a
 trailing 0 at index `2^16`, so that the model computes `e = T[min(h, 2^16)]`
 (`src/model/ops.rs:306-359`). There are two arithmetisations of the clipped index:
 
-1. *The select* (`src/tabpfn/arith.rs:389-426`). A committed `σ` selects the pairs
+1. *The select* (`src/tabpfn/arith.rs:388-425`). A committed `σ` selects the pairs
    beyond the table, the looked-up index is `ι = h + σ · (2^16 − h)` through one
    element-wise product `σ · h`, and the triple `(ι, e, σ)` is looked up in the table
    whose third column is 1 at the trailing row only (`src/tabpfn/setup.rs:51`). As
@@ -285,7 +285,7 @@ trailing 0 at index `2^16`, so that the model computes `e = T[min(h, 2^16)]`
    within it makes that product negative. The differences `d` have one bit less than
    the width `b` of the scores, since a score is in `(−2^(b − 2), 2^(b − 2)]`
    (`difference_bits`, `src/tabpfn/arith.rs`);
-2. *The wide table* (`src/tabpfn/arith.rs:367-388`, `docs/speed.md`, Section 6). One
+2. *The wide table* (`src/tabpfn/arith.rs:366-387`). One
    lookup of `(h, e)` into `expw<b>`, the exponential over every index below `2^b`,
    `T[j]` below `2^16` and 0 from there on (`src/tabpfn/setup.rs:72`). The lookup
    shows `h ∈ [0, 2^b)` and `e` at once, so that `σ`, its product and its range check
@@ -302,13 +302,13 @@ mask product is needed. The row sum `S = Σ_i e_i` is a `Sum` edge, free in the 
 
 *Deferred division.* The weighted sum is taken on the raw exponentials,
 `O = Σ_i e_i · V_i`, a batched `Matmul`, and the division by the row sum is done once
-per output rather than once per pair (`src/tabpfn/arith.rs:433-467`):
+per output rather than once per pair (`src/tabpfn/arith.rs:432-466`):
 
     O_j = y_j · S + ρ_j,     0 ≤ ρ_j < S,
 
 a zero-check on `O − y · S − ρ` with `y · S` an element-wise product, and two range
 checks of `17 + ⌈log2 keys⌉` bits on `ρ_j` and on the gap `S − 1 − ρ_j`
-(`src/tabpfn/arith.rs:454-465`). The `2^16` of the exponentials cancels against `S`,
+(`src/tabpfn/arith.rs:453-464`). The `2^16` of the exponentials cancels against `S`,
 so that the quotient is directly in the format of the attention output, and `y` is
 then clamped by the proven clamp. `S` is never zero, since the row holds its maximum
 and `T[0] = 2^16`.
@@ -323,7 +323,7 @@ expects. The price is the division per output, which the deferral makes
 
 ## 7.7 The LayerNorm and GELU
 
-*LayerNorm* (`Arith::layernorm`, `src/tabpfn/arith.rs:527-655`; the model and a worked
+*LayerNorm* (`Arith::layernorm`, `src/tabpfn/arith.rs:526-654`; the model and a worked
 example on four values are in Part 3, Section 3.6). On a token of `E = 192` values
 `x_i` (lanes padded to 256), the model computes the floor mean, the floor
 variance plus `ε = 168`, writes the variance as `m · 2^s` with `s` even and
@@ -349,7 +349,7 @@ quantity is an advice checked by inequalities. The relations are:
    `c = max(s, 0)`, `s_max = 20`. Then `V · 2^a = m · 2^c + ρ_m` by a zero-check with
    two element-wise products, `ρ_m` and `2^c − 1 − ρ_m` range-checked to `s_max` bits
    (which forces `ρ_m = 0` when `c = 0`), and `m − 2^22 ∈ [0, 2^24)` and
-   `2^24 − 1 − m ∈ [0, 2^24)` (`src/tabpfn/arith.rs:574-620`). The pair `(m, s)` is
+   `2^24 − 1 − m ∈ [0, 2^24)` (`src/tabpfn/arith.rs:573-619`). The pair `(m, s)` is
    then unique, since `s` is even;
 5. *Reciprocal square root.* `r` is committed with `r − 1 ∈ [0, 2^20)`, i.e.
    `r ∈ [1, 2^20]`, and the defining inequalities `r² m ≤ 4^t < (r + 1)² m` are checked
@@ -357,9 +357,9 @@ quantity is an advice checked by inequalities. The relations are:
 
        A = 4^t − r² m ∈ [0, 2^46),     (2r + 1) m − 1 − A ∈ [0, 2^46),
 
-   with `r²`, `r² m` and `r m` element-wise products (`src/tabpfn/arith.rs:621-648`).
+   with `r²`, `r² m` and `r m` element-wise products (`src/tabpfn/arith.rs:620-647`).
    The bound on `r` is not optional: a check of 21 bits would let `r² m` reach
-   `2^66` and wrap, and `docs/gkr.md` gives `r' = 1,657,944` against the honest
+   `2^66` and wrap, e.g. `r' = 1,657,944` against the honest
    `741,455` at `m = 2^23`, which passes both differences;
 6. *Output.* The shift `t + s/2 − f` depends on `s`, so it is normalised by the third
    power: `c_i · r · 2^((s_max − s)/2) = 2^(t + s_max/2 − f) · y_i + r_i`, a fixed shift
@@ -374,13 +374,13 @@ committed values and three lookups per value.
 
 *GELU.* `y = T_gelu[x]` is one pair lookup of `(x, y)` into a table of `2^20` rows at
 offset `−2^19`, so that the looked-up input is `x` itself (`src/tabpfn/setup.rs:91`,
-`src/tabpfn/arith.rs:672-679`). Its input is the clamped quotient of the previous
+`src/tabpfn/arith.rs:671-679`). Its input is the clamped quotient of the previous
 linear layer, which the clamp keeps within the 19 or 20 bits of the table. This is
 DeepProve's B.2.1, "merging requantization with GELU", in the case where the input is
-already of the table's width. The module documentation of `src/tabpfn/query.rs:22-26`
-and the comment of `Arith::mlp` (`src/tabpfn/arith.rs:657-658`) still say that a GELU
+already of the table's width. The module documentation of `src/tabpfn/query.rs:21-25`
+and the comment of `Arith::mlp` (`src/tabpfn/arith.rs:656-657`) still say that a GELU
 input has no clamp; since `docs/clamps.md`, `Arith::linear` clamps every linear layer,
-a GELU's input included (`src/tabpfn/arith.rs:238-240`, `src/tabpfn/arith.rs:324`).
+a GELU's input included (`src/tabpfn/arith.rs:237-239`, `src/tabpfn/arith.rs:323`).
 
 ## 7.8 The integers stay below the field
 
@@ -401,7 +401,7 @@ the squares is below `E · 4^b` and the output product `c · r · 2^((s_max − 
 of the v2 export, of 23 bits. A checkpoint whose bound reaches 63 bits is refused. The
 variance times `2^max(−s, 0)` is below `2^60` and the mantissa times `2^max(s, 0)`
 below `2^44`. The widest honest integers are the attention accumulator at
-41 bits and the LayerNorm product at 40 bits for v2 (`docs/plan.md`, Section 4), and
+41 bits and the LayerNorm product at 40 bits for v2, and
 the 46-bit differences of the reciprocal square root. The preprocessing has constant
 assertions of its own (Part 4, Section 4.6, `src/tabpfn/prep.rs:117-123`).
 

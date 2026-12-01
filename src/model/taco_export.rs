@@ -1,4 +1,4 @@
-//! The TACO files written by `export_taco.py` (T0, `docs/taco.md`): the two parameter
+//! The TACO files written by `export_taco.py`: the two parameter
 //! files `params_g.safetensors` (the compressor g and the MLP) and
 //! `params_f.safetensors` (the predictor f), and one `run_*.safetensors` per run, with
 //! per shard the compressor's inputs, its cache and `Z`, then the context, the
@@ -15,8 +15,7 @@ use super::tensor::IntTensor;
 
 /// The configuration names of the compressor's file this crate implements:
 /// `zktfm-v2` with the queries and keys at 10 fractional bits, the scores at 20 and
-/// the exponential table indexed by the score shifted right by 11 (`t0.md`,
-/// Decision 9).
+/// the exponential table indexed by the score shifted right by 11.
 const G_CONFIG_NAMES: [&str; 1] = ["taco-qk10"];
 /// The sites of the MLP between the compressor and the predictor, in `params_g`.
 pub const MLP_IN: &str = "z_to_pred.in";
@@ -191,7 +190,7 @@ pub struct ShardMeta {
     pub end: usize,
     pub n: usize,
     pub K: usize,
-    /// The exponents of the raw grid of each feature, fitted on the shard (M9).
+    /// The exponents of the raw grid of each feature, fitted on the shard.
     pub exponents: Vec<i64>,
 }
 
@@ -202,8 +201,7 @@ pub struct TacoPrepMeta {
     pub raw_bits: u32,
     pub sigma_bits: u32,
     pub div_shift: u32,
-    /// `"shard 0"`: the queries read the statistics of shard 0 (Decision 6 of
-    /// `taco.md`).
+    /// `"shard 0"`: the queries read the statistics of shard 0.
     pub query_stats: String,
     /// The target of a query row on the grid, `(0, −2^13)`.
     pub query_target: [i64; 2],
@@ -223,12 +221,12 @@ pub struct Shard {
     pub train_features: IntTensor,
     pub train_targets: IntTensor,
     /// Its K test rows: copies of the features of the last K rows, with the target
-    /// of a test row of M9, `(2^12 ⌈Σ y / n⌉, −2^13)`.
+    /// of a test row of the preprocessing, `(2^12 ⌈Σ y / n⌉, −2^13)`.
     pub test_features: IntTensor,
     pub test_targets: IntTensor,
     /// The compressor's column embeddings, `(G, E)`.
     pub column_embeddings: IntTensor,
-    /// The raw rows and the statistics of M9 on the shard. Its test rows are the raw
+    /// The raw rows and the statistics of the preprocessing on the shard. Its test rows are the raw
     /// rows of the K kept rows, i.e. the last K of its training rows.
     pub prep: Prep,
     /// Phase A of the compressor: every column of every block, `(n, C, D)`, the keys
@@ -569,9 +567,9 @@ impl TacoRun {
         Ok(())
     }
 
-    /// What a query's preprocessing reads under Decision 6 of `taco.md`: the raw rows
+    /// What a query's preprocessing reads: the raw rows
     /// and the statistics of shard 0, with the query rows as its test rows and the
-    /// target of a query, 0, i.e. the statistics of `com_Sq` (T2). Shard 0's own test
+    /// target of a query, 0, i.e. the statistics of `com_Sq`. Shard 0's own test
     /// rows carry its `⌈Σ y / n⌉`. `tabpfn::taco::check_inputs` checks these
     /// statistics against the raw rows.
     pub fn query_prep(&self) -> Prep {

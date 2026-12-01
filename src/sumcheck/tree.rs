@@ -1,11 +1,11 @@
-//! The sum and the product over one axis of a tensor (plan, Section 5: the softmax
-//! row sum and the product which selects the maximum).
+//! The sum and the product over one axis of a tensor: the softmax row sum and the
+//! product which selects the maximum.
 //!
 //! The sum needs no sumcheck. The sum of a multilinear polynomial over `ℓ` of its
 //! variables is `2^ℓ` times its value at `½` on those variables, since
 //! `T(0) + T(1) = 2 T(½)` on each. A claim `S(r)` on the row sums is therefore the
 //! claim `T(r, ½, …, ½) = S(r) / 2^ℓ` on the summand, with no prover work; this
-//! replaces the sum tree of the plan.
+//! replaces a sum tree.
 //!
 //! The product is a chain of layers `P'(x) = P(0, x) · P(1, x)` over the first
 //! variable of the axis, each a sumcheck of degree three,

@@ -4,7 +4,7 @@
 //!
 //!     cargo run --release --example memory -- <N> <G> [block|pre|column|post] [i] [c]
 //!
-//! With `ZKTFM_WIDTHS=<run>`, e.g. `PhishingWebsites_s0_N256`, the chunk's witness of
+//! With `VTFM_WIDTHS=<run>`, e.g. `PhishingWebsites_s0_N256`, the chunk's witness of
 //! that run is completed and every node's values are measured: the bytes they would
 //! take at the narrowest of 1, 2, 4 or 8 bytes per entry holding every value, signed,
 //! and the bytes the prover holds them in (`poly::Values`), whose widths are signed
@@ -12,18 +12,18 @@
 
 use std::collections::BTreeMap;
 
-use zktfm::gkr::{CostSheet, Kind};
-use zktfm::model::Params;
-use zktfm::model::export::Run;
-use zktfm::model::export::export_dir_v2;
-use zktfm::pcs::TrivialPcs;
-use zktfm::poly::{Evals, unembed};
-use zktfm::tabpfn::chunk::{Chunk, Cut};
-use zktfm::tabpfn::chunk_advice::chunk_witness;
-use zktfm::tabpfn::commit_params;
-use zktfm::tabpfn::offline::chunk_graph;
-use zktfm::tabpfn::offline::{Offline, commit_inputs};
-use zktfm::tabpfn::{QueryDims, Settings};
+use vtfm::gkr::{CostSheet, Kind};
+use vtfm::model::Params;
+use vtfm::model::export::Run;
+use vtfm::model::export::export_dir_v2;
+use vtfm::pcs::TrivialPcs;
+use vtfm::poly::{Evals, unembed};
+use vtfm::tabpfn::chunk::{Chunk, Cut};
+use vtfm::tabpfn::chunk_advice::chunk_witness;
+use vtfm::tabpfn::commit_params;
+use vtfm::tabpfn::offline::chunk_graph;
+use vtfm::tabpfn::offline::{Offline, commit_inputs};
+use vtfm::tabpfn::{QueryDims, Settings};
 
 fn gb(entries: usize) -> f64 {
     entries as f64 * 8.0 / 1e9
@@ -99,7 +99,7 @@ fn main() {
     for (len, name, kind, layout) in nodes.iter().take(40) {
         println!("  {:>8.3} GB {kind:<20} {name:<50} {layout}", gb(*len));
     }
-    if let Ok(name) = std::env::var("ZKTFM_WIDTHS") {
+    if let Ok(name) = std::env::var("VTFM_WIDTHS") {
         widths(&params, &name, cut, chunk, &settings);
     }
 }
@@ -126,7 +126,7 @@ fn widths(params: &Params, name: &str, cut: Cut, chunk: Chunk, settings: &Settin
         &settings.policy,
     )
     .unwrap();
-    let values = zktfm::gkr::complete_values(&graph, given, &mut CostSheet::default()).unwrap();
+    let values = vtfm::gkr::complete_values(&graph, given, &mut CostSheet::default()).unwrap();
     let mut by_width: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
     let mut by_kind: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let (mut full, mut narrow, mut held) = (0usize, 0usize, 0usize);

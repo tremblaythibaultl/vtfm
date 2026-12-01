@@ -1,26 +1,28 @@
-//! The offline phase of milestone M6 (`docs/offline.md`): the proof of phase A of an
-//! exported v2 run, `KV = PhaseA(W, X)`, cut into chunks, and the binding of the
+//! The offline phase (`docs/architecture/09-one-time.md`): the proof of phase A of
+//! an exported v2 run, `KV = PhaseA(W, X)`, cut into chunks, and the binding of the
 //! chunks, the boundaries and the cache. The last block of the small case is proven
 //! in `cargo test`; the three cuts of the small case, the runs at N = 128, the
 //! mutation of every class of advice and the binding tests are `#[ignore]` and run
 //! with `cargo test --release --test offline -- --ignored`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
-use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete};
-use zktfm::model::export::export_dir_v2;
-use zktfm::model::{NullSink, Ops, Params, Run, phase_a_block};
-use zktfm::pcs::{Digest, TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, Evals, F, Tensor};
-use zktfm::sumcheck::new_transcript;
-use zktfm::tabpfn::chunk::{Chunk, Cut, boundary_layouts, com_x_layouts, plan, stream_name};
-use zktfm::tabpfn::chunk_advice::{chunk_witness, train_dims};
-use zktfm::tabpfn::offline::{
+use vtfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete};
+use vtfm::model::export::export_dir_v2;
+use vtfm::model::{NullSink, Ops, Params, Run, phase_a_block};
+use vtfm::pcs::{Digest, TrivialPcs, WhirPcs};
+use vtfm::poly::{EF, Evals, F, Tensor};
+use vtfm::sumcheck::new_transcript;
+use vtfm::tabpfn::chunk::{
+    Chunk, Cut, boundary_group, boundary_layouts, com_x_layouts, plan, stream_name,
+};
+use vtfm::tabpfn::chunk_advice::{chunk_witness, train_dims};
+use vtfm::tabpfn::offline::{
     self, Offline, Statement, TrustedTraining, chunk_graph, commit_inputs,
 };
-use zktfm::tabpfn::{
+use vtfm::tabpfn::{
     self, ComW, Commitments, Settings, TabpfnError, Trusted, cache_tensor, com_w_digest,
     com_w_layouts, commit_params, setup::com_w_groups,
 };
@@ -141,7 +143,7 @@ fn rejected_at(result: &Result<(), TabpfnError>, relation: &str) -> bool {
 /// The last block of the small case, cut by blocks, without its proof: the pass of
 /// phase A gives the exported cache bit for bit, the chunk's advice satisfies every
 /// relation of its graph, checked directly, and a changed cache entry breaks the
-/// zero-check which binds it. The proofs of the relations are those of the toy of M4
+/// zero-check which binds it. The proofs of the relations are those of the toy
 /// in the same suite.
 #[test]
 fn small_case_last_block_relations() {
@@ -192,7 +194,7 @@ fn cuts_and_statement() {
     let pcs = TrivialPcs;
     let settings = Settings::default();
     let dims = train_dims(&run);
-    let fake = |layouts: BTreeMap<String, zktfm::poly::Layout>| -> BTreeMap<String, Vec<Digest>> {
+    let fake = |layouts: BTreeMap<String, vtfm::poly::Layout>| -> BTreeMap<String, Vec<Digest>> {
         layouts.into_keys().map(|n| (n, vec![[3; 32]])).collect()
     };
     let com_w: Vec<Vec<Digest>> = com_w_groups(&com_w_layouts(&params).unwrap())
@@ -203,7 +205,7 @@ fn cuts_and_statement() {
     let trusted = TrustedTraining {
         com_w: ComW::assume_consistent(
             com_w.clone(),
-            com_w_digest(&zktfm::pcs::Pcs::<F, EF>::describe(&pcs), &params, &com_w).unwrap(),
+            com_w_digest(&vtfm::pcs::Pcs::<F, EF>::describe(&pcs), &params, &com_w).unwrap(),
         ),
         com_x_digest: offline::com_x_digest(&params, dims, &com_x).unwrap(),
         com_x,
@@ -233,7 +235,7 @@ fn cuts_and_statement() {
         } else {
             Chunk::Pre(0)
         };
-        let empty = || zktfm::gkr::Proof {
+        let empty = || vtfm::gkr::Proof {
             advice: None,
             steps: vec![],
             openings: vec![],
@@ -313,9 +315,9 @@ fn small_case_last_block() {
 
 /// A statement prepared once (`Offline::save`) and read back by a prover of one chunk
 /// (`Offline::load`), under the cut by columns of the small case: the prover holds the
-/// boundaries its chunk reads alone, its statement is the one of the pass, and its
-/// proof of the chunk is the same bytes. A changed value of a boundary or of the
-/// cache, another `com_X` and another cut are refused.
+/// boundaries of the commitments its chunk reads alone, its statement is the one of
+/// the pass, and its proof of the chunk is the same bytes. A changed value of a
+/// boundary or of the cache, another `com_X` and another cut are refused.
 #[test]
 #[ignore]
 fn prepared_statement() {
@@ -325,7 +327,7 @@ fn prepared_statement() {
     let pcs = TrivialPcs;
     let settings = Settings::default();
     let off = s.offline(Cut::Column);
-    let dir = std::env::temp_dir().join(format!("zktfm-prepared-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vtfm-prepared-{}", std::process::id()));
     off.save(&dir, &s.com_w, &s.com_x).unwrap();
     let load = |graphs: &[&Graph], com_x: &Commitments<TrivialPcs>, cut: Cut| {
         Offline::load(&pcs, &s.params, &s.com_w, com_x, &s.run, cut, &dir, graphs)
@@ -357,14 +359,23 @@ fn prepared_statement() {
         assert_eq!(loaded.statement, off.statement);
         assert_eq!(loaded.committed, off.committed);
         assert_eq!(loaded.com_kv.digest(), off.com_kv.digest());
-        let read = graph
+        // A column's q, k, v and y are one commitment (`chunk::boundary_group`): the
+        // prover holds every boundary of a commitment its chunk reads, and no other.
+        let groups: BTreeSet<String> = graph
             .nodes
             .iter()
             .filter(|n| off.committed.contains_key(&n.name))
-            .count();
-        assert_eq!(loaded.tensors.len(), read, "{chunk:?}");
-        assert_eq!(loaded.boundaries.groups().len(), read);
-        assert!(read < off.committed.len());
+            .map(|n| boundary_group(&n.name))
+            .collect();
+        let held: Vec<&String> = off
+            .committed
+            .keys()
+            .filter(|n| groups.contains(&boundary_group(n)))
+            .collect();
+        assert!(loaded.tensors.keys().eq(held.iter().copied()), "{chunk:?}");
+        assert_eq!(loaded.boundaries.groups().len(), groups.len(), "{chunk:?}");
+        assert!(loaded.boundaries.by_name().keys().eq(loaded.tensors.keys()));
+        assert!(held.len() < off.committed.len());
         assert_eq!(bytes(&loaded, &graph, chunk), bytes(&off, &graph, chunk));
     }
     // Another training set, another cut.
@@ -392,7 +403,7 @@ fn prepared_statement() {
 }
 
 /// The three cuts of the small case prove and verify; under each, the cache of
-/// `com_KV` is the exported one, and a query of M5 verifies against the digest of
+/// `com_KV` is the exported one, and a query verifies against the digest of
 /// `com_KV` which the verifier of phase A returns.
 #[test]
 #[ignore]
@@ -409,8 +420,8 @@ fn small_case_cuts() {
         let digest = offline::verify(&pcs, &s.params, &s.trusted(), &settings, Some(cut), &proof)
             .unwrap_or_else(|e| panic!("{cut:?}: {e}"));
         assert_eq!(digest, off.com_kv.digest());
-        // The cache under com_KV is the export's: the query of M5 against it.
-        let mut tp = new_transcript(b"zktfm-query");
+        // The cache under com_KV is the export's: the query against it.
+        let mut tp = new_transcript(b"vtfm-query");
         let (query, qproof, _) = tabpfn::prove(
             &pcs,
             &s.params,
@@ -427,7 +438,7 @@ fn small_case_cuts() {
             com_kv: proof.com_kv,
             com_kv_digest: digest,
         };
-        let mut tv = new_transcript(b"zktfm-query");
+        let mut tv = new_transcript(b"vtfm-query");
         tabpfn::verify(
             &pcs, &s.params, &trusted, &query, &settings, &qproof, &mut tv,
         )
@@ -1060,7 +1071,7 @@ fn inputs_and_cache_are_bound() {
     );
 }
 
-/// The proof of phase A under WHIR of `cut` on a run, verified, with a query of M5
+/// The proof of phase A under WHIR of `cut` on a run, verified, with a query
 /// against the `com_KV` it returns when `query`; a value of a chunk's opening and a
 /// grinding witness of a WHIR proof, changed, are refused.
 fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
@@ -1113,7 +1124,7 @@ fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
         run,
         0,
         &settings,
-        &mut new_transcript(b"zktfm-query"),
+        &mut new_transcript(b"vtfm-query"),
     )
     .unwrap();
     let t = Trusted {
@@ -1128,7 +1139,7 @@ fn whole_cut_under_whir(params: &Params, run: &Run, cut: Cut, query: bool) {
         &q,
         &settings,
         &qproof,
-        &mut new_transcript(b"zktfm-query"),
+        &mut new_transcript(b"vtfm-query"),
     )
     .unwrap();
 }

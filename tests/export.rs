@@ -1,7 +1,7 @@
 //! The exports of `export_zktfm.py` load and are self-consistent. Skipped when absent.
 
-use zktfm::model::export::export_dir_v2;
-use zktfm::model::{Params, Run};
+use vtfm::model::export::export_dir_v2;
+use vtfm::model::{Params, Run};
 
 /// The v2 exports: the architecture of TabPFN v2, the queries and keys at 8
 /// fractional bits, no score rescale, the attention table of
@@ -12,8 +12,8 @@ fn params_and_small_run_load_v2() {
     let dir = export_dir_v2();
     if !dir.join("params.safetensors").exists() {
         assert!(
-            std::env::var_os("ZKTFM_EXPORT_DIR_V2").is_none(),
-            "ZKTFM_EXPORT_DIR_V2 is set but holds no params.safetensors"
+            std::env::var_os("VTFM_EXPORT_DIR_V2").is_none(),
+            "VTFM_EXPORT_DIR_V2 is set but holds no params.safetensors"
         );
         // CI has no exports (300 MB); the digest itself is unit-tested in `tensor.rs`.
         eprintln!("no v2 export at {}, skipping", dir.display());

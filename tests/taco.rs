@@ -1,13 +1,13 @@
-//! Integer TACO against the exports of `export_taco.py`: the model of T1, bit for bit,
-//! and the setup and the queries of T2 (`docs/t1.md`, `docs/t2.md`).
+//! Integer TACO against the exports of `export_taco.py`: the model, bit for bit, and
+//! the setup and the queries.
 //!
-//! The exports are found through `$ZKTFM_EXPORT_DIR_TACO`, else the `taco_cuda`
+//! The exports are found through `$VTFM_EXPORT_DIR_TACO`, else the `taco_cuda`
 //! subdirectory of the export directory, the model with the column embeddings TACO
 //! draws on CUDA. As the tests of the v2 exports do, a test
 //! skips when they are absent, and fails when the variable names a directory without
 //! them. The parameters, the small case's bit-exactness, the model inputs from the
 //! raw rows, the checkpoint digest, the relations of the small case's query and the
-//! counts of invariant O2 run under `cargo test`; the other runs, the proofs and the
+//! counts of the two query graphs run under `cargo test`; the other runs, the proofs and the
 //! mutations are `#[ignore]` and run with `cargo test --release --test taco --
 //! --ignored`.
 
@@ -16,21 +16,21 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
-use zktfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete, evaluate};
-use zktfm::model::export::{TacoPart, export_dir_taco, export_dir_v2, run_files};
-use zktfm::model::taco_export::{Defaults, keep_count};
-use zktfm::model::{
+use vtfm::gkr::{CostSheet, GkrError, Graph, Kind, Witness, complete, evaluate};
+use vtfm::model::export::{TacoPart, export_dir_taco, export_dir_v2, run_files};
+use vtfm::model::taco_export::{Defaults, keep_count};
+use vtfm::model::{
     Cache, IntTensor, NullSink, Ops, Params, Run, TacoParams, TacoRun, check_taco_run, phase_b,
 };
-use zktfm::pcs::{Pcs, TrivialPcs};
-use zktfm::poly::{EF, Evals, F, unembed};
-use zktfm::sumcheck::{Transcript, new_transcript};
-use zktfm::tabpfn::prep::{self, Stats, TrustedStats};
-use zktfm::tabpfn::taco::{
+use vtfm::pcs::{Pcs, TrivialPcs};
+use vtfm::poly::{EF, Evals, F, unembed};
+use vtfm::sumcheck::{Transcript, new_transcript};
+use vtfm::tabpfn::prep::{self, Stats, TrustedStats};
+use vtfm::tabpfn::taco::{
     self, Checkpoint, QueryStats, TrustedCheckpoint, TrustedQueryStats, check_inputs,
     checkpoint_digest, commit_checkpoint, commit_query_stats, query_run,
 };
-use zktfm::tabpfn::{
+use vtfm::tabpfn::{
     self, ComW, Commitments, Query, QueryDims, Settings, TabpfnError, Trusted, cache_tensor,
     com_w_digest, commit_cache, row_witness,
 };
@@ -39,7 +39,7 @@ mod common;
 use common::{first_real, forge, holds, worst_case_holds};
 
 const SMALL_CASE: &str = "small_jm1_N40";
-/// The runs of `exports/taco_cuda` (`t0.md`, The export): the small case, cmc and
+/// The runs of `exports/taco_cuda`: the small case, cmc and
 /// PhishingWebsites at N = 128 and 1024, and PhishingWebsites at N = 4096 in one shard
 /// and in four.
 const RUNS: [&str; 7] = [
@@ -58,8 +58,8 @@ fn exports() -> Option<PathBuf> {
         return Some(dir);
     }
     assert!(
-        std::env::var_os("ZKTFM_EXPORT_DIR_TACO").is_none(),
-        "ZKTFM_EXPORT_DIR_TACO is set but holds no params_g.safetensors"
+        std::env::var_os("VTFM_EXPORT_DIR_TACO").is_none(),
+        "VTFM_EXPORT_DIR_TACO is set but holds no params_g.safetensors"
     );
     eprintln!("no TACO export at {}, skipping", dir.display());
     None
@@ -245,7 +245,7 @@ fn checkpoint_digest_binds() {
     assert_eq!(f.config_hash, "bde30721bc");
     let scheme = Pcs::<F, EF>::describe(&TrivialPcs);
     let groups =
-        zktfm::tabpfn::setup::com_w_groups(&zktfm::tabpfn::setup::com_w_layouts(f).unwrap()).len();
+        vtfm::tabpfn::setup::com_w_groups(&vtfm::tabpfn::setup::com_w_layouts(f).unwrap()).len();
     let commitments = vec![[7u8; 32]; groups];
     let digest = |p: &Params| com_w_digest(&scheme, p, &commitments).unwrap();
     let mut v2_label = f.clone();
@@ -370,7 +370,7 @@ fn small_case_query_relations() {
     assert!(complete(&graph, &bad, &mut CostSheet::default()).is_err());
 }
 
-/// The counts of a query graph which invariant O2 compares (`taco.md`, Section 3).
+/// The counts of a query graph which the comparison with TabPFN v2 reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Counts {
     pairs: u64,
@@ -400,7 +400,7 @@ impl Counts {
             .sum();
         // The advice, and each commitment of the statement the graph reads: com_W,
         // com_KV and, from a raw row, com_S.
-        let reads = |p: &dyn Fn(&zktfm::gkr::Node) -> bool| u64::from(graph.nodes.iter().any(p));
+        let reads = |p: &dyn Fn(&vtfm::gkr::Node) -> bool| u64::from(graph.nodes.iter().any(p));
         let openings = 1
             + reads(&|n| matches!(n.kind, Kind::Param))
             + reads(&|n| n.name == "cache")
@@ -538,7 +538,7 @@ const SITE_CLAMPS: [(&str, u32); 16] = [
 /// the sizes alone. `taco` takes the predictor's widest shifts, else TabPFN v2's
 /// narrowest, so that the comparison of O2 is the least favourable to TACO.
 fn synthetic(taco: bool) -> Params {
-    use zktfm::model::export::{Arch, Formats, Layer, LayerNorm, TableMeta, Tables};
+    use vtfm::model::export::{Arch, Formats, Layer, LayerNorm, TableMeta, Tables};
     let arch = Arch {
         E: 192,
         H: 6,
@@ -633,7 +633,7 @@ fn synthetic(taco: bool) -> Params {
     };
     // The scores, the sums and the LayerNorm outputs at the worst case of their
     // operands, as a loaded file has them.
-    zktfm::model::widths::apply(&mut params, None).unwrap();
+    vtfm::model::widths::apply(&mut params, None).unwrap();
     params
 }
 
@@ -654,15 +654,14 @@ fn widths_hold_every_accepted_input() {
         worst_case_holds("predictor", &params.f, Some(context))
     );
     for p in [&params.g, &params.f] {
-        zktfm::tabpfn::bounds::bounds(p).unwrap();
+        vtfm::tabpfn::bounds::bounds(p).unwrap();
     }
-    zktfm::tabpfn::bounds::worst_case(&params.f, Some(context)).unwrap();
-    let err = zktfm::tabpfn::bounds::worst_case(&params.f, Some(30)).unwrap_err();
+    vtfm::tabpfn::bounds::worst_case(&params.f, Some(context)).unwrap();
+    let err = vtfm::tabpfn::bounds::worst_case(&params.f, Some(30)).unwrap_err();
     assert!(matches!(err, TabpfnError::Statement(m) if m.contains("block0.feature.residual")));
 }
 
-/// Invariant O2 on synthetic parameters (`taco.md`, Section 3): at N ∈ {128, 1024,
-/// 4096} and G of cmc and PhishingWebsites, the graph of a TACO query at `K_tot` keys
+/// On synthetic parameters, at N ∈ {128, 1024, 4096} and G of cmc and PhishingWebsites, the graph of a TACO query at `K_tot` keys
 /// has at most the lookups, range checks, limbs, element-wise products, matrix-product
 /// terms, committed entries and openings of the graph of today's query at N keys, and
 /// strictly fewer pairs, from model inputs and from a raw row. `K_tot` is the largest
@@ -787,7 +786,7 @@ fn prove_rows(t: &Queries, s: &Setup, rows: &[usize], raw: bool) {
     let f = &t.params.f;
     let settings = Settings::default();
     let start = Instant::now();
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (queries, proof, report) = taco::prove_queries(
         &pcs,
         f,
@@ -808,7 +807,7 @@ fn prove_rows(t: &Queries, s: &Setup, rows: &[usize], raw: bool) {
         );
         assert_eq!(q.dims.n, t.run.dims.K_tot);
     }
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     let stats = s.stats(t);
     let verdict = taco::verify_queries(
         &pcs,
@@ -913,8 +912,8 @@ fn verdict(
     let f = &t.params.f;
     let settings = Settings::default();
     let com_wf = &s.checkpoint.com_wf;
-    let mut tp = new_transcript(b"zktfm-query");
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     let stats = s.stats(t);
     let proof = if query.raw.is_some() {
         tabpfn::prove_raw_witnesses(
@@ -947,8 +946,7 @@ fn verdict(
 const GELU_INPUTS: [&str; 2] = ["block0.mlp.in", "head.in"];
 
 /// The classes of advice of a query from its model inputs and the relation which
-/// rejects a change of one, those of `mutations_are_rejected` in `tests/tabpfn.rs`
-/// (`tabpfn.md`, Acceptance).
+/// rejects a change of one, those of `mutations_are_rejected` in `tests/tabpfn.rs`.
 const CLASSES: [(&str, &str); 45] = [
     ("embed.features", "zero-check embed.features:rescale"),
     ("embed.target.rem", "zero-check embed.target:rescale"),
@@ -1009,7 +1007,7 @@ const CLASSES: [(&str, &str); 45] = [
     // the value.
     ("head.in.rem", "zero-check head.in:rescale"),
     ("head.out.rem", "zero-check head.out:rescale"),
-    // The attention output of block 4, the site O3 clamps (`t0.md`, Table 7).
+    // The attention output of block 4, the site O3 clamps.
     ("block4.item.test.y", "zero-check block4.item.test.div"),
     (
         "block4.item.test.div.rem",
@@ -1023,9 +1021,9 @@ const CLIP: [&str; 2] = ["block4.item.test.y.clip.hi", "block4.item.test.y.clip.
 /// One mutation per class of advice of the query graph of the small case, from its
 /// model inputs and from its raw row, the limbs and multiplicities forged from it so
 /// that only the relations which bind the changed tensor fail, rejected at the
-/// relation expected; with the classes of the review of M5, the select of a pair
+/// relation expected; with the select of a pair
 /// beyond the table set to 0, a limb, a multiplicity, and the classes of the raw
-/// row's preprocessing of M9.
+/// row's preprocessing.
 #[test]
 #[ignore]
 fn mutations_are_rejected() {
@@ -1208,7 +1206,7 @@ fn model_logits(f: &Params, run: &Run, row: usize) -> IntTensor {
 /// (N = `K_tot`). Three provers which commit to other statistics are rejected by a
 /// verifier which trusts `com_Sq`:
 /// 1. a `com_Sq` with shard 0's own target ⌈Σy/n⌉ = 1 in place of 0, i.e. the
-///    statistics which `TacoRun::query_prep` gave before T2, the model run with that
+///    statistics which `TacoRun::query_prep` once gave, the model run with that
 ///    target. The commitment differs from `com_Sq`'s, and so does the proof's;
 /// 2. the true `com_S_0`, shard 0's statistics with that target at shard 0's sizes
 ///    (N = 16), with the same witness;
@@ -1244,7 +1242,7 @@ fn stats_weights_and_cache_are_bound() {
     let trusted_stats = s.stats(&t);
     let refused_by_com_sq =
         |com_s: &Commitments<TrivialPcs>, graph: &Graph, query: &Query, w: &Witness| {
-            let mut tp = new_transcript(b"zktfm-query");
+            let mut tp = new_transcript(b"vtfm-query");
             let (proof, _) = tabpfn::prove_raw_witnesses(
                 &pcs,
                 &s.checkpoint.com_wf,
@@ -1255,7 +1253,7 @@ fn stats_weights_and_cache_are_bound() {
                 &mut tp,
             )
             .unwrap();
-            let mut tv = new_transcript(b"zktfm-query");
+            let mut tv = new_transcript(b"vtfm-query");
             taco::verify_queries(
                 &pcs,
                 f,
@@ -1300,7 +1298,7 @@ fn stats_weights_and_cache_are_bound() {
     ));
     // It verifies against itself as the trusted statistics: the target is what tells
     // the two commitments apart.
-    let mut tp = new_transcript(b"zktfm-query");
+    let mut tp = new_transcript(b"vtfm-query");
     let (proof, _) = tabpfn::prove_raw_witnesses(
         &pcs,
         &s.checkpoint.com_wf,
@@ -1311,7 +1309,7 @@ fn stats_weights_and_cache_are_bound() {
         &mut tp,
     )
     .unwrap();
-    let mut tv = new_transcript(b"zktfm-query");
+    let mut tv = new_transcript(b"vtfm-query");
     taco::verify_queries(
         &pcs,
         f,
@@ -1370,7 +1368,7 @@ fn stats_weights_and_cache_are_bound() {
     if v2_path.exists() {
         let v2 = Params::load(&v2_path).unwrap();
         assert_eq!(v2.config_hash, f.config_hash);
-        let com_w = zktfm::tabpfn::commit_params(&pcs, &v2).unwrap();
+        let com_w = vtfm::tabpfn::commit_params(&pcs, &v2).unwrap();
         assert!(checkpoint.check_com_wf(&v2, &ComW::of(&com_w)).is_err());
         assert!(checkpoint.check_com_wf(f, &ComW::of(&com_w)).is_err());
     }
@@ -1397,7 +1395,7 @@ fn stats_weights_and_cache_are_bound() {
 }
 
 /// Shard 0's sizes and the statistics `com_S_0` commits to: those of the queries with
-/// the M9 test target.
+/// the preprocessing's test target.
 fn shard0_stats(t: &Queries) -> (QueryDims, Stats) {
     let shard = QueryDims {
         n: t.run.shards[0].meta.n,
@@ -1470,5 +1468,5 @@ fn query_stats_derive_from_com_s0() {
         ));
     }
     check(&TrivialPcs, &t);
-    check(&zktfm::pcs::WhirPcs::default(), &t);
+    check(&vtfm::pcs::WhirPcs::default(), &t);
 }

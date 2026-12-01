@@ -15,18 +15,18 @@ use std::fmt::Debug;
 
 use p3_symmetric::CryptographicHasher;
 use serde::Serialize;
-use zktfm::gkr;
-use zktfm::gkr::CommitPolicy;
-use zktfm::hash::ByteHash;
-use zktfm::model::Params;
-use zktfm::model::export::{Run, export_dir_v2, export_dir_v2p};
-use zktfm::pcs::{Pcs, TrivialPcs, WhirPcs};
-use zktfm::poly::{EF, F};
-use zktfm::sumcheck::new_transcript;
-use zktfm::tabpfn::chunk::{Chunk, Cut};
-use zktfm::tabpfn::chunk_advice::train_dims;
-use zktfm::tabpfn::offline::{self, Offline, TrustedTraining};
-use zktfm::tabpfn::{
+use vtfm::gkr;
+use vtfm::gkr::CommitPolicy;
+use vtfm::hash::ByteHash;
+use vtfm::model::Params;
+use vtfm::model::export::{Run, export_dir_v2, export_dir_v2p};
+use vtfm::pcs::{Pcs, TrivialPcs, WhirPcs};
+use vtfm::poly::{EF, F};
+use vtfm::sumcheck::new_transcript;
+use vtfm::tabpfn::chunk::{Chunk, Cut};
+use vtfm::tabpfn::chunk_advice::train_dims;
+use vtfm::tabpfn::offline::{self, Offline, TrustedTraining};
+use vtfm::tabpfn::{
     self, ComW, Commitments, QueryDims, Settings, Trusted, ViewsProof, cache_tensor, commit_cache,
     commit_params, prep, prove_views,
 };
@@ -106,7 +106,7 @@ fn block<P: Pcs<F, EF>>(
     hex(&proof_text(&proof))
 }
 
-/// The preprocessing proof of a run (M9), as `prove-prep` makes it: `com_X` and
+/// The preprocessing proof of a run, as `prove-prep` makes it: `com_X` and
 /// `com_S` and the proof of the graph.
 fn prep_proof<P: Pcs<F, EF>>(pcs: &P, params: &Params, run: &Run) -> String {
     let settings = Settings::default();
@@ -124,7 +124,7 @@ fn prep_proof<P: Pcs<F, EF>>(pcs: &P, params: &Params, run: &Run) -> String {
     ))
 }
 
-/// A query from raw row 0 (M9), against `com_S` committed from the export's
+/// A query from raw row 0, against `com_S` committed from the export's
 /// statistics, as `prove-online --raw` does.
 fn raw_query<P: Pcs<F, EF>>(pcs: &P, params: &Params, run: &Run) -> String {
     let settings = Settings::default();

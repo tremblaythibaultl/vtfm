@@ -38,8 +38,8 @@ column is of the small case alone (`clipping_row_relations`).**
 We observe that one outlying value, even at the edge of the input clamp, clips
 nothing, and that a row far out on every feature clips the feature attention of
 block 0 first. With the proven clamps alone such a row is proven up to 16 standard
-deviations and fails beyond, at the scores, which Section 3.8, item 3, of the plan
-leaves unclamped. With the worst-case widths every row of the table has a witness.
+deviations and fails beyond, at the scores, which are left unclamped. With the
+worst-case widths every row of the table has a witness.
 
 ## The relation
 

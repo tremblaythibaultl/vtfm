@@ -1,6 +1,5 @@
-//! The graph of a query (plan, Sections 2, 5 and 7, M5): phase B of one test row of
-//! the v2 model against the cache of a training set, every operation of Section 5 as
-//! amended at M3 and M4, on the patterns of `gkr::toy`.
+//! The graph of a query: phase B of one test row of the v2 model against the cache
+//! of a training set, every operation on the patterns of `gkr::toy`.
 //!
 //! The tensors of a row are over its `C` columns, the `G` feature groups and the
 //! target, with `lane` the `E = 192` lanes of the stream (padded to 256), `hidden`
@@ -13,17 +12,17 @@
 //! and keys being transposed from `(column, head, dim)` to `(head, column, dim)`. The
 //! item attention reads the block's head-0 keys and values, slices of the cache at
 //! an index of `kv` and `block`, and is batched over the columns, the six query
-//! heads being the free axis of the queries, so that the shared operand of the plan
+//! heads being the free axis of the queries, so that the shared operand
 //! needs no instance axis of its own. The last block keeps the target column only,
 //! as a column axis of size 1, and the head reads that token. A head split, a
 //! transpose, a slice and an axis of size 1 are relabelings of variables, which cost
 //! nothing in the proof.
 //!
-//! As in the toy, the proven function has no clamp at the sites whose output no
-//! range check bounds: the residual additions, the embedding's addition of the column
-//! embeddings, the scores, and the linear layers which a GELU lookup follows, whose
-//! quotient the lookup bounds to the table's 20 bits. It agrees with v2 wherever
-//! those clamps do not clip, which they never do on the exported runs (`model.md`).
+//! Every linear layer and attention output is clamped by a proven clamp. The proven
+//! function has no clamp at the residual additions, the embedding's addition of the
+//! column embeddings, the scores and the LayerNorm outputs. Their widths are the worst
+//! case of their operands, so that every accepted input has a witness
+//! (`docs/clamps.md`).
 
 use p3_field::PrimeCharacteristicRing;
 
@@ -54,7 +53,7 @@ impl QueryDims {
 pub struct QueryGraph<'a> {
     a: Arith<'a>,
     dims: QueryDims,
-    /// Whether the row's model inputs are derived from its raw row (M9).
+    /// Whether the row's model inputs are derived from its raw row.
     raw: bool,
 }
 

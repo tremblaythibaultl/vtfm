@@ -1,7 +1,7 @@
-//! The toy model of milestone M4 (plan, Section 7): one block of the v2 model in
-//! miniature on `groups · tokens` tokens of `lanes` lanes. One deferred attention
-//! of one head within each group, its residual addition, a LayerNorm, a two-layer
-//! MLP with a GELU table and its residual addition:
+//! The toy model: one block of the v2 model in miniature on `groups · tokens`
+//! tokens of `lanes` lanes. One deferred attention of one head within each
+//! group, its residual addition, a LayerNorm, a two-layer MLP with a GELU table
+//! and its residual addition:
 //!
 //! ```text
 //! q, k, v = linear(x0)                      queries and keys at 8 fractional bits
@@ -16,9 +16,8 @@
 //! calibrated on the input as the model's are, one bit above the widest value. The
 //! advice which the model does not output (the rescale remainders, the maxima, the
 //! exponential remainders and selects, the division remainders, the LayerNorm
-//! witnesses) is computed beside it in integers, and the graph is the
-//! arithmetisation of Section 5 of the plan under v2. Nothing is computed in
-//! floating point.
+//! witnesses) is computed beside it in integers, and the graph is its
+//! arithmetisation under v2. Nothing is computed in floating point.
 
 use std::collections::BTreeMap;
 
@@ -62,7 +61,7 @@ impl ToyDims {
         }
     }
 
-    /// The acceptance size of the plan: 2^12 tokens, 64 groups of 64.
+    /// The acceptance size: 2^12 tokens, 64 groups of 64.
     pub fn acceptance() -> Self {
         Self {
             groups: 64,
@@ -203,7 +202,7 @@ fn params(
     }
     let exp = exp_table(dims.exp_bits);
     Params {
-        config_name: "zktfm-toy".into(),
+        config_name: "vtfm-toy".into(),
         config_hash: String::new(),
         config: serde_json::json!({"layernorm": {"rounding": "floor"}}),
         checkpoint: String::new(),
@@ -625,7 +624,7 @@ impl Toy {
         b.scope("residual additions", "res1");
         let x1 = b.combine("res1", &[(x0, F::ONE), (y, F::ONE)], "stream")?;
 
-        // The LayerNorm of Section 5 as amended: the mean and the variance with their
+        // The LayerNorm: the mean and the variance with their
         // remainders, the variance range-checked, the mantissa and its remainder
         // checked directly, the even exponent looked up at s / 2, the reciprocal square
         // root by two differences, and the output rescaled by a fixed shift.
